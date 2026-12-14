@@ -76,7 +76,7 @@ func (p *observingSafeDelete) planIn(v *analysis.View, linked types.SymbolKeySet
 func TestSafeDeleteAcrossConfigs_BoundsAndReleasesSecondaryViews(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, portedCallersWorkspace())
 	planner := &observingSafeDelete{safeDeletePlanner: &safeDeletePlanner{
-		req: types.SafeDeleteRequest{Symbol: "leaf", SourceFile: filepath.Join(dir, "p/leaf.go")}}}
+		reqs: []types.SafeDeleteRequest{{Symbol: "leaf", SourceFile: filepath.Join(dir, "p/leaf.go")}}}}
 
 	_, err := eng.planAcrossConfigs(planner)
 

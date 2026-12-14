@@ -13,31 +13,82 @@ import (
 const maxListedBlockers = 10
 
 // safeDeletePlanner plans safe_delete in one view. A view deletes the
-// requested symbol and the declarations with a key deleted in another view,
-// and reports the references to any of them as blockers.
+// requested symbols and the declarations with a key deleted in another view,
+// and reports the references to any of them from outside the deleted
+// declarations as blockers.
 type safeDeletePlanner struct {
 	viewIndexes
-	req types.SafeDeleteRequest
+	reqs []types.SafeDeleteRequest
 	// errPrefix wraps every error of the run when set.
 	errPrefix string
+	// stepNos numbers reqs in errors when set.
+	stepNos []int
+	// found[i] is set once some view resolves reqs[i]; lookupErrs[i] is the
+	// first error that resolving it gave.
+	found      []bool
+	lookupErrs []error
 }
 
-func (p *safeDeletePlanner) operation(idx *analysis.ReferenceIndex) *SafeDeleteOperation {
+func (p *safeDeletePlanner) operation(req types.SafeDeleteRequest, idx *analysis.ReferenceIndex) *SafeDeleteOperation {
 	return &SafeDeleteOperation{
-		SymbolName:  p.req.Symbol,
-		SourceFile:  p.req.SourceFile,
+		SymbolName:  req.Symbol,
+		SourceFile:  req.SourceFile,
+		Line:        req.Line,
 		Scope:       types.WorkspaceScope,
-		Force:       p.req.Force,
+		Force:       req.Force,
 		CachedIndex: idx,
 	}
 }
 
+// rootsIn returns the symbols ws is asked to delete: those the requests and
+// the linked keys name. When there are none it also returns the first lookup error.
+func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeySet) ([]*types.Symbol, error) {
+	if p.found == nil {
+		p.found = make([]bool, len(p.reqs))
+		p.lookupErrs = make([]error, len(p.reqs))
+	}
+
+	var (
+		roots    []*types.Symbol
+		notFound error
+	)
+
+	for i, req := range p.reqs {
+		found, err := p.operation(req, nil).rootsIn(ws, nil)
+		if err != nil && len(found) == 0 {
+			err = p.stepError(i, err)
+			if p.lookupErrs[i] == nil {
+				p.lookupErrs[i] = err
+			}
+
+			if notFound == nil {
+				notFound = err
+			}
+
+			continue
+		}
+
+		p.found[i] = true
+		roots = append(roots, found...)
+	}
+
+	return withLinkedSymbols(ws, roots, linked), notFound
+}
+
+func (p *safeDeletePlanner) stepError(i int, err error) error {
+	if p.stepNos == nil {
+		return err
+	}
+
+	return fmt.Errorf("step %d: %w", p.stepNos[i], err)
+}
+
 func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) (configResult, error) {
 	ws := v.Workspace
-	op := p.operation(p.indexOf(v))
+	op := p.operation(p.reqs[0], p.indexOf(v))
 	declared := declaredSymbolKeys(ws)
 
-	roots, notFound := op.rootsIn(ws, linked)
+	roots, notFound := p.rootsIn(ws, linked)
 	if len(roots) == 0 {
 		p.planned(v, nil)
 		return configResult{absent: p.wrap(notFound), declared: declared}, nil
@@ -123,11 +174,11 @@ func usesAnyTarget(m unresolvedMention, targets []deletionTarget) bool {
 
 // refuse stops an unforced delete that has blockers in any view.
 func (p *safeDeletePlanner) refuse(blockers []types.Blocker) error {
-	if p.req.Force || len(blockers) == 0 {
+	if p.reqs[0].Force || len(blockers) == 0 {
 		return nil
 	}
 
-	err := p.operation(nil).refusal(len(blockers))
+	err := p.operation(p.reqs[0], nil).refusal(len(blockers))
 	err.Message += blockerNotes(blockers)
 
 	return p.wrap(err)
@@ -181,4 +232,43 @@ func outsideFiles(refs []types.Reference, skip map[string]bool) []types.Referenc
 	}
 
 	return kept
+}
+
+// safeDeleteBatchPlanner plans the safe_delete steps of a batch together: a
+// use inside code another step deletes is not a blocker, and nothing can be
+// forced.
+type safeDeleteBatchPlanner struct {
+	*safeDeletePlanner
+}
+
+// refuse stops the batch when a step's symbol resolves in no configuration or
+// a use of a deleted symbol remains outside the deleted code.
+func (p *safeDeleteBatchPlanner) refuse(blockers []types.Blocker) error {
+	for i := range p.reqs {
+		if !p.found[i] {
+			return p.lookupErrs[i]
+		}
+	}
+
+	if len(blockers) == 0 {
+		return nil
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "cannot safely delete: %d reference(s) remain outside the code this batch deletes", len(blockers))
+
+	for i, blocker := range blockers {
+		if i == maxListedBlockers {
+			fmt.Fprintf(&b, "\n  …and %d more", len(blockers)-maxListedBlockers)
+			break
+		}
+
+		fmt.Fprintf(&b, "\n  %s:%d%s", blocker.File, blocker.Line, blocker.Note())
+
+		if blocker.Symbol != nil {
+			fmt.Fprintf(&b, " uses %s", blocker.Symbol.Name)
+		}
+	}
+
+	return &types.RefactorError{Type: types.InvalidOperation, Message: b.String()}
 }
