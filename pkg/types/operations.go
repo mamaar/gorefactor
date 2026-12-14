@@ -405,7 +405,10 @@ func (s IssueSeverity) String() string {
 type SafeDeleteRequest struct {
 	Symbol     string
 	SourceFile string
-	Force      bool
+	// Line, when set, picks the declaration whose name is on that line among
+	// several of the same name in SourceFile.
+	Line  int
+	Force bool
 }
 
 // MovePackageRequest represents moving an entire package

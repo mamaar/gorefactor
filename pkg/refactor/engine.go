@@ -882,7 +882,7 @@ func (e *DefaultEngine) InlineFunctionAcrossConfigs(req types.InlineFunctionRequ
 // under any build configuration covering the workspace, regardless of
 // req.Force and without deleting anything.
 func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest) ([]types.Blocker, error) {
-	return e.blockersAcrossConfigs(&safeDeletePlanner{req: req})
+	return e.blockersAcrossConfigs(&safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}})
 }
 
 // SafeDeleteAcrossConfigs deletes a symbol like SafeDelete, under every build
@@ -891,9 +891,9 @@ func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest
 // and a use of any of them under any configuration, or a mention in a file no
 // configuration type-checks, refuses the delete unless req.Force is set.
 func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*types.RefactoringPlan, error) {
-	p := &safeDeletePlanner{req: req, errPrefix: "safe delete operation validation failed"}
+	p := &safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}, errPrefix: "safe delete operation validation failed"}
 
-	err := p.operation(nil).validateRequest()
+	err := p.operation(req, nil).validateRequest()
 	if err != nil {
 		return nil, p.wrap(err)
 	}

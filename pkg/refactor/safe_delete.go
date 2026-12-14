@@ -18,6 +18,7 @@ import (
 type SafeDeleteOperation struct {
 	SymbolName string
 	SourceFile string
+	Line       int                  // when set, picks the declaration named on this line
 	Scope      pkgtypes.RenameScope // PackageScope or WorkspaceScope
 	Force      bool                 // If true, delete even if references exist
 
@@ -169,7 +170,36 @@ func (op *SafeDeleteOperation) targetsOf(ws *pkgtypes.Workspace, roots []*pkgtyp
 		}
 	}
 
-	return targets, nil
+	return wholeGroups(targets), nil
+}
+
+// wholeGroups points the specs of a grouped const/var/type declaration at the
+// whole declaration when every spec of it is a target, so no empty group is
+// left behind. Each target keeps its own symbol for the reference checks.
+func wholeGroups(targets []deletionTarget) []deletionTarget {
+	nodes := make(map[ast.Node]bool, len(targets))
+	for _, t := range targets {
+		nodes[t.node] = true
+	}
+
+	for i, t := range targets {
+		if t.field != nil || t.file.AST == nil {
+			continue
+		}
+
+		for _, d := range t.file.AST.Decls {
+			gen, ok := d.(*ast.GenDecl)
+			if !ok || !slices.ContainsFunc(gen.Specs, func(s ast.Spec) bool { return s == t.node }) {
+				continue
+			}
+
+			if !slices.ContainsFunc(gen.Specs, func(s ast.Spec) bool { return !nodes[s] }) {
+				targets[i].node, targets[i].doc = gen, gen.Doc
+			}
+		}
+	}
+
+	return targets
 }
 
 // blockingAmong returns the references to targets from outside the
@@ -308,6 +338,16 @@ func (op *SafeDeleteOperation) resolveSourceAndSymbol(ws *pkgtypes.Workspace) (*
 
 	declared := declaredInFile(sourcePackage, sourceFile, op.SymbolName)
 
+	if op.Line != 0 {
+		declared = declaredAtLine(declared, op.Line)
+		if len(declared) == 0 {
+			return nil, nil, resolver, nil, &pkgtypes.RefactorError{
+				Type:    pkgtypes.SymbolNotFound,
+				Message: fmt.Sprintf("%s declares no %s on line %d", op.SourceFile, op.SymbolName, op.Line),
+			}
+		}
+	}
+
 	sym, ok := declared[op.SymbolName]
 	if ok {
 		return sourceFile, sourcePackage, resolver, sym, nil
@@ -342,6 +382,19 @@ func (op *SafeDeleteOperation) resolveSourceAndSymbol(ws *pkgtypes.Workspace) (*
 	}
 
 	return sourceFile, sourcePackage, resolver, symbol, nil
+}
+
+// declaredAtLine returns the entries of declared whose name is on line.
+func declaredAtLine(declared map[string]*pkgtypes.Symbol, line int) map[string]*pkgtypes.Symbol {
+	at := map[string]*pkgtypes.Symbol{}
+
+	for key, sym := range declared {
+		if sym.Line == line {
+			at[key] = sym
+		}
+	}
+
+	return at
 }
 
 // declaredInFile returns the package-level symbols and methods of pkg that file
@@ -399,7 +452,15 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 	}
 	removals := map[*pkgtypes.File][]pkgtypes.Change{}
 
+	cut := make(map[ast.Node]bool)
+
 	for _, t := range targets {
+		if t.field == nil && cut[t.node] {
+			continue
+		}
+
+		cut[t.node] = true
+
 		change := op.generateRemovalChange(ws, t)
 		plan.Changes = append(plan.Changes, change)
 
