@@ -84,10 +84,12 @@ func (p *renameFieldPlanner) refuseIn(v *analysis.View, renamed types.SymbolKeyS
 func refuseUnresolvedMembers(v *analysis.View, renamed types.SymbolKeySet, kind, typeName, name string) error {
 	var blockers []types.Blocker
 
+	reach := analysis.NewImportReach(v)
+
 	for _, m := range unresolvedMentions(v, map[string]bool{name: true}) {
 		for key := range renamed {
 			sym := symbolForKey(v.Workspace, key)
-			if sym == nil || !mayUse(filepath.Dir(m.File), m.file.AST, key, filepath.Dir(sym.File)) {
+			if sym == nil || !mayUse(reach, filepath.Dir(m.File), m.file.AST, key, filepath.Dir(sym.File)) {
 				continue
 			}
 

@@ -131,3 +131,32 @@ func TestSafeDeleteAcrossConfigs_MentionInUncheckedFileOfAnImporterBlocks(t *tes
 		}
 	}
 }
+
+func TestSafeDeleteBlockingReferences_MethodMentionBlocksOnlyWhereImportsReachItsPackage(t *testing.T) {
+	eng, dir := loadConfigsEngine(t, map[string]string{
+		"p/p.go":      "package p\n\ntype T struct{}\n\nfunc (T) Get() {}\n",
+		"q/q.go":      "package q\n\nimport \"example.com/threadtest/p\"\n\nfunc Make() p.T { return p.T{} }\n",
+		"r/r.go":      "package r\n",
+		"r/reach.go":  "//go:build ignore\n\npackage main\n\nimport \"example.com/threadtest/q\"\n\nfunc main() { q.Make().Get() }\n",
+		"s/s.go":      "package s\n",
+		"s/http.go":   "//go:build ignore\n\npackage main\n\nimport \"net/http\"\n\nfunc main() { _, _ = http.Get(\"\") }\n",
+		"u/u.go":      "package u\n\nimport \"example.com/missing\"\n\nfunc U() { missing.C().Get() }\n",
+		"w/w.go":      "package w\n\nimport (\n\t\"example.com/missing\"\n\t\"example.com/threadtest/q\"\n)\n\nfunc W() { _ = q.Make; missing.C().Get() }\n",
+	})
+
+	got, err := eng.SafeDeleteBlockingReferences(types.SafeDeleteRequest{Symbol: "T.Get", SourceFile: filepath.Join(dir, "p/p.go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var files []string
+	for _, b := range got {
+		files = append(files, filepath.Base(b.File))
+	}
+
+	slices.Sort(files)
+
+	if want := []string{"reach.go", "w.go"}; !reflect.DeepEqual(files, want) {
+		t.Errorf("blocked by %v, want %v", files, want)
+	}
+}

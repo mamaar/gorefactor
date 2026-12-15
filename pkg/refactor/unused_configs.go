@@ -169,6 +169,8 @@ func (r *unusedRun) visit(v *analysis.View) {
 // markUnresolved records, for each declaration v reports unused, the first of
 // mentions that could be a use of it.
 func (r *unusedRun) markUnresolved(v *analysis.View, unused []*analysis.UnusedSymbol, mentions []unresolvedMention) {
+	reach := analysis.NewImportReach(v)
+
 	for _, m := range mentions {
 		for _, u := range unused {
 			d := r.decls[declSite{File: u.Symbol.File, Pos: u.Symbol.Position}]
@@ -176,7 +178,7 @@ func (r *unusedRun) markUnresolved(v *analysis.View, unused []*analysis.UnusedSy
 				continue
 			}
 
-			if !mayUse(filepath.Dir(m.File), m.file.AST, d.key, filepath.Dir(u.Symbol.File)) {
+			if !mayUse(reach, filepath.Dir(m.File), m.file.AST, d.key, filepath.Dir(u.Symbol.File)) {
 				continue
 			}
 
