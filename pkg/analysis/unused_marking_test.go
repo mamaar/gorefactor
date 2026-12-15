@@ -597,3 +597,51 @@ func TestFindUnusedSymbols_MultiValueExpressionOfDifferentLengthThanItsDestinati
 		})
 	}
 }
+
+func TestFindUnusedSymbols_PointerMethodOfFieldTypeIsKeptWhenItsStructIsConvertedToAny(t *testing.T) {
+	src := `package p
+
+import "encoding/json"
+
+type stamp int
+
+func (s *stamp) UnmarshalJSON([]byte) error { return nil }
+
+type page struct{ At stamp }
+
+func main() {
+	var p page
+	_ = json.Unmarshal(nil, &p)
+}
+`
+	facts := typedUnusedFacts(t, map[string]string{"p/a.go": src}, true)
+	assertNotReported(t, facts, "a.go:UnmarshalJSON")
+}
+
+func TestFindUnusedSymbols_MethodOfTypeHeldInInterfaceFieldOfStructConvertedToAnyIsKept(t *testing.T) {
+	src := `package p
+
+import "encoding/json"
+
+type named interface{ Name() string }
+
+type wrapped struct{}
+
+func (wrapped) Name() string { return "" }
+
+func (wrapped) MarshalJSON() ([]byte, error) { return nil, nil }
+
+func (wrapped) Dead() {}
+
+type client struct{ Cred named }
+
+func newClient(c named) *client { return &client{Cred: c} }
+
+func main() {
+	_, _ = json.Marshal([]*client{newClient(wrapped{})})
+}
+`
+	facts := typedUnusedFacts(t, map[string]string{"p/a.go": src}, true)
+	assertNotReported(t, facts, "a.go:MarshalJSON")
+	assertReported(t, facts, "a.go:Dead", "")
+}
