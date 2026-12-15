@@ -145,8 +145,10 @@ func unresolvedUses(v *analysis.View, targets []deletionTarget) []types.Blocker 
 	}
 	var out []types.Blocker
 
+	reach := analysis.NewImportReach(v)
+
 	for _, m := range unresolvedMentions(v, names) {
-		if insideTargets(ws, targets, &m.Reference) || !usesAnyTarget(m, targets) {
+		if insideTargets(ws, targets, &m.Reference) || !usesAnyTarget(reach, m, targets) {
 			continue
 		}
 
@@ -157,14 +159,14 @@ func unresolvedUses(v *analysis.View, targets []deletionTarget) []types.Blocker 
 }
 
 // usesAnyTarget reports whether m could be a use of a target of its name.
-func usesAnyTarget(m unresolvedMention, targets []deletionTarget) bool {
+func usesAnyTarget(reach *analysis.ImportReach, m unresolvedMention, targets []deletionTarget) bool {
 	for _, t := range targets {
 		key, ok := symbolKeyOf(t.symbol)
 		if !ok || t.symbol.Name != m.name {
 			continue
 		}
 
-		if mayUse(filepath.Dir(m.File), m.file.AST, key, filepath.Dir(t.file.Path)) {
+		if mayUse(reach, filepath.Dir(m.File), m.file.AST, key, filepath.Dir(t.file.Path)) {
 			return true
 		}
 	}

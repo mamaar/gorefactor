@@ -314,6 +314,7 @@ func uncheckedMentions(views []*analysis.View, keys types.SymbolKeySet) []unchec
 
 	dirs, declared := declarations(views, keys)
 	ordered := orderedKeys(keys)
+	reach := analysis.NewImportReach(views...)
 	var out []uncheckedMention
 
 	for _, u := range analysis.UncheckedFiles(views, views[0].SourceDirs()) {
@@ -321,7 +322,7 @@ func uncheckedMentions(views []*analysis.View, keys types.SymbolKeySet) []unchec
 		byName := make(map[string][]types.SymbolKey)
 
 		for _, key := range ordered {
-			if mayUse(u.Source.Dir, u.Source.AST, key, dirs[key]) {
+			if mayUse(reach, u.Source.Dir, u.Source.AST, key, dirs[key]) {
 				names[key.Name] = true
 				byName[key.Name] = append(byName[key.Name], key)
 			}
@@ -364,10 +365,11 @@ func declarations(views []*analysis.View, keys types.SymbolKeySet) (map[types.Sy
 }
 
 // mayUse reports whether a file that is not type-checked could use the symbol
-// key names, declared in declDir: the file is in declDir, or the symbol is
-// exported and the file imports its package. An exported method or field is
-// reachable from anywhere. A nil file imports unknown packages.
-func mayUse(fileDir string, file *ast.File, key types.SymbolKey, declDir string) bool {
+// key names, declared in declDir: the file is in declDir, the symbol is
+// exported and the file imports its package, or it is an exported method or
+// field and the file's imports reach its package. A nil file imports unknown
+// packages.
+func mayUse(reach *analysis.ImportReach, fileDir string, file *ast.File, key types.SymbolKey, declDir string) bool {
 	if fileDir == declDir {
 		return true
 	}
@@ -376,8 +378,12 @@ func mayUse(fileDir string, file *ast.File, key types.SymbolKey, declDir string)
 		return false
 	}
 
-	if key.Recv != "" || file == nil {
+	if file == nil {
 		return true
+	}
+
+	if key.Recv != "" {
+		return reach.MayReach(file, key.PkgPath)
 	}
 
 	for _, imp := range file.Imports {
