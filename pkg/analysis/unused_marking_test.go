@@ -645,3 +645,60 @@ func main() {
 	assertNotReported(t, facts, "a.go:MarshalJSON")
 	assertReported(t, facts, "a.go:Dead", "")
 }
+
+func TestFindUnusedSymbols_MethodATemplateLiteralSelectsIsKept(t *testing.T) {
+	src := `package p
+
+import (
+	"html/template"
+	"io"
+)
+
+const page = "{{range .Orders}}<li>{{ .Label }}</li>{{end}}"
+
+type order struct{}
+
+func (order) Label() string { return "" }
+
+func (order) Dead() string { return "" }
+
+type view struct{ Orders []order }
+
+func main() {
+	_ = template.Must(template.New("p").Parse(page)).Execute(io.Discard, view{})
+}
+`
+	facts := typedUnusedFacts(t, map[string]string{"p/a.go": src}, true)
+	assertNotReported(t, facts, "a.go:Label")
+	assertReported(t, facts, "a.go:Dead", "")
+}
+
+func TestFindUnusedSymbols_MethodAnEmbeddedTemplateFileSelectsIsKept(t *testing.T) {
+	src := `package p
+
+import (
+	_ "embed"
+	"io"
+	"text/template"
+)
+
+//go:embed tmpl/*.tmpl
+var page string
+
+type order struct{}
+
+func (order) Label() string { return "" }
+
+func (order) Dead() string { return "" }
+
+type view struct{ Order order }
+
+func main() {
+	_ = template.Must(template.New("p").Parse(page)).Execute(io.Discard, view{})
+}
+`
+	files := map[string]string{"p/a.go": src, "p/tmpl/page.tmpl": "<p>{{ .Order.Label }}</p>\n"}
+	facts := typedUnusedFacts(t, files, true)
+	assertNotReported(t, facts, "a.go:Label")
+	assertReported(t, facts, "a.go:Dead", "")
+}

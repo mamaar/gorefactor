@@ -155,8 +155,9 @@ func compareUnused(a, b *UnusedSymbol) int { return compareSymbols(a.Symbol, b.S
 
 // interfaceMethodNames returns the names of the methods declared by any
 // interface type in the workspace, named or not, plus those of the interfaces
-// the type-checked packages import and well-known standard library ones. A
-// method with such a name may be called through an interface.
+// the type-checked packages import, well-known standard library ones and those
+// templates select. A method with such a name may be called through an
+// interface or by reflection.
 func interfaceMethodNames(ws *types.Workspace) map[string]bool {
 	names := make(map[string]bool)
 
@@ -177,6 +178,10 @@ func interfaceMethodNames(ws *types.Workspace) map[string]bool {
 	}
 
 	for name := range externalMethodNames(importedPackages(ws)) {
+		names[name] = true
+	}
+
+	for name := range templateNames(ws) {
 		names[name] = true
 	}
 
