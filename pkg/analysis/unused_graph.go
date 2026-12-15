@@ -19,6 +19,8 @@ type usageNode struct {
 	pkg    *types.Package
 	name   string
 	test   bool // declared in a _test.go file
+	// cgoExport is set on a function with a //export directive: C calls it.
+	cgoExport bool
 
 	aliasOf string       // for a type alias, the name of the type it denotes
 	recv    *usageNode   // receiver type of a method; nil otherwise or when unresolved
@@ -117,6 +119,7 @@ func (b fileNodes) add() []methodDecl {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
 			n := b.newNode(d.Name)
+			n.cgoExport = d.Recv == nil && hasCgoExport(d.Doc)
 			b.addSpan(d.Pos(), d.End(), n)
 
 			if d.Recv != nil {
@@ -128,6 +131,22 @@ func (b fileNodes) add() []methodDecl {
 	}
 
 	return methods
+}
+
+// hasCgoExport reports whether doc holds a //export directive, which
+// CommentGroup.Text drops.
+func hasCgoExport(doc *ast.CommentGroup) bool {
+	if doc == nil {
+		return false
+	}
+
+	for _, c := range doc.List {
+		if strings.HasPrefix(c.Text, "//export ") {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (b fileNodes) addGenDecl(d *ast.GenDecl, clause string) {

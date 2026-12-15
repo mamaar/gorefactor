@@ -356,6 +356,10 @@ func (m *marker) isRoot(n *usageNode) bool {
 		return true
 	}
 
+	if n.cgoExport {
+		return true
+	}
+
 	s := n.symbol
 	if s == nil {
 		return false

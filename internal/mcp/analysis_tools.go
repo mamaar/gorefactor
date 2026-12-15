@@ -840,7 +840,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "unused",
 		Description: "Find unused symbols in the workspace. A symbol is reported when no build configuration (GOOS/GOARCH variants, custom build tags) covering the workspace uses it. " +
-			"References from _test.go files do not count for symbols declared in non-test files, and neither do references from code that is itself unused. " +
+			"References from _test.go files do not count for symbols declared in non-test files, and neither do references from code that is itself unused. A function with a cgo //export directive is an entry point. " +
 			"By default only unexported symbols are reported; include_exported adds exported ones, judged by use within the workspace only. " +
 			"root_markers (importpath.Func, e.g. \"example.com/m/skip.ManualTool\") makes a test function that calls one of them an entry point: what it reaches, through test helpers and production code, is live (for manual tools gated by a skip helper). " +
 			"safe_to_delete is true only for an unexported symbol with no references outside its own declaration. When referenced_from is present, those tests or unused callers must go first and safe_delete refuses while they exist. Exported symbols are never marked safe, because use outside the workspace is not visible. " +
