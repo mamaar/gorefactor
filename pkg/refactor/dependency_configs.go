@@ -27,8 +27,11 @@ type CyclesReport struct {
 // Keys and cycle members are filesystem paths.
 type DependencyGraphReport struct {
 	// PackageImports and PackageDeps are the unions of the views' graphs.
-	PackageImports   map[string][]string
-	PackageDeps      map[string][]string
+	PackageImports map[string][]string
+	PackageDeps    map[string][]string
+	// LocalImports holds every package's direct imports of workspace
+	// packages from non-test files, as filesystem paths.
+	LocalImports     map[string][]string `json:"-"`
 	ImportCycles     []ImportCycle
 	TestImportCycles []ImportCycle
 }
@@ -134,6 +137,7 @@ func mergeGraphs(views []*analysis.View) DependencyGraphReport {
 	out := DependencyGraphReport{
 		PackageImports: make(map[string][]string),
 		PackageDeps:    make(map[string][]string),
+		LocalImports:   make(map[string][]string),
 	}
 	cycles := make([][]groupedCycle, len(views))
 
@@ -144,6 +148,8 @@ func mergeGraphs(views []*analysis.View) DependencyGraphReport {
 		unionInto(out.PackageDeps, g.PackageDeps)
 
 		production := analysis.ImportGraph(v.Workspace).Production
+		unionInto(out.LocalImports, production)
+
 		for _, c := range g.ImportCycles {
 			cycles[i] = append(cycles[i], groupedCycle{c, strings.Join(analysis.Component(production, c[0]), "\x00")})
 		}
