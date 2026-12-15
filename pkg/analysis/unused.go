@@ -44,6 +44,9 @@ type UnusedSymbol struct {
 	// UnusedCallers are all the non-test declarations that refer to the symbol,
 	// or to a method of it from outside the type. All of them are unused too.
 	UnusedCallers []*types.Symbol
+	// Generated is set when the symbol is declared in a generated file, which
+	// only its generator can change.
+	Generated bool
 }
 
 // UnusedAnalyzer finds unused symbols in the workspace
@@ -484,6 +487,7 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 		Reason:        cause.String(),
 		Referrers:     r.referrersOf(n),
 		UnusedCallers: r.unusedCallersOf(n),
+		Generated:     n.generated,
 	}
 }
 

@@ -21,6 +21,7 @@ type usageNode struct {
 	test   bool // declared in a _test.go file
 	// cgoExport is set on a function with a //export directive: C calls it.
 	cgoExport bool
+	generated bool // declared in a file with a generated-code header
 
 	aliasOf string       // for a type alias, the name of the type it denotes
 	recv    *usageNode   // receiver type of a method; nil otherwise or when unresolved
@@ -175,10 +176,11 @@ func (b fileNodes) addGenDecl(d *ast.GenDecl, clause string) {
 
 func (b fileNodes) newNode(name *ast.Ident) *usageNode {
 	n := &usageNode{
-		symbol: b.symbols[name.Pos()],
-		pkg:    b.pkg,
-		name:   name.Name,
-		test:   strings.HasSuffix(b.file.Path, "_test.go"),
+		symbol:    b.symbols[name.Pos()],
+		pkg:       b.pkg,
+		name:      name.Name,
+		test:      strings.HasSuffix(b.file.Path, "_test.go"),
+		generated: b.file.Generated,
 	}
 	b.g.nodes[name.Pos()] = n
 
