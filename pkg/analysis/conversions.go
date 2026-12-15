@@ -102,23 +102,34 @@ func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 			b.walk(n.Body, resultsOf(b.info.TypeOf(n)))
 			return false
 		case *ast.AssignStmt:
-			if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) {
-				for i, rhs := range n.Rhs {
-					b.add(b.info.TypeOf(rhs), b.info.TypeOf(n.Lhs[i]))
+			if n.Tok != token.ASSIGN && n.Tok != token.DEFINE {
+				break
+			}
+
+			srcs := b.sources(n.Rhs)
+			if len(srcs) == len(n.Lhs) {
+				for i, src := range srcs {
+					b.add(src, b.info.TypeOf(n.Lhs[i]))
 				}
 			}
 		case *ast.ValueSpec:
 			if n.Type != nil {
-				for _, v := range n.Values {
-					b.add(b.info.TypeOf(v), b.info.TypeOf(n.Type))
+				declared := b.info.TypeOf(n.Type)
+				for _, src := range b.sources(n.Values) {
+					b.add(src, declared)
 				}
 			}
 		case *ast.CallExpr:
 			b.call(n)
 		case *ast.ReturnStmt:
-			if results != nil && results.Len() == len(n.Results) {
-				for i, r := range n.Results {
-					b.add(b.info.TypeOf(r), results.At(i).Type())
+			if results == nil {
+				break
+			}
+
+			srcs := b.sources(n.Results)
+			if len(srcs) == results.Len() {
+				for i, src := range srcs {
+					b.add(src, results.At(i).Type())
 				}
 			}
 		case *ast.CompositeLit:
@@ -184,20 +195,22 @@ func (b *conversionCollector) call(call *ast.CallExpr) {
 
 	params := sig.Params()
 
-	for i, arg := range call.Args {
-		var dst gotypes.Type
-
+	param := func(i int) gotypes.Type {
 		switch {
 		case sig.Variadic() && i >= params.Len()-1:
 			slice, ok := params.At(params.Len() - 1).Type().(*gotypes.Slice)
 			if ok && !call.Ellipsis.IsValid() {
-				dst = slice.Elem()
+				return slice.Elem()
 			}
 		case i < params.Len():
-			dst = params.At(i).Type()
+			return params.At(i).Type()
 		}
 
-		b.add(b.info.TypeOf(arg), dst)
+		return nil
+	}
+
+	for i, src := range b.sources(call.Args) {
+		b.add(src, param(i))
 	}
 }
 
@@ -307,6 +320,29 @@ func structElement(s *gotypes.Struct, i int, elt ast.Expr) (*gotypes.Var, ast.Ex
 	}
 
 	return nil, nil
+}
+
+// sources returns the element types of exprs when it is one tuple-typed
+// expression (a multi-value call or a comma-ok expression), else the type of each.
+func (b *conversionCollector) sources(exprs []ast.Expr) []gotypes.Type {
+	if len(exprs) == 1 {
+		tuple, ok := b.info.TypeOf(exprs[0]).(*gotypes.Tuple)
+		if ok {
+			srcs := make([]gotypes.Type, tuple.Len())
+			for i := range srcs {
+				srcs[i] = tuple.At(i).Type()
+			}
+
+			return srcs
+		}
+	}
+
+	srcs := make([]gotypes.Type, len(exprs))
+	for i, e := range exprs {
+		srcs[i] = b.info.TypeOf(e)
+	}
+
+	return srcs
 }
 
 func (b *conversionCollector) add(src, dst gotypes.Type) {

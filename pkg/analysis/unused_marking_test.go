@@ -555,3 +555,45 @@ func TestFindUnusedSymbols_InterfaceMethodDeclaredInTestFileIsNotReported(t *tes
 	}
 	assertNotReported(t, typedUnusedFacts(t, files, true), "a_test.go:Foo")
 }
+
+const tupleSource = "package p\n\ntype I interface{ run() }\n\ntype t struct{}\n\nfunc (t) run() { helper() }\n\nfunc helper() {}\n\nfunc mk() (t, error) { return t{}, nil }\n\n"
+
+func TestFindUnusedSymbols_ConcreteTypeSpreadFromMultiValueExpressionIntoInterfaceKeepsItsMethods(t *testing.T) {
+	for name, use := range map[string]string{
+		"return":            "func wrap() (I, error) { return mk() }\n\nfunc main() { _, _ = wrap() }\n",
+		"assign":            "func main() {\n\tvar i I\n\tvar err error\n\ti, err = mk()\n\t_, _ = i, err\n}\n",
+		"var":               "func main() {\n\tvar a, b I = mk2()\n\t_, _ = a, b\n}\n\nfunc mk2() (t, t) { return t{}, t{} }\n",
+		"call":              "func take(i I, err error) {}\n\nfunc main() { take(mk()) }\n",
+		"variadic":          "func take(is ...I) {}\n\nfunc pair() (t, t) { return t{}, t{} }\n\nfunc main() { take(pair()) }\n",
+		"redeclare":         "func main() {\n\tvar i I\n\ti, err := mk()\n\t_, _ = i, err\n}\n",
+		"redeclareEqualLen": "func main() {\n\tvar i, j I\n\ti, k := t{}, 1\n\t_, _, _ = i, j, k\n}\n",
+		"generic":           "func take[T I](x T, err error) {}\n\nfunc main() { take(mk()) }\n",
+		"methodValue":       "type s struct{}\n\nfunc (s) take(i I, err error) {}\n\nfunc main() { g := s{}.take; g(mk()) }\n",
+		"commaOkMap":        "func main() {\n\tm := map[string]t{}\n\tvar i I\n\tvar ok bool\n\ti, ok = m[\"a\"]\n\t_, _ = i, ok\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts := typedUnusedFacts(t, map[string]string{"p/a.go": tupleSource + use}, true)
+			assertNotReported(t, facts, "a.go:run", "a.go:helper")
+		})
+	}
+}
+
+func TestFindUnusedSymbols_ConcreteTypeSpreadFromMultiValueExpressionIntoConcreteSlotIsReported(t *testing.T) {
+	use := "func wrap() (t, error) { return mk() }\n\nfunc main() { _, _ = wrap() }\n"
+	facts := typedUnusedFacts(t, map[string]string{"p/a.go": tupleSource + use}, true)
+	assertReported(t, facts, "a.go:run", "")
+}
+
+func TestFindUnusedSymbols_MultiValueExpressionOfDifferentLengthThanItsDestinationsDoesNotPanic(t *testing.T) {
+	const three = "func three() (t, t, t) { return t{}, t{}, t{} }\n\n"
+
+	for name, use := range map[string]string{
+		"assign": three + "func main() {\n\tvar a, b I\n\ta, b = three()\n\t_, _ = a, b\n}\n",
+		"return": three + "func wrap() (I, error) { return three() }\n\nfunc main() { _, _ = wrap() }\n",
+		"call":   three + "func take(i I, err error) {}\n\nfunc main() { take(three()) }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_ = typedUnusedFacts(t, map[string]string{"p/a.go": tupleSource + use}, true)
+		})
+	}
+}
