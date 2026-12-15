@@ -1110,10 +1110,12 @@ func (imp *workspaceImporter) warmImports(file *types.File) {
 
 // externalLoadSettings returns the environment additions and build flags that
 // make packages.Load resolve third-party modules under cfg. Cgo stays off for
-// any port but the host's, which would need a C cross toolchain.
+// any port but the host's, which would need a C cross toolchain, unless the
+// port must link externally: without cgo go list resolves no imports of its
+// main packages, while a missing toolchain only fails the cgo packages.
 func externalLoadSettings(cfg BuildConfig, hostOS, hostArch string) (env, flags []string) {
 	cgo := "0"
-	if cfg.Cgo && cfg.isPort(hostOS, hostArch) {
+	if cfg.Cgo && cfg.isPort(hostOS, hostArch) || mustLinkExternal(cfg.GOOS, cfg.GOARCH) {
 		cgo = "1"
 	}
 
@@ -1125,6 +1127,11 @@ func externalLoadSettings(cfg BuildConfig, hostOS, hostArch string) (env, flags 
 	}
 
 	return env, flags
+}
+
+// mustLinkExternal mirrors the cgo-less half of Go's internal/platform.MustLinkExternal.
+func mustLinkExternal(goos, goarch string) bool {
+	return goos == "ios" || goos == "android" && goarch != "arm64"
 }
 
 // failExternal records a failed load and, on a secondary view, adopts the
