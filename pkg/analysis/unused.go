@@ -52,6 +52,7 @@ type UnusedAnalyzer struct {
 	resolver        *SymbolResolver
 	includeExported bool
 	rootMarkers     []string
+	rootPackages    []string
 	index           *ReferenceIndex
 	within          *types.SymbolKey
 }
@@ -77,6 +78,12 @@ func (ua *UnusedAnalyzer) SetIncludeExported(include bool) {
 // function count as entry points.
 func (ua *UnusedAnalyzer) SetRootMarkers(markers []string) {
 	ua.rootMarkers = markers
+}
+
+// SetRootPackages makes the exported API of the packages with these import
+// paths entry points, for packages bound to another language (gomobile).
+func (ua *UnusedAnalyzer) SetRootPackages(importPaths []string) {
+	ua.rootPackages = importPaths
 }
 
 // NewUnusedAnalyzer creates a new unused symbol analyzer
@@ -373,7 +380,13 @@ func (m *marker) isRoot(n *usageNode) bool {
 		return n.recv == nil && m.isKeptMethod(n)
 	}
 
-	return s.Exported && !m.includeExported
+	return s.Exported && m.keepsExported(n)
+}
+
+// keepsExported reports whether an exported declaration n is live regardless
+// of references: exported symbols are not reported, or n's package is a root.
+func (m *marker) keepsExported(n *usageNode) bool {
+	return !m.includeExported || slices.Contains(m.ua.rootPackages, n.pkg.ImportPath)
 }
 
 // isKeptMethod reports whether the method n is live whenever its receiver type
@@ -386,7 +399,7 @@ func (m *marker) isKeptMethod(n *usageNode) bool {
 		return false
 	}
 
-	if s.Exported && !m.includeExported {
+	if s.Exported && m.keepsExported(n) {
 		return true
 	}
 

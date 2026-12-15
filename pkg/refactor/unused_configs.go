@@ -16,6 +16,8 @@ type UnusedRequest struct {
 	IncludeExported bool
 	// RootMarkers are "importpath.Func" names; see UnusedAnalyzer.SetRootMarkers.
 	RootMarkers []string
+	// RootPackages are import paths; see UnusedAnalyzer.SetRootPackages.
+	RootPackages []string
 	// Packages keeps the symbols whose package is one of these import paths
 	// or directories; empty keeps every package.
 	Packages []string
@@ -125,6 +127,7 @@ func (r *unusedRun) visit(v *analysis.View) {
 	a := analysis.NewUnusedAnalyzer(v.Workspace, r.engine.logger)
 	a.SetIncludeExported(r.req.IncludeExported)
 	a.SetRootMarkers(r.req.RootMarkers)
+	a.SetRootPackages(r.req.RootPackages)
 	a.SetIndex(r.indexOf(v))
 
 	unused := a.FindUnusedSymbols()
