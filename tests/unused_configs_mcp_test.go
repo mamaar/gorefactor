@@ -35,6 +35,7 @@ type unusedJSON struct {
 	Unused       []unusedItemJSON `json:"unused_symbols"`
 	Count        int              `json:"count"`
 	PossiblyUsed []unusedItemJSON `json:"possibly_used"`
+	Generated    []unusedItemJSON `json:"generated"`
 	BuildConfigs []string         `json:"build_configs"`
 }
 

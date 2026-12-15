@@ -855,7 +855,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			"root_markers (importpath.Func, e.g. \"example.com/m/skip.ManualTool\") makes a test function that calls one of them an entry point: what it reaches, through test helpers and production code, is live (for manual tools gated by a skip helper). " +
 			"root_packages makes the exported API of those packages an entry point, for packages another language calls (gomobile bind). " +
 			"safe_to_delete is true only for an unexported symbol with no references outside its own declaration. When referenced_from is present, those tests or unused callers must go first and safe_delete refuses while they exist. Exported symbols are never marked safe, because use outside the workspace is not visible. " +
-			"A symbol that a file no configuration type-checks mentions, or that is named unresolved in a file with a type error, is listed under possibly_used instead.",
+			"A symbol that a file no configuration type-checks mentions, or that is named unresolved in a file with a type error, is listed under possibly_used instead. " +
+			"A symbol declared in a file with a generated-code header is listed under generated instead: change its generator to remove it.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in UnusedInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the report exists: a watcher batch
 		// takes the write lock and may drop a view being analysed.
@@ -873,6 +874,10 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 		if len(report.PossiblyUsed) > 0 {
 			out["possibly_used"] = unusedItems(report.PossiblyUsed)
+		}
+
+		if len(report.Generated) > 0 {
+			out["generated"] = unusedItems(report.Generated)
 		}
 
 		if len(report.Configs) > 1 {

@@ -39,6 +39,8 @@ type UnusedReport struct {
 	Unused  []UnusedFinding
 	// PossiblyUsed holds the findings with a PossibleUse.
 	PossiblyUsed []UnusedFinding
+	// Generated holds the findings declared in generated files.
+	Generated []UnusedFinding
 }
 
 // UnusedAcrossConfigs finds the symbols that are unused under every build
@@ -222,6 +224,12 @@ func (r *unusedRun) report(views []*analysis.View) *UnusedReport {
 		f := UnusedFinding{UnusedSymbol: d.UnusedSymbol}
 		if len(d.configs) < len(views) {
 			f.Configs = d.configs
+		}
+
+		if d.Generated {
+			out.Generated = append(out.Generated, f)
+
+			continue
 		}
 
 		use := d.unresolved
