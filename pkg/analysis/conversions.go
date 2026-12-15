@@ -26,10 +26,10 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool { return c.used[p
 //
 // Ceiling: a conversion to any, or to an interface from outside the workspace,
 // keeps the methods named like those of any known interface (callers may assert
-// them, as fmt does for Stringer), following fields and elements. An
-// interface value passed on that way keeps what was converted to its interface
-// the same way, one hop deep. A converted type also keeps the methods of every
-// interface the workspace asserts to that it implements.
+// them, as fmt does for Stringer), following fields and elements, pointer
+// methods included. An interface passed on that way, or held in such a field or
+// element, keeps what was converted to it the same way. A converted type also
+// keeps the methods of every interface the workspace asserts to that it implements.
 func CollectInterfaceConversions(ws *types.Workspace) *InterfaceConversions {
 	b := &conversionCollector{
 		ws:          ws,
@@ -63,6 +63,7 @@ type conversionCollector struct {
 	info        *gotypes.Info
 	convs       []conversion
 	asserted    []*gotypes.Interface
+	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
 	used        map[token.Pos]bool
 }
 
@@ -374,13 +375,13 @@ func (b *conversionCollector) broad(dst gotypes.Type) bool {
 
 // resolve turns the collected conversions into used methods.
 func (b *conversionCollector) resolve() {
-	var escaped []gotypes.Type
-
 	for _, c := range b.convs {
 		if gotypes.IsInterface(c.src) && b.broad(c.dst) {
-			escaped = append(escaped, c.src)
+			b.escape(c.src)
 		}
 	}
+
+	seen := make(map[gotypes.Type]bool)
 
 	for _, c := range b.convs {
 		if gotypes.IsInterface(c.src) {
@@ -395,20 +396,32 @@ func (b *conversionCollector) resolve() {
 			}
 		}
 
-		if b.broad(c.dst) || b.escapes(escaped, c.dst) {
-			b.keepKnown(c.src, make(map[gotypes.Type]bool))
+		if b.broad(c.dst) {
+			b.keepKnown(c.src, seen)
+		}
+	}
+
+	// keepKnown can escape more interfaces while this loop runs.
+	for next := 0; next < len(b.escaped); {
+		iface := b.escaped[next]
+		next++
+
+		for _, c := range b.convs {
+			if !gotypes.IsInterface(c.src) && gotypes.Identical(c.dst, iface) {
+				b.keepKnown(c.src, seen)
+			}
 		}
 	}
 }
 
-func (b *conversionCollector) escapes(escaped []gotypes.Type, dst gotypes.Type) bool {
-	for _, e := range escaped {
-		if gotypes.Identical(e, dst) {
-			return true
+func (b *conversionCollector) escape(iface gotypes.Type) {
+	for _, e := range b.escaped {
+		if gotypes.Identical(e, iface) {
+			return
 		}
 	}
 
-	return false
+	b.escaped = append(b.escaped, iface)
 }
 
 // keepDeclared keeps the methods of src that iface declares, embedded ones included.
@@ -423,7 +436,7 @@ func (b *conversionCollector) keepDeclared(src gotypes.Type, iface *gotypes.Inte
 }
 
 // keepKnown keeps the methods of t, and of the types it holds, whose name a
-// known interface declares.
+// known interface declares, and escapes the interfaces it holds.
 func (b *conversionCollector) keepKnown(t gotypes.Type, seen map[gotypes.Type]bool) {
 	if seen[t] {
 		return
@@ -432,6 +445,13 @@ func (b *conversionCollector) keepKnown(t gotypes.Type, seen map[gotypes.Type]bo
 	seen[t] = true
 
 	ms := gotypes.NewMethodSet(t)
+	if gotypes.IsInterface(t) {
+		b.escape(t)
+	} else if _, ok := t.Underlying().(*gotypes.Pointer); !ok {
+		// Reflection decodes into addressable fields and elements, whose method set is the pointer's.
+		ms = gotypes.NewMethodSet(gotypes.NewPointer(t))
+	}
+
 	for method := range ms.Methods() {
 		if b.names[method.Obj().Name()] {
 			b.keep(method.Obj())
