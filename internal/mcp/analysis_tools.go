@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -682,8 +684,9 @@ type EnvBooleanViolationItem struct {
 // --- analyze_dependencies ---
 
 type AnalyzeDependenciesInput struct {
-	DetectBackwards bool `json:"detect_backwards,omitempty" jsonschema:"detect backwards dependencies"`
-	SuggestMoves    bool `json:"suggest_moves,omitempty" jsonschema:"suggest symbol moves to improve structure"`
+	DetectBackwards bool   `json:"detect_backwards,omitempty" jsonschema:"detect backwards dependencies"`
+	SuggestMoves    bool   `json:"suggest_moves,omitempty" jsonschema:"suggest symbol moves to improve structure"`
+	Format          string `json:"format,omitempty" jsonschema:"mermaid to return the package graph as a Mermaid flowchart instead of JSON"`
 }
 
 func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
@@ -2492,9 +2495,17 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 	})
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
-		Name:        "analyze_dependencies",
-		Description: "Analyze the dependency graph of the workspace without changing it. Covers every build configuration: imports, dependencies and symbol counts are those of all files, and build_configs lists the configurations when there is more than one. Returns package_coupling (import and symbol counts per package) and dependency_graph: PackageImports (package directory to the import paths of its non-test files), PackageDeps (package directory to the directories of the workspace packages it depends on, transitively, through non-test files), and ImportCycles and TestImportCycles (each {packages: closed path of package directories, one per group of mutually importing packages, so a package in the group may not appear in it; configs: the configurations where the group is cyclic, omitted when all}; cycles are found under each configuration separately, so edges from different configurations never combine). detect_backwards adds backwards_dependencies, imports from an inner layer (domain, core, model) to an outer one (handler, infra, repository), classified by package name. suggest_moves adds suggested_moves, exported symbols referenced from two or more other packages, with the referencing packages, computed in the default build configuration only (as move_by_dependencies picks its candidates).",
+		Name: "analyze_dependencies",
+		Description: "Analyze the dependency graph of the workspace without changing it. Covers every build configuration: imports, dependencies and symbol counts are those of all files, and build_configs lists the configurations when there is more than one. Returns package_coupling (import and symbol counts per package) and dependency_graph: PackageImports (package directory to the import paths of its non-test files), PackageDeps (package directory to the directories of the workspace packages it depends on, transitively, through non-test files), and ImportCycles and TestImportCycles (each {packages: closed path of package directories, one per group of mutually importing packages, so a package in the group may not appear in it; configs: the configurations where the group is cyclic, omitted when all}; cycles are found under each configuration separately, so edges from different configurations never combine). detect_backwards adds backwards_dependencies, imports from an inner layer (domain, core, model) to an outer one (handler, infra, repository), classified by package name. suggest_moves adds suggested_moves, exported symbols referenced from two or more other packages, with the referencing packages, computed in the default build configuration only (as move_by_dependencies picks its candidates). " +
+			"format \"mermaid\" returns instead a Mermaid flowchart as plain text: a node per workspace package, labelled by its directory relative to the workspace root, and an edge per direct import of a workspace package from non-test files under any configuration; it cannot be combined with detect_backwards or suggest_moves.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in AnalyzeDependenciesInput) (*mcpsdk.CallToolResult, any, error) {
+		switch {
+		case in.Format != "" && in.Format != "mermaid":
+			return errResult(fmt.Errorf("unknown format %q: want mermaid, or none for JSON", in.Format)), nil, nil
+		case in.Format == "mermaid" && (in.DetectBackwards || in.SuggestMoves):
+			return errResult(errors.New("format mermaid draws only the package graph: leave out detect_backwards and suggest_moves")), nil, nil
+		}
+
 		state.RLock()
 		defer state.RUnlock()
 
@@ -2510,6 +2521,12 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		})
 		if err != nil {
 			return errResult(err), nil, nil
+		}
+
+		if in.Format == "mermaid" {
+			return &mcpsdk.CallToolResult{
+				Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: mermaidGraph(ws.RootPath, report.Graph.LocalImports)}},
+			}, nil, nil
 		}
 
 		plan := report.Plan
@@ -2538,6 +2555,31 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		return textResult(result), nil, nil
 	})
+}
+
+// mermaidGraph draws edges, keyed by package directory, as a Mermaid flowchart
+// whose nodes are labelled by their directory relative to root.
+func mermaidGraph(root string, edges map[string][]string) string {
+	dirs := slices.Sorted(maps.Keys(edges))
+	ids := make(map[string]string, len(dirs))
+
+	var b strings.Builder
+	b.WriteString("graph TD\n")
+
+	for i, dir := range dirs {
+		ids[dir] = "n" + strconv.Itoa(i)
+
+		rel, _ := filepath.Rel(root, dir) // both absolute, so Rel cannot fail
+		fmt.Fprintf(&b, "  %s[\"%s\"]\n", ids[dir], filepath.ToSlash(rel))
+	}
+
+	for _, dir := range dirs {
+		for _, to := range edges[dir] {
+			fmt.Fprintf(&b, "  %s --> %s\n", ids[dir], ids[to])
+		}
+	}
+
+	return b.String()
 }
 
 // earlyReturnAnalyzer builds a configured earlyreturn analyzer, rejecting

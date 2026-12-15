@@ -231,3 +231,51 @@ func TestAnalyzeDependencies_ImportOnlyInTagFileIsInPackageImports(t *testing.T)
 
 	t.Errorf("PackageImports = %v, want an entry for a", imports)
 }
+
+func TestAnalyzeDependencies_MermaidDrawsDirectWorkspaceImportsOfEveryConfig(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"a/a.go":         "package a\n\nimport \"fmt\"\n\nfunc A() { fmt.Println() }\n",
+		"a/a_windows.go": "package a\n\nimport \"example.com/threadmcp/b\"\n\nfunc W() int { return b.B() }\n",
+		"b/b.go":         "package b\n\nimport \"example.com/threadmcp/c\"\n\nfunc B() int { return c.C() }\n",
+		"c/c.go":         "package c\n\nfunc C() int { return 1 }\n",
+		"d/d.go":         "package d\n",
+		"d/d_test.go":    "package d\n\nimport \"example.com/threadmcp/a\"\n\nvar _ = a.A\n",
+	})
+
+	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	res := callTool(t, sess, "analyze_dependencies", map[string]any{"format": "mermaid"})
+
+	want := "graph TD\n" +
+		"  n0[\"a\"]\n" +
+		"  n1[\"b\"]\n" +
+		"  n2[\"c\"]\n" +
+		"  n3[\"d\"]\n" +
+		"  n0 --> n1\n" +
+		"  n1 --> n2\n"
+	if res.IsError || errText(res) != want {
+		t.Errorf("result = %q (IsError %v), want %q", errText(res), res.IsError, want)
+	}
+}
+
+func TestAnalyzeDependencies_MermaidRefusesSectionsItCannotDraw(t *testing.T) {
+	dir := mbdWorkspace(t, nil)
+
+	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	for _, c := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"format": "dot"}, `unknown format "dot"`},
+		{map[string]any{"format": "mermaid", "suggest_moves": true}, "draws only the package graph"},
+		{map[string]any{"format": "mermaid", "detect_backwards": true}, "draws only the package graph"},
+	} {
+		res := callTool(t, sess, "analyze_dependencies", c.args)
+		if !res.IsError || !strings.Contains(errText(res), c.want) {
+			t.Errorf("%v: got %q (IsError %v), want an error containing %q", c.args, errText(res), res.IsError, c.want)
+		}
+	}
+}
