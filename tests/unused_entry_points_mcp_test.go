@@ -58,3 +58,14 @@ func TestUnused_FindingsInGeneratedFilesAreListedApart(t *testing.T) {
 		t.Errorf("generated = %v, want genDead", got)
 	}
 }
+
+func TestUnused_PackageFilterAcceptsWorkspaceRelativePath(t *testing.T) {
+	out, _ := callUnused(t, map[string]any{"package": "p"}, map[string]string{
+		"p/f.go": "package p\n\nfunc dead() {}\n",
+		"q/g.go": "package q\n\nfunc other() {}\n",
+	})
+
+	if got := declarations(out.Unused); !reflect.DeepEqual(got, []string{"f.go:dead"}) {
+		t.Errorf("unused = %v, want only p's dead", got)
+	}
+}

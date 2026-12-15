@@ -185,19 +185,35 @@ func findUnused(state *MCPServer, in UnusedInput) (*refactor.UnusedReport, error
 
 	req := refactor.UnusedRequest{IncludeExported: in.IncludeExported, RootMarkers: in.RootMarkers}
 	for _, p := range in.RootPackages {
-		pkg := ws.Packages[types.ResolvePackagePath(ws, p)]
-		if pkg == nil {
-			return nil, fmt.Errorf("find unused: root package %q is not in the workspace", p)
+		importPath, err := workspaceImportPath(ws, p)
+		if err != nil {
+			return nil, fmt.Errorf("find unused: root package: %w", err)
 		}
 
-		req.RootPackages = append(req.RootPackages, pkg.ImportPath)
+		req.RootPackages = append(req.RootPackages, importPath)
 	}
 
 	if in.Package != "" {
-		req.Packages = []string{in.Package, types.ResolvePackagePath(ws, in.Package)}
+		importPath, err := workspaceImportPath(ws, in.Package)
+		if err != nil {
+			return nil, fmt.Errorf("find unused: %w", err)
+		}
+
+		req.Packages = []string{importPath}
 	}
 
 	return state.GetEngine().UnusedAcrossConfigs(req)
+}
+
+// workspaceImportPath returns the import path of the workspace package p
+// names as import path, directory or workspace-relative path.
+func workspaceImportPath(ws *types.Workspace, p string) (string, error) {
+	pkg := ws.Packages[types.ResolvePackagePath(ws, p)]
+	if pkg == nil {
+		return "", fmt.Errorf("package %q is not in the workspace", p)
+	}
+
+	return pkg.ImportPath, nil
 }
 
 func unusedItems(findings []refactor.UnusedFinding) []UnusedSymbolItem {
