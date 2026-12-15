@@ -273,6 +273,12 @@ func TestExternalLoadSettings(t *testing.T) {
 			[]string{"GOPROXY=off", "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0"}, nil},
 		{"same os other arch", NewBuildConfig("darwin", "amd64", true),
 			[]string{"GOPROXY=off", "GOOS=darwin", "GOARCH=amd64", "CGO_ENABLED=0"}, nil},
+		{"port that must link externally", NewBuildConfig("ios", "arm64", true),
+			[]string{"GOPROXY=off", "GOOS=ios", "GOARCH=arm64", "CGO_ENABLED=1"}, nil},
+		{"android port that must link externally", NewBuildConfig("android", "amd64", false),
+			[]string{"GOPROXY=off", "GOOS=android", "GOARCH=amd64", "CGO_ENABLED=1"}, nil},
+		{"android port that links internally", NewBuildConfig("android", "arm64", true),
+			[]string{"GOPROXY=off", "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=0"}, nil},
 		{"tags", NewBuildConfig("darwin", "arm64", false, "b", "a"),
 			[]string{"GOPROXY=off", "GOOS=darwin", "GOARCH=arm64", "CGO_ENABLED=0"}, []string{"-tags=a,b"}},
 	} {
