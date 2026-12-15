@@ -259,6 +259,8 @@ func resolveOptionalPackage(ws *types.Workspace, path string) string {
 // parse or plan, naming it by its position.
 func (e *DefaultEngine) planSteps(ws *types.Workspace, steps []string) (*types.RefactoringPlan, error) {
 	parsed := make([]*batchStep, 0, len(steps))
+	deletes := &safeDeletePlanner{}
+
 	for i, raw := range steps {
 		step, err := e.parseStep(ws, raw)
 		if err != nil {
@@ -266,6 +268,11 @@ func (e *DefaultEngine) planSteps(ws *types.Workspace, steps []string) (*types.R
 		}
 
 		parsed = append(parsed, step)
+
+		if step.safeDelete != nil {
+			deletes.reqs = append(deletes.reqs, *step.safeDelete)
+			deletes.stepNos = append(deletes.stepNos, i+1)
+		}
 	}
 
 	err := findPackageStepConflict(parsed)
@@ -275,13 +282,15 @@ func (e *DefaultEngine) planSteps(ws *types.Workspace, steps []string) (*types.R
 
 	plans := make([]*types.RefactoringPlan, 0, len(parsed))
 
-	deletes, err := e.planSafeDeletes(parsed)
-	if err != nil {
-		return nil, err
-	}
+	// The safe_delete steps are planned together, so a use inside code another
+	// of them deletes does not block.
+	if len(deletes.reqs) > 0 {
+		plan, err := e.planAcrossConfigs(&safeDeleteBatchPlanner{deletes})
+		if err != nil {
+			return nil, fmt.Errorf("plan safe deletes: %w", err)
+		}
 
-	if deletes != nil {
-		plans = append(plans, deletes)
+		plans = append(plans, plan)
 	}
 
 	for i, step := range parsed {
@@ -298,35 +307,6 @@ func (e *DefaultEngine) planSteps(ws *types.Workspace, steps []string) (*types.R
 	}
 
 	return MergeStepPlans(plans)
-}
-
-// planSafeDeletes plans the safe_delete steps together, so a use inside code
-// another of them deletes does not block. It returns nil when there are none.
-func (e *DefaultEngine) planSafeDeletes(steps []*batchStep) (*types.RefactoringPlan, error) {
-	var (
-		reqs    []types.SafeDeleteRequest
-		stepNos []int
-	)
-
-	for i, step := range steps {
-		if step.safeDelete != nil {
-			reqs = append(reqs, *step.safeDelete)
-			stepNos = append(stepNos, i+1)
-		}
-	}
-
-	if len(reqs) == 0 {
-		return nil, nil
-	}
-
-	p := &safeDeleteBatchPlanner{&safeDeletePlanner{reqs: reqs, stepNos: stepNos}}
-
-	plan, err := e.planAcrossConfigs(p)
-	if err != nil {
-		return nil, fmt.Errorf("plan safe deletes: %w", err)
-	}
-
-	return plan, nil
 }
 
 // BatchOperationOperation implements executing multiple operations atomically
