@@ -1,0 +1,267 @@
+package lsp
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// client talks to a server over pipes, one reply at a time.
+type client struct {
+	in     *io.PipeWriter
+	out    *bufio.Reader
+	served chan error
+	lastID int
+}
+
+func connect(t *testing.T) *client {
+	t.Helper()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	c := &client{in: inW, out: bufio.NewReader(outR), served: make(chan error, 1)}
+
+	go func() { c.served <- Serve(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+
+	return c
+}
+
+func (c *client) send(t *testing.T, m map[string]any) {
+	t.Helper()
+
+	err := writeMessage(c.in, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type reply struct {
+	ID     int             `json:"id"`
+	Result json.RawMessage `json:"result"`
+	Error  *rpcError       `json:"error"`
+}
+
+func (c *client) receive(t *testing.T) reply {
+	t.Helper()
+
+	header, err := c.out.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var length int
+
+	err = json.Unmarshal([]byte(header[len("Content-Length: "):len(header)-2]), &length)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := make([]byte, length+2)
+
+	_, err = io.ReadFull(c.out, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var r reply
+
+	err = json.Unmarshal(body, &r)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return r
+}
+
+func (c *client) ask(t *testing.T, method string, params any) reply {
+	t.Helper()
+
+	c.lastID++
+	c.send(t, map[string]any{"id": c.lastID, "method": method, "params": params})
+
+	r := c.receive(t)
+	if r.ID != c.lastID {
+		t.Fatalf("reply to %d, want %d", r.ID, c.lastID)
+	}
+
+	return r
+}
+
+func (c *client) start(t *testing.T, root string, encodings ...string) {
+	t.Helper()
+
+	r := c.ask(t, "initialize", map[string]any{
+		"rootUri":      uriOf(root),
+		"capabilities": map[string]any{"general": map[string]any{"positionEncodings": encodings}},
+	})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
+}
+
+func at(path string, line, character int) map[string]any {
+	return map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"position":     position{Line: line, Character: character},
+		"context":      map[string]any{"includeDeclaration": true},
+	}
+}
+
+func decoded(t *testing.T, r reply) []location {
+	t.Helper()
+
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	var out []location
+
+	err := json.Unmarshal(r.Result, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+func writeModule(t *testing.T, source string) (root, path string) {
+	t.Helper()
+
+	root = filepath.Join(t.TempDir(), "with space")
+	path = filepath.Join(root, "a.go")
+
+	err := os.MkdirAll(root, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, content := range map[string]string{"go.mod": "module example.com/a\n\ngo 1.22\n", "a.go": source} {
+		err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return root, path
+}
+
+func TestServe_PositionsFollowTheNegotiatedEncoding(t *testing.T) {
+	// "𝄞é" before the use takes 6 bytes and 3 UTF-16 units.
+	root, path := writeModule(t, "package a\n\nconst C = 1\n\nvar _, _ = \"𝄞é\", C\n")
+
+	for _, tc := range []struct {
+		encodings []string
+		character int
+	}{
+		{[]string{"utf-16", "utf-8"}, 21},
+		{[]string{"utf-16"}, 18},
+		{nil, 18},
+	} {
+		c := connect(t)
+		c.start(t, root, tc.encodings...)
+
+		use := location{URI: uriOf(path), Range: span{position{4, tc.character}, position{4, tc.character + 1}}}
+		declared := location{URI: uriOf(path), Range: span{position{2, 6}, position{2, 7}}}
+
+		got := decoded(t, c.ask(t, "textDocument/definition", at(path, 4, tc.character)))
+		if !reflect.DeepEqual(got, []location{declared}) {
+			t.Errorf("%v: definition = %+v, want %+v", tc.encodings, got, declared)
+		}
+
+		got = decoded(t, c.ask(t, "textDocument/references", at(path, 2, 6)))
+		if !reflect.DeepEqual(got, []location{declared, use}) {
+			t.Errorf("%v: references = %+v, want %+v and %+v", tc.encodings, got, declared, use)
+		}
+	}
+}
+
+func TestServe_FollowsFilesChangedOnDisk(t *testing.T) {
+	root, path := writeModule(t, "package a\n\nfunc F() {}\n")
+	c := connect(t)
+	c.start(t, root)
+
+	err := os.WriteFile(path, []byte("package a\n\n\n\nfunc F() {}\n\nvar _ = F\n"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c.send(t, map[string]any{"method": "workspace/didChangeWatchedFiles", "params": map[string]any{
+		"changes": []map[string]any{{"uri": uriOf(path), "type": 2}},
+	}})
+
+	got := decoded(t, c.ask(t, "textDocument/definition", at(path, 6, 8)))
+	if len(got) != 1 || got[0].Range.Start != (position{4, 5}) {
+		t.Errorf("definition = %+v, want line 5", got)
+	}
+}
+
+func TestServe_AnswersWhatItCannotDo(t *testing.T) {
+	root, path := writeModule(t, "package a\n\n// nothing\nvar _ = len(\"\")\n")
+	c := connect(t)
+
+	r := c.ask(t, "textDocument/definition", at(path, 0, 0))
+	if r.Error == nil || r.Error.Code != codeNotInitialized {
+		t.Errorf("before initialize: %+v", r.Error)
+	}
+
+	c.start(t, root)
+
+	got := decoded(t, c.ask(t, "textDocument/definition", at(path, 2, 4)))
+	if len(got) != 0 {
+		t.Errorf("definition in a comment = %+v", got)
+	}
+
+	for method, code := range map[string]int{"textDocument/hover": codeMethodNotFound, "textDocument/references": codeInternal} {
+		r := c.ask(t, method, at(path, 3, 8))
+		if r.Error == nil || r.Error.Code != code {
+			t.Errorf("%s: error = %+v, want code %d", method, r.Error, code)
+		}
+	}
+
+	r = c.ask(t, "shutdown", nil)
+	if r.Error != nil || string(r.Result) != "null" {
+		t.Errorf("shutdown = %s, %+v", r.Result, r.Error)
+	}
+
+	c.send(t, map[string]any{"method": "exit"})
+
+	err := <-c.served
+	if err != nil {
+		t.Errorf("Serve = %v after exit", err)
+	}
+}
+
+func TestServe_DoesNotStartACancelledRequest(t *testing.T) {
+	root, path := writeModule(t, "package a\n\nvar V int\n")
+	c := connect(t)
+	c.start(t, root)
+
+	// The cancellation is read while initialized, which loads, is handled.
+	c.send(t, map[string]any{"method": "$/cancelRequest", "params": map[string]any{"id": 2}})
+
+	r := c.ask(t, "textDocument/definition", at(path, 2, 4))
+	if r.Error == nil || r.Error.Code != codeCancelled {
+		t.Errorf("error = %+v, want cancelled", r.Error)
+	}
+}
+
+func TestServe_EndsWhenTheClientGoes(t *testing.T) {
+	c := connect(t)
+
+	err := c.in.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = <-c.served
+	if err != nil {
+		t.Errorf("Serve = %v", err)
+	}
+}
