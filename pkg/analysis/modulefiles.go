@@ -4,6 +4,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/mod/modfile"
 )
 
 // readModuleFiles returns the content, by path, of the files under and above
@@ -35,11 +37,17 @@ func HasGoMod(dir string) bool {
 	return err == nil
 }
 
+// GoModFile returns the go.mod file in dir or its closest parent holding one,
+// or "".
+func GoModFile(dir string) string { return closestFile(dir, "go.mod") }
+
 // GoWorkFile returns the go.work file in dir or its closest parent holding
 // one, or "".
-func GoWorkFile(dir string) string {
+func GoWorkFile(dir string) string { return closestFile(dir, "go.work") }
+
+func closestFile(dir, name string) string {
 	for {
-		path := filepath.Join(dir, "go.work")
+		path := filepath.Join(dir, name)
 
 		_, err := os.Stat(path)
 		if err == nil {
@@ -53,6 +61,45 @@ func GoWorkFile(dir string) string {
 
 		dir = parent
 	}
+}
+
+// outsideGoWork reports whether a go.work applies at the module root that does
+// not use the module. The go tool then lists none of its packages.
+func outsideGoWork(root string) bool {
+	work := GoWorkFile(root)
+	if work == "" || os.Getenv("GOWORK") != "" {
+		return false
+	}
+
+	content, err := os.ReadFile(work)
+	if err != nil {
+		return false
+	}
+
+	// The go tool reports a malformed file.
+	parsed, err := modfile.ParseWork(work, content, nil)
+	if err != nil {
+		return false
+	}
+
+	module, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+
+	for _, use := range parsed.Use {
+		dir := filepath.FromSlash(use.Path)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(filepath.Dir(work), dir)
+		}
+
+		used, err := os.Stat(dir)
+		if err == nil && os.SameFile(module, used) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ModuleFilesChanged reports whether go.mod, go.sum or the go.work in force

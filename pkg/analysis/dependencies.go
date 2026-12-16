@@ -3,6 +3,7 @@ package analysis
 import (
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -61,7 +62,7 @@ func (da *DependencyAnalyzer) collectPackageImports(pkg *types.Package, imports 
 
 		for _, imp := range file.AST.Imports {
 			if imp.Path != nil {
-				pkgImports = append(pkgImports, imp.Path.Value[1:len(imp.Path.Value)-1])
+				pkgImports = append(pkgImports, strings.Trim(imp.Path.Value, "`\""))
 			}
 		}
 	}

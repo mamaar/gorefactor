@@ -98,7 +98,7 @@ func (v *View) DependencyOf(file string) *Dependency {
 	}
 
 	for _, n := range s.byPath {
-		if slices.Contains(n.meta.CompiledGoFiles, file) {
+		if slices.Contains(n.sources, file) {
 			return &Dependency{set: s, pkg: n}
 		}
 	}
@@ -109,8 +109,8 @@ func (v *View) DependencyOf(file string) *Dependency {
 // Path returns the package's import path.
 func (d *Dependency) Path() string { return d.pkg.meta.PkgPath }
 
-// Files returns the paths of the files the package is compiled from.
-func (d *Dependency) Files() []string { return d.pkg.meta.CompiledGoFiles }
+// Files returns the paths of the package's source files.
+func (d *Dependency) Files() []string { return d.pkg.sources }
 
 // Import returns the package d's own import of path resolves to, or nil.
 func (d *Dependency) Import(path string) *Dependency {
@@ -159,7 +159,7 @@ func (d *Dependency) Inspect() (map[string]*ast.File, *gotypes.Info) {
 
 	var files []*ast.File
 
-	for _, name := range n.meta.CompiledGoFiles {
+	for _, name := range n.sources {
 		f, _ := parser.ParseFile(s.fset, name, nil, parser.AllErrors|parser.SkipObjectResolution)
 		if f != nil {
 			in.files[name] = f
@@ -167,7 +167,7 @@ func (d *Dependency) Inspect() (map[string]*ast.File, *gotypes.Info) {
 		}
 	}
 
-	conf := gotypes.Config{Importer: &externalImporter{set: s, pkg: n}, Error: ignoreTypeError, Sizes: s.sizes}
+	conf := gotypes.Config{Importer: &externalImporter{set: s, pkg: n}, Error: ignoreTypeError, Sizes: s.sizes, FakeImportC: true}
 	_, _ = conf.Check(n.meta.PkgPath, s.fset, files, in.info)
 	s.inspected = in
 

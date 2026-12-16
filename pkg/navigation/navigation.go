@@ -34,7 +34,8 @@ type Location struct {
 }
 
 // References is where an object is declared and where it is used. Uses of a
-// method include those of the methods it stands for through an interface.
+// method include those of the methods it stands for through an interface, for an
+// interface no module declares only in the method's own package.
 type References struct {
 	Declaration Location
 	Uses        []Location // by path and offset, only in the workspace
@@ -45,6 +46,7 @@ type References struct {
 type Navigator struct {
 	root    string
 	logger  *slog.Logger
+	stale   bool      // modules must be loaded again before they are used
 	modules []*module // a nested module before the one around it
 	goroot  string    // set on first use
 }
@@ -55,43 +57,50 @@ type module struct {
 	updater *watch.WorkspaceUpdater
 }
 
-// Load reads the modules at and below root. A root without any is read as a
-// folder of packages that cannot import each other.
-func Load(root string, logger *slog.Logger) (*Navigator, error) {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("load %s: %w", root, err)
-	}
-
-	n := &Navigator{root: abs, logger: logger}
-
-	return n, n.reload()
+// New returns a navigator of the modules at and below root, an absolute path,
+// or of the module around it when there are none. They are loaded by the first
+// call that needs them, and by the next one if that fails.
+func New(root string, logger *slog.Logger) *Navigator {
+	return &Navigator{root: filepath.Clean(root), logger: logger, stale: true}
 }
 
-func (n *Navigator) reload() error {
+func (n *Navigator) refresh() error {
+	if !n.stale {
+		return nil
+	}
+
 	dirs, err := moduleDirs(n.root)
 	if err != nil {
 		return err
 	}
 
-	modules := make([]*module, 0, len(dirs))
+	modules := make([]*module, len(dirs))
 
-	for _, dir := range dirs {
-		set, err := analysis.LoadNavigationSet(dir, analysis.DefaultBuildConfig(), n.logger)
+	for i, dir := range dirs {
+		modules[i], err = n.load(dir)
 		if err != nil {
-			return fmt.Errorf("load %s: %w", dir, err)
+			return err
 		}
-
-		modules = append(modules, &module{dir: dir, set: set, updater: watch.NewUpdater(set, n.logger)})
 	}
 
 	n.modules = modules
+	n.goroot = ""
+	n.stale = false
 
 	return nil
 }
 
+func (n *Navigator) load(dir string) (*module, error) {
+	set, err := analysis.LoadNavigationSet(dir, analysis.DefaultBuildConfig(), n.logger)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", dir, err)
+	}
+
+	return &module{dir: dir, set: set, updater: watch.NewUpdater(set, n.logger)}, nil
+}
+
 // moduleDirs returns the folders at and below root that hold a go.mod,
-// longest path first, or root when none does.
+// longest path first. When none does it is the closest one above, or else root.
 func moduleDirs(root string) ([]string, error) {
 	var dirs []string
 
@@ -113,43 +122,90 @@ func moduleDirs(root string) ([]string, error) {
 		return nil, fmt.Errorf("find modules: %w", err)
 	}
 
-	if len(dirs) == 0 {
-		return []string{root}, nil
+	if len(dirs) > 0 {
+		slices.SortFunc(dirs, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+		return dirs, nil
 	}
 
-	slices.SortFunc(dirs, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	above := analysis.GoModFile(root)
+	if above != "" {
+		return []string{filepath.Dir(above)}, nil
+	}
 
-	return dirs, nil
+	return []string{root}, nil
 }
 
-// Prepare lists and checks the packages the modules depend on, which the
+// Prepare loads the modules and checks the packages they depend on, which the
 // first lookup otherwise waits for.
-func (n *Navigator) Prepare() {
+func (n *Navigator) Prepare() error {
+	err := n.refresh()
+	if err != nil {
+		return err
+	}
+
 	for _, m := range n.modules {
 		m.set.Primary().WarmExternals()
 	}
+
+	return nil
 }
 
 // Changed takes in files that were created, edited or removed on disk.
 func (n *Navigator) Changed(paths []string) error {
-	if slices.ContainsFunc(paths, isModuleFile) {
-		return n.reload()
+	if n.stale || slices.ContainsFunc(paths, isModuleFile) {
+		n.stale = true
+		return n.refresh()
 	}
 
-	events := make(map[*module][]watch.ChangeEvent)
+	for i, m := range n.modules {
+		if n.dependsOn(m, paths) {
+			fresh, err := n.load(m.dir)
+			if err != nil {
+				n.stale = true
+				return err
+			}
 
-	for _, path := range paths {
-		m := n.moduleOf(path)
-		if m != nil {
-			events[m] = append(events[m], watch.ChangeEvent{Path: path, Op: fsnotify.Write})
+			n.modules[i] = fresh
+
+			continue
+		}
+
+		var events []watch.ChangeEvent
+
+		for _, path := range paths {
+			if n.moduleOf(path) == m {
+				events = append(events, watch.ChangeEvent{Path: path, Op: fsnotify.Write})
+			}
+		}
+
+		if len(events) > 0 {
+			m.updater.HandleChanges(events)
 		}
 	}
 
-	for m, batch := range events {
-		m.updater.HandleChanges(batch)
+	return nil
+}
+
+// dependsOn reports whether m uses a package that one of paths belongs to
+// and another module, or none, holds.
+func (n *Navigator) dependsOn(m *module, paths []string) bool {
+	for _, path := range paths {
+		holder := n.moduleOf(path)
+		if holder == m || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+
+		dir, importPath := filepath.Dir(path), ""
+		if holder != nil {
+			importPath = analysis.ComputeImportPath(holder.set.Primary().Workspace, dir)
+		}
+
+		if m.set.DependsOn(dir, importPath) {
+			return true
+		}
 	}
 
-	return nil
+	return false
 }
 
 func isModuleFile(path string) bool {
@@ -185,6 +241,11 @@ type source struct {
 // source returns the file at path as the host's build configuration sees it,
 // or the first other one that includes it.
 func (n *Navigator) source(path string) (*source, error) {
+	err := n.refresh()
+	if err != nil {
+		return nil, err
+	}
+
 	m := n.moduleOf(path)
 	if m != nil {
 		src := workspaceSource(m.set.Primary(), path)
@@ -360,19 +421,52 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 	}
 
 	refs := &References{Declaration: declared}
+	home := n.moduleOf(declared.Path)
 
-	for _, m := range n.modules {
-		v := m.set.Primary()
+	views := make([]*analysis.View, len(n.modules))
+	for i, m := range n.modules {
+		views[i] = m.set.Primary()
 		if m == n.moduleOf(path) {
-			v = src.view
+			views[i] = src.view
 		}
+	}
 
-		uses, err := usesIn(v, src, obj, analysis.Declaration{Path: declared.Path, Offset: declared.Offset, PkgPath: target})
+	searched := []analysis.Declaration{{Path: declared.Path, Offset: declared.Offset, PkgPath: target}}
+
+	var outside []analysis.Declaration // methods of interfaces no module declares
+
+	for _, v := range views {
+		for _, d := range corresponding(v, src, obj, target) {
+			if n.declares(d.PkgPath) {
+				searched = append(searched, d)
+			} else {
+				outside = append(outside, d)
+			}
+		}
+	}
+
+	for i, m := range n.modules {
+		uses, err := usesIn(views[i], searched)
 		if err != nil {
 			return nil, err
 		}
 
 		refs.Uses = append(refs.Uses, uses...)
+
+		if m != home {
+			continue
+		}
+
+		uses, err = usesIn(views[i], outside)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, use := range uses {
+			if filepath.Dir(use.Path) == filepath.Dir(declared.Path) {
+				refs.Uses = append(refs.Uses, use)
+			}
+		}
 	}
 
 	slices.SortFunc(refs.Uses, func(a, b Location) int {
@@ -420,36 +514,69 @@ func (s *source) declared(offset int) (gotypes.Object, Location, error) {
 	return obj, at, err
 }
 
-// usesIn returns the uses in v's workspace of obj, declared at d and found in
-// src, and of the methods it stands for. obj is nil when it
-// is known by its place alone.
-func usesIn(v *analysis.View, src *source, obj gotypes.Object, d analysis.Declaration) ([]Location, error) {
-	pkg := v.TypesPackage(d.PkgPath)
-	if pkg == nil {
-		return nil, nil
+// declares reports whether one of the modules holds the package pkgPath.
+func (n *Navigator) declares(pkgPath string) bool {
+	return slices.ContainsFunc(n.modules, func(m *module) bool {
+		_, ok := m.set.Primary().Workspace.ImportToPath[pkgPath]
+		return ok
+	})
+}
+
+// corresponding returns the methods v knows that obj, found in src and
+// declared in pkgPath, stands for if it is a method.
+func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath string) []analysis.Declaration {
+	method, ok := obj.(*gotypes.Func)
+	if !ok || method.Signature().Recv() == nil {
+		return nil
 	}
 
+	pkg := v.TypesPackage(pkgPath)
+	if pkg == nil {
+		return nil
+	}
+
+	if src.view != v || src.dep != nil {
+		method = sameMethod(pkg, method)
+	}
+
+	if method == nil {
+		return nil
+	}
+
+	checkAll(v)
+
+	var out []analysis.Declaration
+
+	for _, m := range refactor.CorrespondingMethods(v.Workspace, method) {
+		if m.Pkg() == nil {
+			continue // the Error of the language's error
+		}
+
+		f := v.Workspace.FileSet.File(m.Pos())
+		out = append(out, analysis.Declaration{Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
+	}
+
+	return out
+}
+
+func checkAll(v *analysis.View) {
 	for _, p := range v.Workspace.Packages {
 		v.Parser.EnsureTypeChecked(v.Workspace, p)
 	}
+}
+
+// usesIn returns the uses in v's workspace of what is declared at declarations.
+func usesIn(v *analysis.View, declarations []analysis.Declaration) ([]Location, error) {
+	known := slices.ContainsFunc(declarations, func(d analysis.Declaration) bool { return v.TypesPackage(d.PkgPath) != nil })
+	if !known {
+		return nil, nil
+	}
+
+	checkAll(v)
 
 	idx, err := v.ReferenceIndex()
 	if err != nil {
 		return nil, fmt.Errorf("uses: %w", err)
-	}
-
-	declarations := []analysis.Declaration{d}
-
-	method, ok := obj.(*gotypes.Func)
-	if ok && src.view != v || src.dep != nil {
-		method = sameMethod(pkg, method)
-	}
-
-	if method != nil && method.Signature().Recv() != nil {
-		for _, m := range refactor.CorrespondingMethods(v.Workspace, method) {
-			f := v.Workspace.FileSet.File(m.Pos())
-			declarations = append(declarations, analysis.Declaration{Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
-		}
 	}
 
 	var uses []Location
@@ -466,12 +593,8 @@ func usesIn(v *analysis.View, src *source, obj gotypes.Object, d analysis.Declar
 }
 
 // sameMethod returns pkg's own object for method, which was checked
-// elsewhere, or nil when method is nil, no method, or not of a named type.
+// elsewhere, or nil when its receiver is not of a named type.
 func sameMethod(pkg *gotypes.Package, method *gotypes.Func) *gotypes.Func {
-	if method == nil || method.Signature().Recv() == nil {
-		return nil
-	}
-
 	t := method.Signature().Recv().Type()
 
 	ptr, ok := t.(*gotypes.Pointer)

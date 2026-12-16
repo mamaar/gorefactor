@@ -40,13 +40,15 @@ and viewers that read files from disk.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
-  include its implementations.
-- Every module at and below the folder is loaded, each with its own dependencies. A nested module is searched with the rest.
+  include its implementations. An interface declared outside the modules counts only in the method's own package.
+- Every module at and below the folder is loaded, each with its own dependencies, or else the one around it. A nested
+  module is searched with the rest. Without a `go.mod` in any of these places little can be resolved.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 
-It sees edits only through `workspace/didChangeWatchedFiles`: it takes no text of open documents, and does not ask the
-client to watch. Files that no package includes, such as those tagged `//go:build ignore`, are not answered for.
-References are searched under the host's build configuration, or that of the file asked from if the host's leaves it out.
+It sees edits only through `workspace/didChangeWatchedFiles`, which must name every file, also those of a folder that
+was removed: it takes no text of open documents, and does not ask the client to watch. Files that no package includes,
+such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
+configuration, or that of the file asked from if the host's leaves it out.
 
 ## Tools
 

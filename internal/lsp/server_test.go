@@ -187,13 +187,18 @@ func TestServe_FollowsFilesChangedOnDisk(t *testing.T) {
 	c := connect(t)
 	c.start(t, root)
 
+	before := decoded(t, c.ask(t, "textDocument/definition", at(path, 2, 5)))
+	if len(before) != 1 {
+		t.Fatalf("definition = %+v before the edit", before)
+	}
+
 	err := os.WriteFile(path, []byte("package a\n\n\n\nfunc F() {}\n\nvar _ = F\n"), 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	c.send(t, map[string]any{"method": "workspace/didChangeWatchedFiles", "params": map[string]any{
-		"changes": []map[string]any{{"uri": uriOf(path), "type": 2}},
+		"changes": []map[string]any{{"uri": "git:/a.go", "type": 2}, {"uri": uriOf(path), "type": 2}},
 	}})
 
 	got := decoded(t, c.ask(t, "textDocument/definition", at(path, 6, 8)))
@@ -249,6 +254,16 @@ func TestServe_DoesNotStartACancelledRequest(t *testing.T) {
 	r := c.ask(t, "textDocument/definition", at(path, 2, 4))
 	if r.Error == nil || r.Error.Code != codeCancelled {
 		t.Errorf("error = %+v, want cancelled", r.Error)
+	}
+}
+
+func TestServe_ExitWithoutShutdownIsAnError(t *testing.T) {
+	c := connect(t)
+	c.send(t, map[string]any{"method": "exit"})
+
+	err := <-c.served
+	if err == nil {
+		t.Error("no error")
 	}
 }
 
