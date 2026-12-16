@@ -78,6 +78,10 @@ type GoParser struct {
 	// checkPassHook, if set, is invoked for every go/types pass over pkg's files.
 	checkPassHook func(pkg *types.Package)
 
+	// partial keeps files with syntax errors and test files with type errors,
+	// which the refactoring tools must not plan edits in.
+	partial bool
+
 	// loadPackages stands in for packages.Load in tests.
 	loadPackages func(cfg *packages.Config, patterns ...string) ([]*packages.Package, error)
 }
@@ -220,9 +224,10 @@ func collectImports(pkg *types.Package) {
 	}
 }
 
-// admits reports whether src parsed cleanly and matches the build config.
+// admits reports whether src parsed cleanly, or well enough to name its
+// package under partial, and matches the build config.
 func (p *GoParser) admits(src *SourceFile) bool {
-	if src.Err != nil {
+	if src.Err != nil && (!p.partial || !src.namesPackage()) {
 		p.logger.Debug("skipping unparsable file", "path", src.Path, "err", src.Err)
 		return false
 	}
@@ -243,8 +248,8 @@ func absWorkspaceRoot(rootPath string) (string, error) {
 	return abs, nil
 }
 
-func loadSources(tree *SourceTree, absRoot string) error {
-	err := tree.Load(absRoot)
+func loadSources(loadTree func(string) error, absRoot string) error {
+	err := loadTree(absRoot)
 	if err != nil {
 		return &types.RefactorError{
 			Type:    types.FileSystemError,
@@ -717,7 +722,7 @@ func (p *GoParser) checkSheddingTests(ws *types.Workspace, pkg *types.Package, b
 		res.pkg, res.info, res.err = p.checkFiles(ws, pkg, files, errs)
 
 		bad := errs.firstPerFile(ws.FileSet, tests)
-		if len(bad) == 0 {
+		if len(bad) == 0 || p.partial {
 			res.production = errs.firstPerFile(ws.FileSet, productionFiles(pkg, base))
 			return res
 		}
@@ -1024,7 +1029,8 @@ func (imp *workspaceImporter) loadExternal() {
 		return
 	}
 
-	if imp.parser.buildConfig.isPort(runtime.GOOS, runtime.GOARCH) && !imp.hasExternalImports() {
+	// importer.Default() positions lack columns, which navigation needs.
+	if !imp.parser.partial && imp.parser.buildConfig.isPort(runtime.GOOS, runtime.GOARCH) && !imp.hasExternalImports() {
 		// Nothing in this workspace imports a third-party module, so the whole
 		// point of the load — resolving module-cache packages that
 		// importer.Default() cannot see — does not apply. Skipping matters

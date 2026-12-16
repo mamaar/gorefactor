@@ -103,6 +103,9 @@ type WorkspaceSet struct {
 	tree        *SourceTree
 	primary     *View
 
+	// partial is set for a navigation set; see GoParser.partial.
+	partial bool
+
 	// mu guards views and covering. It is taken after the caller's workspace
 	// lock (MCPServer.mu) and before any View, GoParser or SourceTree lock;
 	// type-checking never takes it.
@@ -114,6 +117,20 @@ type WorkspaceSet struct {
 // LoadWorkspaceSet reads and parses every .go file under root once and builds
 // the primary view.
 func LoadWorkspaceSet(root string, primary BuildConfig, logger *slog.Logger) (*WorkspaceSet, error) {
+	tree := NewSourceTree(token.NewFileSet())
+	return (&WorkspaceSet{tree: tree}).load(root, primary, tree.Load, logger)
+}
+
+// LoadNavigationSet is LoadWorkspaceSet for looking code up, not for changing
+// it: files with syntax errors and test files with type errors stay in, with
+// what could be resolved in them, and modules nested below root are left out.
+func LoadNavigationSet(root string, primary BuildConfig, logger *slog.Logger) (*WorkspaceSet, error) {
+	tree := NewSourceTree(token.NewFileSet())
+	return (&WorkspaceSet{tree: tree, partial: true}).load(root, primary, tree.LoadModule, logger)
+}
+
+// load fills in s from the files loadTree records for root.
+func (s *WorkspaceSet) load(root string, primary BuildConfig, loadTree func(string) error, logger *slog.Logger) (*WorkspaceSet, error) {
 	absRoot, err := absWorkspaceRoot(root)
 	if err != nil {
 		logger.Error("failed to get absolute path", "path", root, "err", err)
@@ -122,22 +139,17 @@ func LoadWorkspaceSet(root string, primary BuildConfig, logger *slog.Logger) (*W
 
 	logger.Info("parsing workspace", "path", absRoot)
 
-	tree := NewSourceTree(token.NewFileSet())
-
-	err = loadSources(tree, absRoot)
+	err = loadSources(loadTree, absRoot)
 	if err != nil {
 		logger.Error("workspace discovery failed", "path", root, "err", err)
 		return nil, err
 	}
 
-	s := &WorkspaceSet{
-		root:        absRoot,
-		module:      readModule(absRoot),
-		moduleFiles: readModuleFiles(absRoot),
-		logger:      logger,
-		tree:        tree,
-		views:       make(map[string]*View),
-	}
+	s.root = absRoot
+	s.module = readModule(absRoot)
+	s.moduleFiles = readModuleFiles(absRoot)
+	s.logger = logger
+	s.views = make(map[string]*View)
 
 	s.primary = s.buildView(primary)
 
@@ -150,6 +162,7 @@ func LoadWorkspaceSet(root string, primary BuildConfig, logger *slog.Logger) (*W
 // reads and parses nothing.
 func (s *WorkspaceSet) buildView(cfg BuildConfig) *View {
 	parser := newViewParser(s.logger, s.tree, cfg)
+	parser.partial = s.partial
 
 	ws := parser.projectWorkspace(s.root, s.module)
 	if s.primary != nil {

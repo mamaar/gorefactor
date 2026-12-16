@@ -36,11 +36,12 @@ type indexEntry struct {
 }
 
 // objectEntry is a lightweight index entry keyed by types.Object pointer identity.
-// Only 3 fields are needed since the map key already identifies the symbol —
+// Only these fields are needed since the map key already identifies the symbol —
 // no selector/alias/receiver fields required.
 type objectEntry struct {
 	File          *types.File
 	Pos           token.Pos
+	End           token.Pos
 	IsDeclaration bool
 }
 

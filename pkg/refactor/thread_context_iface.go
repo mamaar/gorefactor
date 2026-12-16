@@ -612,6 +612,14 @@ func (s *ifaceSurvey) expansionOf(f *gotypes.Func) []*gotypes.Func {
 	return s.declaredFuncs(out)
 }
 
+// CorrespondingMethods returns the methods of ws that f stands for through
+// interface satisfaction: the interface methods a concrete f satisfies, or the
+// implementations of an interface method, which may be declared outside ws. The
+// packages of ws must be type-checked.
+func CorrespondingMethods(ws *pkgtypes.Workspace, f *gotypes.Func) []*gotypes.Func {
+	return surveyInterfaces(ws).expansionOf(canonicalFunc(f))
+}
+
 // viewsOf returns every checked copy of the named type recv is or points to,
 // or recv alone when the workspace does not declare it at package level.
 func (s *ifaceSurvey) viewsOf(recv gotypes.Type) []gotypes.Type {
