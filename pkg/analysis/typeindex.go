@@ -135,8 +135,12 @@ func newPackageIndex(inspect *inspector.Inspector, pkg *gotypes.Package, info *g
 
 // Uses returns an iterator over all cursors that reference obj in this package.
 func (ix *packageIndex) Uses(obj gotypes.Object) iter.Seq[inspector.Cursor] {
+	return ix.usesOf(ObjectIDOf(obj))
+}
+
+func (ix *packageIndex) usesOf(id ObjectID) iter.Seq[inspector.Cursor] {
 	return func(yield func(inspector.Cursor) bool) {
-		u := ix.uses[ObjectIDOf(obj)]
+		u := ix.uses[id]
 		if u == nil {
 			return
 		}
@@ -148,12 +152,6 @@ func (ix *packageIndex) Uses(obj gotypes.Object) iter.Seq[inspector.Cursor] {
 			}
 		}
 	}
-}
-
-// Def returns the cursor for the definition of obj in this package, if any.
-func (ix *packageIndex) Def(obj gotypes.Object) (inspector.Cursor, bool) {
-	cur, ok := ix.def[ObjectIDOf(obj)]
-	return cur, ok
 }
 
 // Calls returns an iterator over call sites that invoke callee within this package.
@@ -234,6 +232,10 @@ func newWorkspaceIndex(fset *token.FileSet) *workspaceIndex {
 // findReferences returns all objectEntry occurrences (defs and uses) for obj
 // across the entire workspace.
 func (wi *workspaceIndex) findReferences(obj gotypes.Object) []objectEntry {
+	return wi.findByID(ObjectIDOf(obj))
+}
+
+func (wi *workspaceIndex) findByID(id ObjectID) []objectEntry {
 	if len(wi.packages) == 0 {
 		return nil
 	}
@@ -242,7 +244,7 @@ func (wi *workspaceIndex) findReferences(obj gotypes.Object) []objectEntry {
 
 	for _, pix := range wi.packages {
 		// Check definition
-		cur, ok := pix.Def(obj)
+		cur, ok := pix.def[id]
 		if ok {
 			entry, ok := wi.cursorToEntry(cur, true)
 			if ok {
@@ -251,7 +253,7 @@ func (wi *workspaceIndex) findReferences(obj gotypes.Object) []objectEntry {
 		}
 
 		// Check uses
-		for cur := range pix.Uses(obj) {
+		for cur := range pix.usesOf(id) {
 			entry, ok := wi.cursorToEntry(cur, false)
 			if ok {
 				entries = append(entries, entry)
@@ -285,6 +287,7 @@ func (wi *workspaceIndex) cursorToEntry(cur inspector.Cursor, isDecl bool) (obje
 	return objectEntry{
 		File:          file,
 		Pos:           pos,
+		End:           node.End(),
 		IsDeclaration: isDecl,
 	}, true
 }

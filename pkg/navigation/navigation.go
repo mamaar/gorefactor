@@ -1,0 +1,496 @@
+// Package navigation answers where a Go identifier is declared and where it is
+// used, given its place in a file. It only reads: code that does not compile
+// is searched as far as it can be understood.
+package navigation
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/token"
+	gotypes "go/types"
+	"io/fs"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/refactor"
+	"github.com/mamaar/gorefactor/pkg/watch"
+)
+
+// ErrNoIdentifier reports a position that names nothing.
+var ErrNoIdentifier = errors.New("no identifier here")
+
+// Location is a range of bytes in a file.
+type Location struct {
+	Path   string
+	Offset int
+	End    int
+}
+
+// References is where an object is declared and where it is used. Uses of a
+// method include those of the methods it stands for through an interface.
+type References struct {
+	Declaration Location
+	Uses        []Location // by path and offset, only in the workspace
+}
+
+// Navigator looks up identifiers in the modules at and below a folder. It is
+// not safe for concurrent use.
+type Navigator struct {
+	root    string
+	logger  *slog.Logger
+	modules []*module // a nested module before the one around it
+	goroot  string    // set on first use
+}
+
+type module struct {
+	dir     string
+	set     *analysis.WorkspaceSet
+	updater *watch.WorkspaceUpdater
+}
+
+// Load reads the modules at and below root. A root without any is read as a
+// folder of packages that cannot import each other.
+func Load(root string, logger *slog.Logger) (*Navigator, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", root, err)
+	}
+
+	n := &Navigator{root: abs, logger: logger}
+
+	return n, n.reload()
+}
+
+func (n *Navigator) reload() error {
+	dirs, err := moduleDirs(n.root)
+	if err != nil {
+		return err
+	}
+
+	modules := make([]*module, 0, len(dirs))
+
+	for _, dir := range dirs {
+		set, err := analysis.LoadNavigationSet(dir, analysis.DefaultBuildConfig(), n.logger)
+		if err != nil {
+			return fmt.Errorf("load %s: %w", dir, err)
+		}
+
+		modules = append(modules, &module{dir: dir, set: set, updater: watch.NewUpdater(set, n.logger)})
+	}
+
+	n.modules = modules
+
+	return nil
+}
+
+// moduleDirs returns the folders at and below root that hold a go.mod,
+// longest path first, or root when none does.
+func moduleDirs(root string) ([]string, error) {
+	var dirs []string
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case !d.IsDir():
+			return nil
+		case analysis.InSkippedDir(root, path):
+			return filepath.SkipDir
+		case analysis.HasGoMod(path):
+			dirs = append(dirs, path)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find modules: %w", err)
+	}
+
+	if len(dirs) == 0 {
+		return []string{root}, nil
+	}
+
+	slices.SortFunc(dirs, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	return dirs, nil
+}
+
+// Prepare lists and checks the packages the modules depend on, which the
+// first lookup otherwise waits for.
+func (n *Navigator) Prepare() {
+	for _, m := range n.modules {
+		m.set.Primary().WarmExternals()
+	}
+}
+
+// Changed takes in files that were created, edited or removed on disk.
+func (n *Navigator) Changed(paths []string) error {
+	if slices.ContainsFunc(paths, isModuleFile) {
+		return n.reload()
+	}
+
+	events := make(map[*module][]watch.ChangeEvent)
+
+	for _, path := range paths {
+		m := n.moduleOf(path)
+		if m != nil {
+			events[m] = append(events[m], watch.ChangeEvent{Path: path, Op: fsnotify.Write})
+		}
+	}
+
+	for m, batch := range events {
+		m.updater.HandleChanges(batch)
+	}
+
+	return nil
+}
+
+func isModuleFile(path string) bool {
+	switch filepath.Base(path) {
+	case "go.mod", "go.sum", "go.work", "go.work.sum":
+		return true
+	}
+
+	return false
+}
+
+// moduleOf returns the innermost module path lies in, or nil.
+func (n *Navigator) moduleOf(path string) *module {
+	for _, m := range n.modules {
+		if strings.HasPrefix(path, m.dir+string(filepath.Separator)) {
+			return m
+		}
+	}
+
+	return nil
+}
+
+// source is a type-checked file.
+type source struct {
+	view *analysis.View
+	dep  *analysis.Dependency // the file's package when it is outside the workspace
+	fset *token.FileSet
+	file *ast.File
+	info *gotypes.Info
+	pkg  string // import path
+}
+
+// source returns the file at path as the host's build configuration sees it,
+// or the first other one that includes it.
+func (n *Navigator) source(path string) (*source, error) {
+	m := n.moduleOf(path)
+	if m != nil {
+		src := workspaceSource(m.set.Primary(), path)
+		if src != nil {
+			return src, nil
+		}
+
+		views, err := m.set.Views()
+		if err != nil {
+			return nil, fmt.Errorf("build configurations: %w", err)
+		}
+
+		for _, v := range views {
+			src := workspaceSource(v, path)
+			if src != nil {
+				return src, nil
+			}
+		}
+	}
+
+	for _, m := range n.modules {
+		v := m.set.Primary()
+
+		dep := v.DependencyOf(path)
+		if dep == nil {
+			continue
+		}
+
+		files, info := dep.Inspect()
+		if files[path] != nil {
+			return &source{view: v, dep: dep, fset: v.Workspace.FileSet, file: files[path], info: info, pkg: dep.Path()}, nil
+		}
+	}
+
+	return nil, fmt.Errorf("no package includes %s", path)
+}
+
+func workspaceSource(v *analysis.View, path string) *source {
+	pkg := v.Workspace.Packages[filepath.Dir(path)]
+	if pkg == nil {
+		return nil
+	}
+
+	name := filepath.Base(path)
+
+	file := pkg.Files[name]
+	if file == nil {
+		file = pkg.TestFiles[name]
+	}
+
+	if file == nil {
+		return nil
+	}
+
+	v.Parser.EnsureTypeChecked(v.Workspace, pkg)
+
+	return &source{view: v, fset: v.Workspace.FileSet, file: file.AST, info: pkg.TypesInfo, pkg: pkg.ImportPath}
+}
+
+// identAt returns the identifier at offset, or the one that ends there.
+func (s *source) identAt(offset int) (*ast.Ident, error) {
+	var found *ast.Ident
+
+	pos := s.fset.File(s.file.FileStart).Pos(offset)
+
+	ast.Inspect(s.file, func(node ast.Node) bool {
+		id, ok := node.(*ast.Ident)
+		if ok && id.Pos() <= pos && pos <= id.End() {
+			found = id
+		}
+
+		return found == nil
+	})
+
+	if found == nil || found == s.file.Name {
+		return nil, ErrNoIdentifier
+	}
+
+	return found, nil
+}
+
+// Definition returns where the identifier at offset of the file at path is
+// declared, or the files of the package whose import path is there. It is
+// ErrNoIdentifier when neither is there or the identifier was not resolved.
+func (n *Navigator) Definition(path string, offset int) ([]Location, error) {
+	src, err := n.source(path)
+	if err != nil {
+		return nil, err
+	}
+
+	spec := src.importAt(offset)
+	if spec != nil {
+		return n.packageFiles(src, strings.Trim(spec.Path.Value, "`\""))
+	}
+
+	id, err := src.identAt(offset)
+	if err != nil {
+		return nil, err
+	}
+
+	// An embedded field is both; its type is the more useful answer.
+	obj := src.info.Uses[id]
+	if obj == nil {
+		obj = src.info.Defs[id]
+	}
+
+	var at Location
+
+	switch {
+	case obj == nil:
+		at, err = src.typeSwitchVar(id)
+	case isBuiltin(obj):
+		at, err = n.builtin(obj)
+	default:
+		at, err = src.locate(obj)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return []Location{at}, nil
+}
+
+// importAt returns the import whose path is at offset, or nil.
+func (s *source) importAt(offset int) *ast.ImportSpec {
+	pos := s.fset.File(s.file.FileStart).Pos(offset)
+
+	for _, spec := range s.file.Imports {
+		if spec.Path.Pos() <= pos && pos <= spec.Path.End() {
+			return spec
+		}
+	}
+
+	return nil
+}
+
+// span returns the place of node, which is in s.
+func (s *source) span(node ast.Node) Location {
+	f := s.fset.File(node.Pos())
+	return Location{Path: f.Name(), Offset: f.Offset(node.Pos()), End: f.Offset(node.End())}
+}
+
+// typeSwitchVar returns the place of id if it is the x of "switch x := y.(type)".
+// go/types has no object for it, but declares one at its position in each clause.
+func (s *source) typeSwitchVar(id *ast.Ident) (Location, error) {
+	_, defines := s.info.Defs[id]
+	if !defines {
+		return Location{}, ErrNoIdentifier
+	}
+
+	return s.span(id), nil
+}
+
+// References returns the declaration and the uses of what the identifier at
+// offset of the file at path denotes, a field rather than its type where it
+// is both. At an import path that is the package's name in the file. It is
+// ErrNoIdentifier when there is none or it was not resolved.
+func (n *Navigator) References(path string, offset int) (*References, error) {
+	src, err := n.source(path)
+	if err != nil {
+		return nil, err
+	}
+
+	obj, declared, err := src.declared(offset)
+	if err != nil {
+		return nil, err
+	}
+
+	target := src.pkg
+	if obj != nil {
+		target = obj.Pkg().Path()
+	}
+
+	refs := &References{Declaration: declared}
+
+	for _, m := range n.modules {
+		v := m.set.Primary()
+		if m == n.moduleOf(path) {
+			v = src.view
+		}
+
+		uses, err := usesIn(v, src, obj, analysis.Declaration{Path: declared.Path, Offset: declared.Offset, PkgPath: target})
+		if err != nil {
+			return nil, err
+		}
+
+		refs.Uses = append(refs.Uses, uses...)
+	}
+
+	slices.SortFunc(refs.Uses, func(a, b Location) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Offset, b.Offset))
+	})
+	refs.Uses = slices.Compact(refs.Uses)
+
+	return refs, nil
+}
+
+// declared returns what References searches for at offset and where it is
+// declared. The object is nil for an import and a type switch variable, which
+// are known by their place alone.
+func (s *source) declared(offset int) (gotypes.Object, Location, error) {
+	spec := s.importAt(offset)
+	if spec != nil && spec.Name != nil {
+		return nil, s.span(spec.Name), nil
+	}
+
+	if spec != nil {
+		return nil, s.span(spec.Path), nil
+	}
+
+	id, err := s.identAt(offset)
+	if err != nil {
+		return nil, Location{}, err
+	}
+
+	obj := s.info.Defs[id]
+	if obj == nil {
+		obj = s.info.Uses[id]
+	}
+
+	if obj == nil {
+		at, err := s.typeSwitchVar(id)
+		return nil, at, err
+	}
+
+	if isBuiltin(obj) {
+		return nil, Location{}, fmt.Errorf("references to the builtin %s are not supported", obj.Name())
+	}
+
+	at, err := s.locate(obj)
+
+	return obj, at, err
+}
+
+// usesIn returns the uses in v's workspace of obj, declared at d and found in
+// src, and of the methods it stands for. obj is nil when it
+// is known by its place alone.
+func usesIn(v *analysis.View, src *source, obj gotypes.Object, d analysis.Declaration) ([]Location, error) {
+	pkg := v.TypesPackage(d.PkgPath)
+	if pkg == nil {
+		return nil, nil
+	}
+
+	for _, p := range v.Workspace.Packages {
+		v.Parser.EnsureTypeChecked(v.Workspace, p)
+	}
+
+	idx, err := v.ReferenceIndex()
+	if err != nil {
+		return nil, fmt.Errorf("uses: %w", err)
+	}
+
+	declarations := []analysis.Declaration{d}
+
+	method, ok := obj.(*gotypes.Func)
+	if ok && src.view != v || src.dep != nil {
+		method = sameMethod(pkg, method)
+	}
+
+	if method != nil && method.Signature().Recv() != nil {
+		for _, m := range refactor.CorrespondingMethods(v.Workspace, method) {
+			f := v.Workspace.FileSet.File(m.Pos())
+			declarations = append(declarations, analysis.Declaration{Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
+		}
+	}
+
+	var uses []Location
+
+	for _, d := range declarations {
+		for _, o := range idx.Occurrences(d) {
+			if !o.IsDeclaration {
+				uses = append(uses, Location{Path: o.Path, Offset: o.Offset, End: o.End})
+			}
+		}
+	}
+
+	return uses, nil
+}
+
+// sameMethod returns pkg's own object for method, which was checked
+// elsewhere, or nil when method is nil, no method, or not of a named type.
+func sameMethod(pkg *gotypes.Package, method *gotypes.Func) *gotypes.Func {
+	if method == nil || method.Signature().Recv() == nil {
+		return nil
+	}
+
+	t := method.Signature().Recv().Type()
+
+	ptr, ok := t.(*gotypes.Pointer)
+	if ok {
+		t = ptr.Elem()
+	}
+
+	named, ok := t.(*gotypes.Named)
+	if !ok {
+		return nil
+	}
+
+	own := pkg.Scope().Lookup(named.Obj().Name())
+	if own == nil {
+		return nil
+	}
+
+	obj, _, _ := gotypes.LookupFieldOrMethod(own.Type(), true, pkg, method.Name())
+	found, _ := obj.(*gotypes.Func)
+
+	return found
+}

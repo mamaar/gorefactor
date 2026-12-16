@@ -22,6 +22,8 @@ type externalSet struct {
 	// import from it concurrently.
 	mu     sync.Mutex
 	byPath map[string]*externalPackage
+
+	inspected *inspected // the last package Inspect was called on, or nil
 }
 
 // externalPackage is one listed package and, once checked, its types.

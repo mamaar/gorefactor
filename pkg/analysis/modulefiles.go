@@ -29,6 +29,12 @@ func readModuleFiles(root string) map[string]string {
 	return contents
 }
 
+// HasGoMod reports whether dir is the root of a module.
+func HasGoMod(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil
+}
+
 // GoWorkFile returns the go.work file in dir or its closest parent holding
 // one, or "".
 func GoWorkFile(dir string) string {

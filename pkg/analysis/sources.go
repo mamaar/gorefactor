@@ -27,6 +27,11 @@ type SourceFile struct {
 	Generated bool
 }
 
+// namesPackage reports whether the parser got past f's package clause.
+func (f *SourceFile) namesPackage() bool {
+	return f.AST != nil && f.AST.Name != nil && f.AST.Name.Name != "" && f.AST.Name.Name != "_"
+}
+
 // SourceTree records every .go file under a root, parsed into one FileSet.
 type SourceTree struct {
 	fset *token.FileSet
@@ -208,7 +213,8 @@ func (t *SourceTree) readFile(dir, name string) *SourceFile {
 		return f
 	}
 
-	f.AST, f.Err = parser.ParseFile(t.fset, f.Path, f.Content, parser.ParseComments)
+	// Without AllErrors the parser returns an empty file after ten errors.
+	f.AST, f.Err = parser.ParseFile(t.fset, f.Path, f.Content, parser.ParseComments|parser.AllErrors)
 	f.Generated = f.AST != nil && ast.IsGenerated(f.AST)
 
 	return f
@@ -217,9 +223,16 @@ func (t *SourceTree) readFile(dir, name string) *SourceFile {
 // Load walks root, skipping directories the go tool ignores (see InSkippedDir), and loads every
 // directory it finds in parallel.
 func (t *SourceTree) Load(root string) error {
-	w := &treeWalker{root: root}
+	return t.load(&treeWalker{root: root})
+}
 
-	err := filepath.WalkDir(root, w.visit)
+// LoadModule is Load without the modules nested below root.
+func (t *SourceTree) LoadModule(root string) error {
+	return t.load(&treeWalker{root: root, ownModule: true})
+}
+
+func (t *SourceTree) load(w *treeWalker) error {
+	err := filepath.WalkDir(w.root, w.visit)
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
 	}
@@ -244,6 +257,8 @@ func (t *SourceTree) Load(root string) error {
 type treeWalker struct {
 	root string
 	dirs []string
+
+	ownModule bool // skip directories below root that hold a go.mod
 }
 
 func (w *treeWalker) visit(path string, d fs.DirEntry, err error) error {
@@ -255,7 +270,7 @@ func (w *treeWalker) visit(path string, d fs.DirEntry, err error) error {
 		return nil
 	}
 
-	if InSkippedDir(w.root, path) {
+	if InSkippedDir(w.root, path) || w.ownModule && path != w.root && HasGoMod(path) {
 		return filepath.SkipDir
 	}
 
