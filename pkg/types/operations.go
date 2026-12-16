@@ -237,6 +237,9 @@ type Blocker struct {
 	// type-checks the file, or the identifier sits in an erroring expression.
 	// It is empty for a resolved reference.
 	Unverified string
+	// RuntimeValue is set when the site does not name the symbol, a constant,
+	// but may give its type an equal value at run time. It says how.
+	RuntimeValue string
 }
 
 // Note returns what sets the blocker apart from a reference every
@@ -249,6 +252,10 @@ func (b Blocker) Note() string {
 
 	if b.Unverified != "" {
 		note += " (unverified: " + b.Unverified + ")"
+	}
+
+	if b.RuntimeValue != "" {
+		note += " (" + b.RuntimeValue + ")"
 	}
 
 	return note

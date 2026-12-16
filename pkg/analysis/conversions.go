@@ -31,11 +31,17 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool { return c.used[p
 // element, keeps what was converted to it the same way. A converted type also
 // keeps the methods of every interface the workspace asserts to that it implements.
 func CollectInterfaceConversions(ws *types.Workspace) *InterfaceConversions {
+	return &InterfaceConversions{used: collectConversions(ws).used}
+}
+
+// collectConversions walks the type-checked, non-test code of ws.
+func collectConversions(ws *types.Workspace) *conversionCollector {
 	b := &conversionCollector{
 		ws:          ws,
 		names:       interfaceMethodNames(ws),
 		inWorkspace: make(map[string]bool),
 		used:        make(map[token.Pos]bool),
+		recvParams:  make(map[*gotypes.TypeParam]*gotypes.TypeParam),
 	}
 	for _, pkg := range ws.Packages {
 		if pkg.TypesPkg != nil {
@@ -51,10 +57,14 @@ func CollectInterfaceConversions(ws *types.Workspace) *InterfaceConversions {
 
 	b.resolve()
 
-	return &InterfaceConversions{used: b.used}
+	return b
 }
 
-type conversion struct{ src, dst gotypes.Type }
+type conversion struct {
+	src, dst gotypes.Type
+	at       token.Pos
+	file     *types.File
+}
 
 type conversionCollector struct {
 	ws          *types.Workspace
@@ -65,6 +75,13 @@ type conversionCollector struct {
 	asserted    []*gotypes.Interface
 	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
 	used        map[token.Pos]bool
+
+	file *types.File // being walked
+	at   token.Pos   // of the node being visited
+
+	entries    []typeEntry
+	typeArgs   []typeArgument
+	recvParams map[*gotypes.TypeParam]*gotypes.TypeParam // a method's to its receiver type's
 }
 
 func (b *conversionCollector) collectPackage(pkg *types.Package) {
@@ -74,8 +91,14 @@ func (b *conversionCollector) collectPackage(pkg *types.Package) {
 			continue
 		}
 
+		b.file = file
+
 		for _, decl := range file.AST.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
+			if ok {
+				b.linkReceiver(fn)
+			}
+
 			if !ok || fn.Body == nil {
 				b.walk(decl, nil)
 				continue
@@ -98,7 +121,13 @@ func resultsOf(t gotypes.Type) *gotypes.Tuple {
 // walk records the conversions under root; results are those of the enclosing function.
 func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 	ast.Inspect(root, func(n ast.Node) bool {
+		if n != nil {
+			b.at = n.Pos()
+		}
+
 		switch n := n.(type) {
+		case *ast.Ident:
+			b.instantiated(n)
 		case *ast.FuncLit:
 			b.walk(n.Body, resultsOf(b.info.TypeOf(n)))
 			return false
@@ -146,7 +175,11 @@ func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 			for _, e := range n.List {
 				b.assert(e)
 			}
+		case *ast.IndexListExpr:
+			b.outsideTypeArguments(n.X, n.Indices)
 		case *ast.IndexExpr:
+			b.outsideTypeArguments(n.X, []ast.Expr{n.Index})
+
 			m, ok := underlying(b.info.TypeOf(n.X)).(*gotypes.Map)
 			if ok {
 				b.add(b.info.TypeOf(n.Index), m.Key())
@@ -178,6 +211,7 @@ func (b *conversionCollector) call(call *ast.CallExpr) {
 	if tv.IsType() {
 		if len(call.Args) == 1 {
 			b.add(b.info.TypeOf(call.Args[0]), tv.Type)
+			b.convertValue(call.Args[0], tv.Type)
 		}
 
 		return
@@ -358,7 +392,7 @@ func (b *conversionCollector) add(src, dst gotypes.Type) {
 
 	_, ok = dst.Underlying().(*gotypes.Interface)
 	if ok {
-		b.convs = append(b.convs, conversion{src, dst})
+		b.convs = append(b.convs, conversion{src, dst, b.at, b.file})
 	}
 }
 

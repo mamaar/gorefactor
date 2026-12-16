@@ -3,6 +3,7 @@ package refactor
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
@@ -126,11 +127,51 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	}
 
 	res.blockers = append(res.blockers, unresolvedUses(v, targets)...)
+	res.blockers = append(res.blockers, runtimeValueUses(ws, targets)...)
 
 	op.dropAnalysis()
 	p.planned(v, plan)
 
 	return res, nil
+}
+
+// runtimeValueUses returns, for each constant among targets, a blocker at the
+// first site outside targets where a run-time value may equal it.
+func runtimeValueUses(ws *types.Workspace, targets []deletionTarget) []types.Blocker {
+	isConstant := func(t deletionTarget) bool { return t.symbol.Kind == types.ConstantSymbol }
+	if !slices.ContainsFunc(targets, isConstant) {
+		return nil
+	}
+
+	var out []types.Blocker
+	values := analysis.CollectRuntimeValues(ws)
+
+	for _, t := range targets {
+		for _, site := range values.Sites(t.symbol.Position) {
+			b := runtimeValueBlocker(ws, t.symbol, site)
+			if !insideTargets(ws, targets, &b.Reference) {
+				out = append(out, b)
+				break
+			}
+		}
+	}
+
+	return out
+}
+
+func runtimeValueBlocker(ws *types.Workspace, constant *types.Symbol, site analysis.RuntimeValueSite) types.Blocker {
+	at := ws.FileSet.Position(site.Pos)
+
+	return types.Blocker{
+		Symbol:       constant,
+		Position:     site.Pos,
+		File:         site.File.Path,
+		Offset:       at.Offset,
+		Line:         at.Line,
+		Column:       at.Column,
+		Context:      lineAt(site.File.OriginalContent, at.Offset),
+		RuntimeValue: site.Reason,
+	}
 }
 
 // unresolvedUses returns a blocker for each identifier outside targets that
