@@ -31,6 +31,23 @@ Add GoRefactor to your MCP client configuration. For Claude Code, add to your se
 
 The server communicates over stdio using the MCP protocol.
 
+A change to `go.mod`, `go.sum` or the `go.work` in force loads the workspace again before the next tool call.
+
+## Language server
+
+`gorefactor-lsp` answers go to definition and find references over the Language Server Protocol on stdio, for editors
+and viewers that read files from disk.
+
+- Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
+- References to a method include the ones made through an interface it satisfies, and those to an interface method
+  include its implementations.
+- Every module at and below the folder is loaded, each with its own dependencies. A nested module is searched with the rest.
+- Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
+
+It sees edits only through `workspace/didChangeWatchedFiles`: it takes no text of open documents, and does not ask the
+client to watch. Files that no package includes, such as those tagged `//go:build ignore`, are not answered for.
+References are searched under the host's build configuration, or that of the file asked from if the host's leaves it out.
+
 ## Tools
 
 ### Workspace
