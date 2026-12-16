@@ -95,11 +95,13 @@ type ApproximateView struct {
 // WorkspaceSet holds one source tree and a view of it per build configuration.
 // The primary view is built at load, the others on first request.
 type WorkspaceSet struct {
-	root    string
-	module  *types.Module
-	logger  *slog.Logger
-	tree    *SourceTree
-	primary *View
+	root   string
+	module *types.Module
+	// moduleFiles is what readModuleFiles returned at load.
+	moduleFiles map[string]string
+	logger      *slog.Logger
+	tree        *SourceTree
+	primary     *View
 
 	// mu guards views and covering. It is taken after the caller's workspace
 	// lock (MCPServer.mu) and before any View, GoParser or SourceTree lock;
@@ -129,11 +131,12 @@ func LoadWorkspaceSet(root string, primary BuildConfig, logger *slog.Logger) (*W
 	}
 
 	s := &WorkspaceSet{
-		root:   absRoot,
-		module: readModule(absRoot),
-		logger: logger,
-		tree:   tree,
-		views:  make(map[string]*View),
+		root:        absRoot,
+		module:      readModule(absRoot),
+		moduleFiles: readModuleFiles(absRoot),
+		logger:      logger,
+		tree:        tree,
+		views:       make(map[string]*View),
 	}
 
 	s.primary = s.buildView(primary)

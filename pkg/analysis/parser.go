@@ -975,6 +975,8 @@ type workspaceImporter struct {
 	// ext holds every package the go/packages load of the workspace listed.
 	// Set once by extOnce; nil when nothing was loaded.
 	ext *externalSet
+	// listedFor holds externalImports as of the load. Set once by extOnce.
+	listedFor map[string]bool
 	// extErr records why the load produced no (or a partial) result, purely
 	// for the Debug log below — a failure here is not fatal, it just means
 	// the importer.Default() fallback is all that's left.
@@ -1014,6 +1016,8 @@ type workspaceImporter struct {
 // its own network-free package load, which can take seconds on a large
 // workspace, and it takes none of GoParser's locks itself.
 func (imp *workspaceImporter) loadExternal() {
+	imp.listedFor = imp.externalImports()
+
 	if imp.ws.Module == nil || imp.ws.RootPath == "" {
 		// No go.mod (or no root) means go/packages has nothing to resolve
 		// against; skip straight to the importer.Default() fallback.
@@ -1073,6 +1077,11 @@ func (imp *workspaceImporter) loadExternal() {
 	// the third-party ones; Import resolves them before it consults ext, so
 	// they are never type-checked here.
 	imp.ext = newExternalSet(imp.fset, imp.parser.buildConfig.GOARCH, roots)
+
+	// Listed copies of workspace packages would stand in for ones removed later.
+	for path := range imp.ws.ImportToPath {
+		delete(imp.ext.byPath, path)
+	}
 }
 
 // warm loads the external packages and type-checks those a workspace file
@@ -1165,6 +1174,18 @@ func (p *GoParser) externalFallback() (bool, error) {
 // hasExternalImports reports whether any file in the workspace imports a
 // package that is neither workspace-local nor stdlib — i.e. whether anything
 // here actually needs the module cache.
+func (imp *workspaceImporter) hasExternalImports() bool {
+	for path := range imp.externalImports() {
+		if !isStdlibImportPath(path) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// externalImports returns the import paths the workspace's files name that are
+// not workspace-local, stdlib ones included.
 //
 // It reads import paths straight from the parsed ASTs rather than from
 // pkg.Imports, because ParsePackage only accumulates pkg.Imports from non-test
@@ -1172,45 +1193,63 @@ func (p *GoParser) externalFallback() (bool, error) {
 // would otherwise look dependency-free, and since TypeCheckPackage folds
 // in-package test files into the same check, that would silently cost those
 // test files their type information.
-func (imp *workspaceImporter) hasExternalImports() bool {
-	external := func(file *types.File) bool {
-		if file == nil || file.AST == nil {
-			return false
-		}
+func (imp *workspaceImporter) externalImports() map[string]bool {
+	paths := make(map[string]bool)
 
-		for _, spec := range file.AST.Imports {
-			path := strings.Trim(spec.Path.Value, `"`)
+	for _, pkg := range imp.ws.Packages {
+		for _, group := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
+			for _, file := range group {
+				for _, spec := range file.AST.Imports {
+					path := strings.Trim(spec.Path.Value, `"`)
 
-			_, local := imp.ws.ImportToPath[path]
-			if local {
-				continue
+					_, local := imp.ws.ImportToPath[path]
+					if !local {
+						paths[path] = true
+					}
+				}
 			}
-
-			if isStdlibImportPath(path) {
-				continue
-			}
-
-			return true
 		}
+	}
 
+	return paths
+}
+
+// listingStale reports whether the workspace imports a package that the
+// external load neither listed nor was asked for. Nothing is stale before the load.
+func (imp *workspaceImporter) listingStale() bool {
+	if imp.listedFor == nil {
 		return false
 	}
 
-	for _, pkg := range imp.ws.Packages {
-		for _, file := range pkg.Files {
-			if external(file) {
-				return true
-			}
-		}
-
-		for _, file := range pkg.TestFiles {
-			if external(file) {
-				return true
-			}
+	for path := range imp.externalImports() {
+		if !imp.listedFor[path] && !imp.ext.lists(path) {
+			return true
 		}
 	}
 
 	return false
+}
+
+// RefreshExternals makes the next type-check list the third-party packages
+// again if the files of ws have come to import one the last listing lacks. Every
+// type-check is dropped with the listing, whose types they hold.
+func (p *GoParser) RefreshExternals(ws *types.Workspace) {
+	if !p.importer.listingStale() {
+		return
+	}
+
+	p.checkMu.Lock()
+	p.importer.extOnce = sync.Once{}
+	p.importer.ext = nil
+	p.importer.listedFor = nil
+	p.checkMu.Unlock()
+
+	p.mu.Lock()
+	p.importer.extErr = nil
+	p.importer.fellBack = false
+	p.mu.Unlock()
+
+	p.releaseTypeChecks(ws)
 }
 
 // isStdlibImportPath reports whether path refers to a standard library
