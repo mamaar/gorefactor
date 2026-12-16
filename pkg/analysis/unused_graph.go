@@ -326,10 +326,9 @@ func (g *usageGraph) addNameEdges(resolver *SymbolResolver, idx *ReferenceIndex,
 }
 
 // addEmbeddedEdges adds the edges from a struct or interface type to the types
-// it embeds. The package index skips them: an embedded field name is also a
-// definition.
+// it embeds that go/types did not resolve; the package index holds the others.
 func (g *usageGraph) addEmbeddedEdges(ws *types.Workspace, resolver *SymbolResolver, wi *workspaceIndex) {
-	typed := g.addTypedEmbeddedEdges(wi)
+	typed := typedEmbeds(wi)
 
 	for _, pkg := range ws.Packages {
 		for _, file := range indexedFiles(pkg) {
@@ -345,9 +344,8 @@ func (g *usageGraph) addEmbeddedEdges(ws *types.Workspace, resolver *SymbolResol
 	}
 }
 
-// addTypedEmbeddedEdges resolves the embedded types of every type-checked
-// package through go/types and returns the identifiers it resolved.
-func (g *usageGraph) addTypedEmbeddedEdges(wi *workspaceIndex) map[*ast.Ident]bool {
+// typedEmbeds returns the identifiers of embedded types that go/types resolved.
+func typedEmbeds(wi *workspaceIndex) map[*ast.Ident]bool {
 	resolved := make(map[*ast.Ident]bool)
 	if wi == nil {
 		return resolved
@@ -356,16 +354,8 @@ func (g *usageGraph) addTypedEmbeddedEdges(wi *workspaceIndex) map[*ast.Ident]bo
 	for _, pix := range wi.packages {
 		for cur := range pix.inspect.Root().Preorder((*ast.StructType)(nil), (*ast.InterfaceType)(nil)) {
 			for _, ref := range embeddedRefs(cur.Node()) {
-				obj := pix.info.Uses[ref.name]
-				if obj == nil {
-					continue
-				}
-
-				resolved[ref.name] = true
-
-				target := g.nodes[canonicalObject(obj).Pos()]
-				if target != nil && target.name == ref.name.Name {
-					g.addUseAt(ref.name.Pos(), target)
+				if pix.info.Uses[ref.name] != nil {
+					resolved[ref.name] = true
 				}
 			}
 		}
