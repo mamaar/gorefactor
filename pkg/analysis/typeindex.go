@@ -108,16 +108,14 @@ func newPackageIndex(inspect *inspector.Inspector, pkg *gotypes.Package, info *g
 
 		ident := cur.Node().(*ast.Ident)
 
-		// Check if this ident is a definition
-		obj, ok := info.Defs[ident]
-		if ok && obj != nil {
+		// An embedded field name is both: it defines the field and uses the type.
+		obj := info.Defs[ident]
+		if obj != nil {
 			ix.def[ObjectIDOf(obj)] = cur
-			continue
 		}
 
-		// Check if this ident is a use
-		obj, ok = info.Uses[ident]
-		if !ok || obj == nil {
+		obj = info.Uses[ident]
+		if obj == nil {
 			continue
 		}
 
