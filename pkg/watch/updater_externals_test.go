@@ -3,6 +3,7 @@ package watch
 import (
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,7 +17,7 @@ func TestUpdater_ModifyAddingAnImportResolvesIt(t *testing.T) {
 	tmp := t.TempDir()
 	for name, content := range map[string]string{
 		"ext/go.mod":   "module example.org/ext\n\ngo 1.22\n",
-		"ext/ext.go":   "package ext\n\nimport \"io\"\n\nfunc Take[T any](func(io.Reader) T) {}\n",
+		"ext/ext.go":   "package ext\n\nimport \"io\"\n\ntype T struct{}\n\nfunc Take[T any](func(io.Reader) T) {}\n",
 		"other/go.mod": "module example.org/other\n\ngo 1.22\n",
 		"other/o.go":   "package other\n\nfunc F() {}\n",
 		"m/go.mod": `module example.com/m
@@ -33,6 +34,7 @@ replace (
 	example.org/other => ../other
 )
 `,
+		"m/c/c.go": "package c\n\nimport \"example.org/ext\"\n\nvar V ext.T\n",
 		"m/a/a.go": "package a\n\nimport \"example.org/ext\"\n\nvar F = ext.Take[int]\n",
 	} {
 		writeFile(t, filepath.Join(tmp, name), content)
@@ -47,6 +49,7 @@ replace (
 
 	dir := filepath.Join(tmp, "m", "a")
 	typedPackage(t, set.Primary(), dir)
+	typedPackage(t, set.Primary(), filepath.Join(tmp, "m", "c"))
 
 	path := filepath.Join(dir, "a.go")
 	writeFile(t, path, `package a
@@ -54,6 +57,7 @@ replace (
 import (
 	"bufio"
 
+	"example.com/m/c"
 	"example.org/ext"
 	"example.org/other"
 )
@@ -62,7 +66,43 @@ func init() {
 	ext.Take(bufio.NewReader)
 	other.F()
 }
+
+var _ ext.T = c.V
 `)
 	NewUpdater(set, logger).HandleChanges([]ChangeEvent{{Path: path, Op: fsnotify.Write}})
 	typedPackage(t, set.Primary(), dir)
+}
+
+func TestUpdater_ARemovedPackageIsNotFoundAmongTheDependencies(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.22\n\nrequire example.org/missing v0.0.0\n",
+		"a/a.go": "package a\n\nimport (\n\t_ \"example.com/m/b\"\n\t_ \"example.org/missing\"\n)\n",
+		"b/b.go": "package b\n",
+	} {
+		writeFile(t, filepath.Join(root, name), content)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	set, err := analysis.LoadWorkspaceSet(root, analysis.DefaultBuildConfig(), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	set.Primary().WarmExternals()
+
+	path := filepath.Join(root, "b", "b.go")
+
+	err = os.Remove(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	NewUpdater(set, logger).HandleChanges([]ChangeEvent{{Path: path, Op: fsnotify.Remove}})
+
+	pkg, err := set.Primary().Parser.Importer().Import("example.com/m/b")
+	if err == nil {
+		t.Errorf("imported %v", pkg)
+	}
 }

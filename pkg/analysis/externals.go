@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
+	"path/filepath"
 	"sync"
 
 	"golang.org/x/tools/go/packages"
@@ -29,6 +30,7 @@ type externalSet struct {
 // externalPackage is one listed package and, once checked, its types.
 type externalPackage struct {
 	meta    *packages.Package
+	sources []string // paths of the files to check
 	imports map[string]*externalPackage
 	files   []*ast.File // parsed and not yet checked
 
@@ -60,7 +62,13 @@ func (s *externalSet) add(byID map[string]*externalPackage, meta *packages.Packa
 		return n
 	}
 
-	n = &externalPackage{meta: meta, imports: make(map[string]*externalPackage, len(meta.Imports))}
+	// Only a listing that asked for no compiled files comes without them.
+	sources := meta.CompiledGoFiles
+	if len(sources) == 0 {
+		sources = meta.GoFiles
+	}
+
+	n = &externalPackage{meta: meta, sources: sources, imports: make(map[string]*externalPackage, len(meta.Imports))}
 	byID[meta.ID] = n
 
 	prev := s.byPath[meta.PkgPath]
@@ -78,6 +86,21 @@ func (s *externalSet) add(byID map[string]*externalPackage, meta *packages.Packa
 // lists reports whether the load listed path. A nil set lists nothing.
 func (s *externalSet) lists(path string) bool {
 	return s != nil && s.byPath[path] != nil
+}
+
+// hasDir reports whether the load listed the package in dir. A nil set lists nothing.
+func (s *externalSet) hasDir(dir string) bool {
+	if s == nil {
+		return false
+	}
+
+	for _, n := range s.byPath {
+		if len(n.sources) > 0 && filepath.Dir(n.sources[0]) == dir {
+			return true
+		}
+	}
+
+	return false
 }
 
 // errNotListed reports that the load gave no types for a path.
@@ -171,7 +194,7 @@ func (p *externalParser) collect(n *externalPackage) {
 
 	p.seen[n] = true
 	if n.meta.Types == nil && n.files == nil {
-		n.files = make([]*ast.File, len(n.meta.CompiledGoFiles))
+		n.files = make([]*ast.File, len(n.sources))
 		for i := range n.files {
 			p.jobs = append(p.jobs, parseJob{pkg: n, slot: i})
 		}
@@ -186,7 +209,7 @@ func (p *externalParser) work(next chan parseJob, wg *sync.WaitGroup) {
 	defer wg.Done()
 
 	for job := range next {
-		name := job.pkg.meta.CompiledGoFiles[job.slot]
+		name := job.pkg.sources[job.slot]
 		// A file with errors still yields the declarations that parsed.
 		job.pkg.files[job.slot], _ = parser.ParseFile(p.fset, name, nil, parser.AllErrors|parser.SkipObjectResolution)
 	}
@@ -226,6 +249,7 @@ func (s *externalSet) check(n *externalPackage) {
 	conf := gotypes.Config{
 		Importer:         &externalImporter{set: s, pkg: n},
 		IgnoreFuncBodies: true,
+		FakeImportC:      true,
 		Error:            ignoreTypeError,
 		Sizes:            s.sizes,
 	}

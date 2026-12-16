@@ -34,6 +34,10 @@ func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
 	}()
 
 	for m := range queue {
+		if m.Method == "exit" && !s.shutdown {
+			return errors.New("exit without shutdown")
+		}
+
 		if m.Method == "exit" {
 			return nil
 		}
@@ -53,9 +57,8 @@ type server struct {
 	logger *slog.Logger
 
 	encoding encoding
-	root     string // set by initialize
-	nav      *navigation.Navigator
-	loadErr  error // why nav is nil after initialized
+	nav      *navigation.Navigator // set by initialize
+	shutdown bool
 
 	mu        sync.Mutex
 	cancelled map[string]bool // ids of requests not to start
@@ -142,14 +145,13 @@ func (s *server) handle(m message) error {
 }
 
 func (s *server) notified(m message) error {
+	if s.nav == nil {
+		return nil // the protocol has these dropped before initialize
+	}
+
 	switch m.Method {
 	case "initialized":
-		s.nav, s.loadErr = navigation.Load(s.root, s.logger)
-		if s.loadErr != nil {
-			return s.loadErr
-		}
-
-		s.nav.Prepare()
+		return s.nav.Prepare()
 	case "workspace/didChangeWatchedFiles":
 		return s.filesChanged(m.Params)
 	}
@@ -169,15 +171,12 @@ func (s *server) filesChanged(params json.RawMessage) error {
 		return fmt.Errorf("params: %w", err)
 	}
 
-	if s.nav == nil {
-		return s.loadErr
-	}
+	var paths []string
 
-	paths := make([]string, len(p.Changes))
-	for i, c := range p.Changes {
-		paths[i], err = pathOf(c.URI)
-		if err != nil {
-			return err
+	for _, c := range p.Changes {
+		path, err := pathOf(c.URI)
+		if err == nil { // others are not on disk
+			paths = append(paths, path)
 		}
 	}
 
@@ -193,6 +192,7 @@ func (s *server) answer(m message) (any, error) {
 	case "initialize":
 		return s.initialize(m.Params)
 	case "shutdown":
+		s.shutdown = true
 		return nil, nil //nolint:nilnil // the protocol's result is null
 	case "textDocument/definition":
 		return s.definition(m.Params)
@@ -226,10 +226,12 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		uri = p.WorkspaceFolders[0].URI
 	}
 
-	s.root, err = pathOf(uri)
+	root, err := pathOf(uri)
 	if err != nil {
 		return nil, rpcError{Code: codeInvalidParams, Message: "the workspace folder: " + err.Error()}
 	}
+
+	s.nav = navigation.New(root, s.logger)
 
 	if slices.Contains(p.Capabilities.General.PositionEncodings, utf8Encoding) {
 		s.encoding = utf8Encoding
@@ -248,10 +250,6 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 // place is where a request points: a file and a byte offset into it.
 func (s *server) place(uri string, p position) (path string, offset int, err error) {
 	if s.nav == nil {
-		if s.loadErr != nil {
-			return "", 0, s.loadErr
-		}
-
 		return "", 0, rpcError{Code: codeNotInitialized, Message: "not initialized"}
 	}
 

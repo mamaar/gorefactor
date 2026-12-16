@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"go/token"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -333,7 +335,8 @@ func (s *WorkspaceSet) SyncSource(path string) (*SourceFile, error) {
 
 	_, err := os.Stat(path)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		// ENOTDIR: a directory of the path has become a file.
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return nil, err
 		}
 
@@ -357,6 +360,23 @@ func (s *WorkspaceSet) SyncSource(path string) (*SourceFile, error) {
 	}
 
 	return s.tree.Add(path)
+}
+
+// DependsOn reports whether a built view resolved an import to the package in
+// dir, which is outside the workspace, or asked for it by importPath. The set
+// does not follow changes to such a package: load it again.
+func (s *WorkspaceSet) DependsOn(dir, importPath string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, v := range s.views {
+		ext := v.Parser.importer.ext
+		if ext.lists(importPath) || ext.hasDir(dir) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *WorkspaceSet) invalidateCovering() {

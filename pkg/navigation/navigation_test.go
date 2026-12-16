@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,12 +26,7 @@ func load(t *testing.T, files map[string]string) *project {
 		p.write(t, name, content)
 	}
 
-	nav, err := Load(p.root, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	p.nav = nav
+	p.nav = New(p.root, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	return p
 }
@@ -180,6 +174,7 @@ func TestDefinition_FromAFileOfAnotherBuildConfiguration(t *testing.T) {
 	})
 
 	expect(t, "definition", p.definition(t, "a_windows.go"), "a_windows.go:5:h")
+	expect(t, "references", p.references(t, "a_windows.go"), "a_windows.go:5:h", "a_windows.go:7:h")
 }
 
 func TestDefinition_FromInsideTheStandardLibrary(t *testing.T) {
@@ -222,7 +217,7 @@ func TestReferences_KeepFilesWithSyntaxErrors(t *testing.T) {
 func TestDefinition_InAFileWithManySyntaxErrors(t *testing.T) {
 	p := load(t, map[string]string{
 		"go.mod": mod,
-		"a.go":   "package a\n\nfunc F() {}\n\nvar _ = ‸F\n\n" + strings.Repeat("func ( {\n\n", 20),
+		"a.go":   "package a\n\nfunc F() {}\n\nvar _ = ‸F\n\n" + strings.Repeat("var = 1\n\n", 20),
 	})
 
 	expect(t, "definition", p.definition(t, "a.go"), "a.go:3:F")
@@ -336,12 +331,9 @@ func (p *project) changed(t *testing.T, names ...string) {
 	}
 }
 
-// cgo compiles rewritten copies of its files, which must not be what is shown.
+// cgo compiles rewritten copies of its files, which must not be what is searched.
 func TestDefinition_InACgoDependencyIsTheSourceFile(t *testing.T) {
-	_, err := exec.LookPath("gcc")
-	if err != nil {
-		t.Skip("no C compiler")
-	}
+	t.Setenv("CGO_ENABLED", "1")
 
 	p := load(t, map[string]string{
 		"app/go.mod": "module example.com/app\n\ngo 1.22\n\nrequire example.org/c v0.0.0\n\nreplace example.org/c => ../_c\n",
@@ -351,4 +343,157 @@ func TestDefinition_InACgoDependencyIsTheSourceFile(t *testing.T) {
 	})
 
 	expect(t, "definition", p.definition(t, "app/a.go"), "_c/c.go:6:Add")
+
+	p.cursors["_c/c.go"] = strings.Index("package c\n\n// static int one(void) { return 1; }\nimport \"C\"\n\nfunc Add(n int) int { return n", "n int")
+	expect(t, "references inside it", p.references(t, "_c/c.go"), "_c/c.go:6:n")
+
+	p.cursors["_c/c.go"] = strings.Index("package c\n\n// static int one(void) { return 1; }\nimport \"C\"\n\nfunc Add(", "Add(")
+	expect(t, "references from inside it", p.references(t, "_c/c.go"), "_c/c.go:6:Add", "app/a.go:5:Add")
+
+	p.cursors["app/a.go"] = strings.Index("package app\n\nimport \"example.org/c\"", "example")
+	expect(t, "definition of its path", p.definition(t, "app/a.go"), "_c/c.go:1:c")
+}
+
+func TestReferences_OfAMethodIncludeInterfacesDeclaredOutsideItsModule(t *testing.T) {
+	p := load(t, map[string]string{
+		"lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+		"lib/lib.go": "package lib\n\ntype Doer interface{ Do() }\n\nfunc Run(d Doer) { d.Do() }\n",
+		"app/go.mod": "module example.com/app\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n",
+		"app/app.go": "package app\n\nimport \"example.com/lib\"\n\ntype T struct{}\n\nfunc (T) ‸Do() {}\n\nfunc F(d lib.Doer) { d.Do() }\n",
+		"app/w.go":   "package app\n\nimport \"io\"\n\ntype W struct{}\n\nfunc (W) ‸Write([]byte) (int, error) { return 0, nil }\n\nfunc G(w io.Writer) { w.Write(nil) }\n",
+		"app/e.go":   "package app\n\ntype E struct{}\n\nfunc (E) ‸Error() string { return \"\" }\n\nfunc H(e E) { _ = e.Error() }\n",
+		"app/x/x.go": "package x\n\nimport \"io\"\n\nfunc G(w io.Writer) { w.Write(nil) }\n",
+	})
+
+	expect(t, "references to T.Do", p.references(t, "app/app.go"), "app/app.go:7:Do", "app/app.go:9:Do", "lib/lib.go:5:Do")
+	// An interface of the standard library counts in the method's package only.
+	expect(t, "references to W.Write", p.references(t, "app/w.go"), "app/w.go:7:Write", "app/w.go:9:Write")
+	expect(t, "references to E.Error", p.references(t, "app/e.go"), "app/e.go:5:Error", "app/e.go:7:Error")
+}
+
+func TestChanged_ReachesTheModulesThatDependOnTheFile(t *testing.T) {
+	p := load(t, map[string]string{
+		"go.mod":        "module example.com/m\n\ngo 1.22\n",
+		"a.go":          "package m\n\nfunc ‸F() {}\n",
+		"nested/go.mod": "module example.com/nested\n\ngo 1.22\n\nrequire example.com/m v0.0.0\n\nreplace example.com/m => ../\n",
+		"nested/n.go":   "package nested\n\nimport \"example.com/m\"\n\nvar _ = m.‸F\n",
+		"nested/p.go":   "package nested\n\nimport \"example.com/m/p\"\n\nvar _ = p.‸P\n",
+		"nested/q.go":   "package nested\n\nimport \"example.com/nested/x\"\n\nvar _ = x.‸X\n",
+		"nested/x/x.go": "package x\n\nvar X int\n",
+	})
+	expect(t, "definition", p.definition(t, "nested/n.go"), "a.go:3:F")
+	expect(t, "definition in the nested module", p.definition(t, "nested/q.go"), "nested/x/x.go:3:X")
+	expect(t, "references", p.references(t, "a.go"), "a.go:3:F", "nested/n.go:5:F")
+
+	p.write(t, "a.go", "package m\n\n// Moved down.\nfunc ‸F() {}\n")
+	p.changed(t, "a.go")
+	expect(t, "definition after an edit", p.definition(t, "nested/n.go"), "a.go:4:F")
+	expect(t, "references after an edit", p.references(t, "a.go"), "a.go:4:F", "nested/n.go:5:F")
+
+	p.write(t, "nested/n.go", "package nested\n\nimport \"example.com/m\"\n\n// Moved down.\nvar _ = m.‸F\n")
+	p.changed(t, "nested/n.go")
+	expect(t, "references after the user moved", p.references(t, "a.go"), "a.go:4:F", "nested/n.go:6:F")
+
+	p.write(t, "p/p.go", "package p\n\nvar P int\n")
+	p.changed(t, "p/p.go")
+	expect(t, "definition in a new package", p.definition(t, "nested/p.go"), "p/p.go:3:P")
+}
+
+func TestChanged_PackageClauseRenamedInAllFilesAtOnce(t *testing.T) {
+	p := load(t, map[string]string{
+		"go.mod":      mod,
+		"a/a.go":      "package a\n\nfunc ‸F() {}\n",
+		"a/a_test.go": "package a\n\nvar _ = F\n",
+	})
+	expect(t, "references", p.references(t, "a/a.go"), "a/a.go:3:F", "a/a_test.go:3:F")
+
+	p.write(t, "a/a.go", "package b\n\nfunc ‸F() {}\n")
+	p.write(t, "a/a_test.go", "package b\n\nvar _ = F\n")
+	p.changed(t, "a/a.go", "a/a_test.go")
+	expect(t, "references", p.references(t, "a/a.go"), "a/a.go:3:F", "a/a_test.go:3:F")
+}
+
+func TestChanged_DirectoryReplacedByAFile(t *testing.T) {
+	p := load(t, map[string]string{
+		"go.mod": mod,
+		"a/a.go": "package a\n\nfunc ‸F() {}\n",
+		"b/b.go": "package b\n\nimport \"example.com/m/a\"\n\nvar _ = a.F\n",
+	})
+	expect(t, "references", p.references(t, "a/a.go"), "a/a.go:3:F", "b/b.go:5:F")
+
+	err := os.RemoveAll(filepath.Join(p.root, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p.write(t, "b", "")
+	p.changed(t, "b/b.go", "b")
+	expect(t, "references", p.references(t, "a/a.go"), "a/a.go:3:F")
+}
+
+func TestLookupsTryAFailedLoadAgain(t *testing.T) {
+	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nvar _ = ‸F\n\nfunc F() {}\n"})
+	expect(t, "definition", p.definition(t, "a.go"), "a.go:5:F")
+
+	closed := filepath.Join(p.root, "closed")
+
+	err := os.Mkdir(closed, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = os.ReadDir(closed)
+	if err == nil {
+		t.Skip("permissions do not bind this user")
+	}
+
+	p.write(t, "a.go", "package a\n\nvar _ = ‸F\n\n// Moved down.\nfunc F() {}\n")
+
+	err = p.nav.Changed([]string{filepath.Join(p.root, "go.mod"), filepath.Join(p.root, "a.go")})
+	if err == nil {
+		t.Error("no error for a folder that cannot be read")
+	}
+
+	_, err = p.nav.Definition(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
+	if err == nil {
+		t.Error("an answer from before the change")
+	}
+
+	err = os.Remove(closed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expect(t, "definition", p.definition(t, "a.go"), "a.go:6:F")
+}
+
+func TestAModuleItsGoWorkDoesNotUseHasItsDependencies(t *testing.T) {
+	t.Setenv("GOWORK", "")
+
+	p := load(t, map[string]string{
+		"go.work":    "go 1.22\n\nuse ./lib\n",
+		"lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+		"lib/lib.go": "package lib\n\nvar V int\n",
+		"app/go.mod": "module example.com/app\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n",
+		"app/app.go": "package app\n\nimport \"example.com/lib\"\n\nvar _ = lib.‸V\n",
+	})
+
+	expect(t, "definition", p.definition(t, "app/app.go"), "lib/lib.go:3:V")
+}
+
+func TestAFolderInsideAModuleIsPartOfIt(t *testing.T) {
+	p := load(t, map[string]string{
+		"go.mod":     mod,
+		"a/a.go":     "package a\n\nfunc F() {}\n",
+		"sub/b/b.go": "package b\n\nimport \"example.com/m/a\"\n\nvar _ = a.‸F\n",
+	})
+	p.nav = New(filepath.Join(p.root, "sub"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	expect(t, "definition", p.definition(t, "sub/b/b.go"), "a/a.go:3:F")
+}
+
+func TestAnImportWithoutQuotes(t *testing.T) {
+	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nimport (\n\tfmt\n)\n\nfunc F() {}\n\nvar _ = ‸F\n"})
+
+	expect(t, "definition", p.definition(t, "a.go"), "a.go:7:F")
 }

@@ -613,11 +613,14 @@ func (s *ifaceSurvey) expansionOf(f *gotypes.Func) []*gotypes.Func {
 }
 
 // CorrespondingMethods returns the methods of ws that f stands for through
-// interface satisfaction: the interface methods a concrete f satisfies, or the
-// implementations of an interface method, which may be declared outside ws. The
-// packages of ws must be type-checked.
+// interface satisfaction: the methods a concrete f satisfies of the interfaces
+// ws declares, mentions or imports, or the implementations of an interface
+// method. The packages of ws must be type-checked.
 func CorrespondingMethods(ws *pkgtypes.Workspace, f *gotypes.Func) []*gotypes.Func {
-	return surveyInterfaces(ws).expansionOf(canonicalFunc(f))
+	s := surveyInterfaces(ws)
+	s.workspace = slices.Concat(s.workspace, s.external, s.anonymous)
+
+	return s.expansionOf(canonicalFunc(f))
 }
 
 // viewsOf returns every checked copy of the named type recv is or points to,

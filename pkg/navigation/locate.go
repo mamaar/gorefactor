@@ -1,14 +1,12 @@
 package navigation
 
 import (
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -32,39 +30,7 @@ func (s *source) locate(obj gotypes.Object) (Location, error) {
 		}
 	}
 
-	// Files cgo wrote are compiled from entries of the build cache, with line
-	// directives to the file they stand for.
-	if strings.HasSuffix(at.Path, ".go") {
-		return at, nil
-	}
-
-	return originalOf(s.fset.Position(obj.Pos()), len(obj.Name()))
-}
-
-// originalOf returns the length bytes at p, which a line directive gave.
-func originalOf(p token.Position, length int) (Location, error) {
-	content, err := os.ReadFile(p.Filename)
-	if err != nil {
-		return Location{}, fmt.Errorf("read the cgo source: %w", err)
-	}
-
-	offset := 0
-
-	for line := 1; line < p.Line; line++ {
-		i := bytes.IndexByte(content[offset:], '\n')
-		if i < 0 {
-			return Location{}, ErrNoIdentifier
-		}
-
-		offset += i + 1
-	}
-
-	offset += max(p.Column, 1) - 1
-	if offset+length > len(content) {
-		return Location{}, ErrNoIdentifier
-	}
-
-	return Location{Path: p.Filename, Offset: offset, End: offset + length}, nil
+	return at, nil
 }
 
 // packageFiles returns the package names in the files of the package src

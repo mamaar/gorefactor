@@ -138,10 +138,7 @@ func (p *GoParser) ParsePackage(dir string) (*types.Package, error) {
 	}
 
 	collectImports(pkg)
-
-	if pkg.Name == "" {
-		p.nameFromTests(pkg)
-	}
+	p.namePackage(pkg)
 
 	if pkg.Name == "" {
 		return nil, ErrNoPackage
@@ -169,14 +166,15 @@ func (p *GoParser) ProjectFile(pkg *types.Package, path string) bool {
 
 	if wasFile || wasTest || admitted {
 		collectImports(pkg)
+		p.namePackage(pkg)
+
 		return true
 	}
 
 	return false
 }
 
-// addSource adds src to pkg as a test or non-test file; the first non-test
-// file names the package.
+// addSource adds src to pkg as a test or non-test file.
 func (p *GoParser) addSource(pkg *types.Package, src *SourceFile) {
 	file := &types.File{
 		Path:            src.Path,
@@ -192,21 +190,22 @@ func (p *GoParser) addSource(pkg *types.Package, src *SourceFile) {
 	}
 
 	pkg.Files[src.Name] = file
-	if pkg.Name == "" {
-		pkg.Name = src.AST.Name.Name
-		pkg.Path = p.inferPackagePath(pkg.Dir, src.AST.Name.Name)
-	}
 }
 
-// nameFromTests names a package of test files only after its first test
-// file, with any _test suffix trimmed.
-func (p *GoParser) nameFromTests(pkg *types.Package) {
-	names := slices.Sorted(maps.Keys(pkg.TestFiles))
+// namePackage names pkg after its first non-test file, or after its first test
+// file, with any _test suffix trimmed, when it has no other.
+func (p *GoParser) namePackage(pkg *types.Package) {
+	files, suffix := pkg.Files, ""
+	if len(files) == 0 {
+		files, suffix = pkg.TestFiles, "_test"
+	}
+
+	names := slices.Sorted(maps.Keys(files))
 	if len(names) == 0 {
 		return
 	}
 
-	pkg.Name = strings.TrimSuffix(pkg.TestFiles[names[0]].AST.Name.Name, "_test")
+	pkg.Name = strings.TrimSuffix(files[names[0]].AST.Name.Name, suffix)
 	pkg.Path = p.inferPackagePath(pkg.Dir, pkg.Name)
 }
 
@@ -1043,10 +1042,20 @@ func (imp *workspaceImporter) loadExternal() {
 	}
 
 	env, flags := externalLoadSettings(imp.parser.buildConfig, runtime.GOOS, runtime.GOARCH)
+	if outsideGoWork(imp.ws.RootPath) {
+		env = append(env, "GOWORK=off")
+	}
+
+	// Positions in what cgo generates are of no use to navigation.
+	files := packages.NeedCompiledGoFiles
+	if imp.parser.partial {
+		files = packages.NeedFiles
+	}
+
 	cfg := &packages.Config{
 		// No NeedTypes: go/packages would type-check every listed package from
 		// source, function bodies and the workspace's own packages included.
-		Mode: packages.NeedName | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps,
+		Mode: packages.NeedName | files | packages.NeedImports | packages.NeedDeps,
 		Dir:  imp.ws.RootPath,
 		Fset: imp.fset,
 		// Tests: true adds each package's test-binary variants (and their
