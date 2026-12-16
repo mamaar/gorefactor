@@ -73,6 +73,11 @@ func (s *externalSet) add(byID map[string]*externalPackage, meta *packages.Packa
 	return n
 }
 
+// lists reports whether the load listed path. A nil set lists nothing.
+func (s *externalSet) lists(path string) bool {
+	return s != nil && s.byPath[path] != nil
+}
+
 // errNotListed reports that the load gave no types for a path.
 var errNotListed = errors.New("package not listed")
 

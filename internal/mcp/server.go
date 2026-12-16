@@ -63,6 +63,33 @@ func (s *MCPServer) LoadWorkspace(ctx context.Context, path string) (bool, error
 		s.watcher = nil
 	}
 
+	indexBuilt, err := s.loadSetLocked(path)
+	if err != nil {
+		return false, err
+	}
+
+	// Start watcher.
+	w, err := watch.NewWatcher(path, 200*time.Millisecond, s.logger)
+	if err != nil {
+		s.logger.Warn("watcher unavailable, workspace will not auto-update", "err", err)
+		return indexBuilt, nil
+	}
+
+	s.watcher = w
+
+	watchCtx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+
+	ch := make(chan []watch.ChangeEvent, 4)
+	go s.runWatcher(watchCtx, w, ch)
+	go s.applyWatchedChanges(ch)
+
+	return indexBuilt, nil
+}
+
+// loadSetLocked loads the workspace at path with its reference index and
+// updater. On failure the previous one stays. s.mu must be held.
+func (s *MCPServer) loadSetLocked(path string) (bool, error) {
 	s.logger.Info("loading workspace", "path", path)
 
 	_, err := s.engine.LoadWorkspace(path)
@@ -88,22 +115,6 @@ func (s *MCPServer) LoadWorkspace(ctx context.Context, path string) (bool, error
 	// the watcher-available path, a failed watcher would silently turn every
 	// post-apply sync into a no-op and later operations would analyse stale ASTs.
 	s.updater = watch.NewUpdater(s.set, s.logger)
-
-	// Start watcher.
-	w, err := watch.NewWatcher(path, 200*time.Millisecond, s.logger)
-	if err != nil {
-		s.logger.Warn("watcher unavailable, workspace will not auto-update", "err", err)
-		return indexBuilt, nil
-	}
-
-	s.watcher = w
-
-	watchCtx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-
-	ch := make(chan []watch.ChangeEvent, 4)
-	go s.runWatcher(watchCtx, w, ch)
-	go s.applyWatchedChanges(ch)
 
 	return indexBuilt, nil
 }
@@ -196,14 +207,24 @@ func (s *MCPServer) SyncWorkspaceChanges(files []string) {
 // RefreshStaleFiles re-syncs every .go file whose on-disk content differs from
 // the source tree (edited, created or deleted outside the tool, or by an apply
 // the file watcher has not delivered yet), including files the build config
-// excludes. Tools plan from parsed byte offsets, so they must call this before
-// planning; otherwise hunks land at stale offsets.
+// excludes. A changed go.mod, go.sum or go.work loads the workspace again.
+// Tools plan from parsed byte offsets, so they must call this before planning;
+// otherwise hunks land at stale offsets.
 func (s *MCPServer) RefreshStaleFiles() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.set == nil || s.updater == nil {
 		return
+	}
+
+	if s.set.ModuleFilesChanged() {
+		_, err := s.loadSetLocked(s.set.Primary().Workspace.RootPath)
+		if err == nil {
+			return
+		}
+
+		s.logger.Error("reload after a module file change failed", "err", err)
 	}
 
 	var events []watch.ChangeEvent

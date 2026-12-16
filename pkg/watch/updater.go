@@ -64,6 +64,7 @@ func (u *WorkspaceUpdater) HandleChanges(events []ChangeEvent) {
 
 		v.Parser.InvalidateImporters(v.Workspace, dirs)
 		u.invalidateImporterCaches(v, dirs)
+		v.Parser.RefreshExternals(v.Workspace)
 		v.InvalidateReferenceIndex()
 	}
 

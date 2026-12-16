@@ -5,33 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mamaar/gorefactor/pkg/analysis"
 )
 
 // DiscoverWorkspaceModules walks up from rootPath looking for a go.work file,
 // then reads each "use" directory's go.mod to collect workspace module paths.
 // Returns nil (not error) if no go.work is found.
 func DiscoverWorkspaceModules(rootPath string) ([]string, error) {
-	workDir := rootPath
-	var goWorkPath string
-
-	// Walk up to find go.work.
-	for {
-		candidate := filepath.Join(workDir, "go.work")
-
-		_, err := os.Stat(candidate)
-		if err == nil {
-			goWorkPath = candidate
-			break
-		}
-
-		parent := filepath.Dir(workDir)
-		if parent == workDir {
-			break // reached filesystem root
-		}
-
-		workDir = parent
-	}
-
+	goWorkPath := analysis.GoWorkFile(rootPath)
 	if goWorkPath == "" {
 		return nil, nil
 	}
