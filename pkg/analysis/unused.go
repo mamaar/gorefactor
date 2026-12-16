@@ -44,6 +44,9 @@ type UnusedSymbol struct {
 	// UnusedCallers are all the non-test declarations that refer to the symbol,
 	// or to a method of it from outside the type. All of them are unused too.
 	UnusedCallers []*types.Symbol
+	// RuntimeValue is set on a constant that a value known only at run time may
+	// equal, to a site in live code where such values enter its type.
+	RuntimeValue *RuntimeValueSite
 	// Generated is set when the symbol is declared in a generated file, which
 	// only its generator can change.
 	Generated bool
@@ -106,7 +109,7 @@ func (ua *UnusedAnalyzer) FindUnusedSymbols() []*UnusedSymbol {
 	m.followMarkedTests(g)
 	m.markFrom(g, m.isRoot)
 
-	r := &unusedReport{ua: ua, idx: idx, live: m.live, outside: outsideCallers(g, m.live), callers: deadCallers(g, m.live)}
+	r := &unusedReport{ua: ua, graph: g, runtime: m.runtime, idx: idx, live: m.live, outside: outsideCallers(g, m.live), callers: deadCallers(g, m.live)}
 	var unused []*UnusedSymbol
 
 	for _, n := range g.nodes {
@@ -138,6 +141,7 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 	}
 
 	g := buildUsageGraph(ua.workspace, ua.resolver, idx)
+	conversions := collectConversions(ua.workspace)
 	m := &marker{
 		ua:               ua,
 		followed:         make(map[*usageNode]bool),
@@ -145,7 +149,8 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 		from:             make(map[*usageNode]*usageNode),
 		includeExported:  ua.includeExported,
 		ifaceMethodNames: interfaceMethodNames(ua.workspace),
-		conversions:      CollectInterfaceConversions(ua.workspace),
+		conversions:      &InterfaceConversions{used: conversions.used},
+		runtime:          conversions.runtimeValues(),
 	}
 
 	return g, idx, m
@@ -273,6 +278,7 @@ type marker struct {
 	followed         map[*usageNode]bool // test nodes whose test-to-production edges count
 	ifaceMethodNames map[string]bool     // for test methods and packages that are not type-checked
 	conversions      *InterfaceConversions
+	runtime          *RuntimeValues
 }
 
 // followMarkedTests lets the production edges of each test node that calls a
@@ -420,9 +426,11 @@ func (m *marker) isKeptMethod(n *usageNode) bool {
 
 // unusedReport turns the dead nodes of a graph into findings.
 type unusedReport struct {
-	ua   *UnusedAnalyzer
-	idx  *ReferenceIndex
-	live map[*usageNode]bool
+	ua      *UnusedAnalyzer
+	graph   *usageGraph
+	runtime *RuntimeValues
+	idx     *ReferenceIndex
+	live    map[*usageNode]bool
 	// outside holds, for a type, the strongest cause among references to its
 	// methods from outside the type.
 	outside map[*usageNode]UnusedCause
@@ -484,16 +492,32 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 	}
 
 	cause := r.causeOf(n)
+	runtimeValue := r.runtimeValueOf(s)
 
 	return &UnusedSymbol{
 		Symbol:        s,
-		SafeToDelete:  !s.Exported && cause <= CauseOnlyDeclarations,
+		SafeToDelete:  !s.Exported && cause <= CauseOnlyDeclarations && runtimeValue == nil,
+		RuntimeValue:  runtimeValue,
 		Cause:         cause,
 		Reason:        cause.String(),
 		Referrers:     r.referrersOf(n),
 		UnusedCallers: r.unusedCallersOf(n),
 		Generated:     n.generated,
 	}
+}
+
+// runtimeValueOf returns the first site in live code where a run-time value may
+// equal the constant s, or nil.
+func (r *unusedReport) runtimeValueOf(s *types.Symbol) *RuntimeValueSite {
+	for _, site := range r.runtime.Sites(s.Position) {
+		for _, owner := range r.graph.enclosing(site.Pos) {
+			if r.live[owner] {
+				return &site
+			}
+		}
+	}
+
+	return nil
 }
 
 func (r *unusedReport) causeOf(n *usageNode) UnusedCause {

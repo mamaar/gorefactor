@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -158,7 +159,7 @@ type UnusedSymbolItem struct {
 	// refer to the symbol without keeping it alive.
 	ReferencedFrom []ReferrerItem `json:"referenced_from,omitempty"`
 	// PossibleUse is where a file no build configuration type-checks names
-	// the symbol.
+	// the symbol, or where a value equal to the constant may arrive at run time.
 	PossibleUse *PossibleUseItem `json:"possible_use,omitempty"`
 }
 
@@ -236,7 +237,7 @@ func unusedItems(findings []refactor.UnusedFinding) []UnusedSymbolItem {
 
 		use := f.PossibleUse
 		if use != nil {
-			items[i].PossibleUse = &PossibleUseItem{File: use.File, Line: use.Line, Configs: use.Configs, Reason: use.Unverified}
+			items[i].PossibleUse = &PossibleUseItem{File: use.File, Line: use.Line, Configs: use.Configs, Reason: cmp.Or(use.Unverified, use.RuntimeValue)}
 		}
 	}
 
@@ -872,6 +873,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			"root_packages makes the exported API of those packages an entry point, for packages another language calls (gomobile bind). " +
 			"safe_to_delete is true only for an unexported symbol with no references outside its own declaration. When referenced_from is present, those tests or unused callers must go first and safe_delete refuses while they exist. Exported symbols are never marked safe, because use outside the workspace is not visible. " +
 			"A symbol that a file no configuration type-checks mentions, or that is named unresolved in a file with a type error, is listed under possibly_used instead. " +
+			"So is a constant of a defined type that live code may give an equal value at run time, by a non-constant conversion (Color(s)) or by decoding (a pointer holding the type passed as an empty interface, as to json.Unmarshal); possible_use is that site. " +
 			"A symbol declared in a file with a generated-code header is listed under generated instead: change its generator to remove it.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in UnusedInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the report exists: a watcher batch

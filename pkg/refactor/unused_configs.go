@@ -29,7 +29,8 @@ type UnusedFinding struct {
 	// Configs names the configurations that declare it; empty when all do.
 	Configs []string
 	// PossibleUse is where a file no configuration type-checks, or an
-	// erroring expression in one that some do, names the symbol.
+	// erroring expression in one that some do, names the symbol, or where a
+	// value equal to the constant may arrive at run time.
 	PossibleUse *types.Blocker
 }
 
@@ -83,6 +84,8 @@ type unusedDecl struct {
 	// unresolved is where a view left an identifier of this name unresolved
 	// in a file with a type error.
 	unresolved *types.Blocker
+	// arrives is where a run-time value may equal the constant.
+	arrives *types.Blocker
 }
 
 // merge folds in the finding of another view: the declaration is safe to delete
@@ -148,6 +151,11 @@ func (r *unusedRun) visit(v *analysis.View) {
 			r.decls[site] = d
 		} else {
 			d.merge(u)
+		}
+
+		if d.arrives == nil && u.RuntimeValue != nil {
+			arrives := runtimeValueBlocker(v.Workspace, u.Symbol, *u.RuntimeValue)
+			d.arrives = &arrives
 		}
 
 		d.configs = append(d.configs, v.Config.String())
@@ -237,6 +245,10 @@ func (r *unusedRun) report(views []*analysis.View) *UnusedReport {
 		use := d.unresolved
 		if use == nil && d.keyed {
 			use = possible[d.key]
+		}
+
+		if use == nil {
+			use = d.arrives
 		}
 
 		if use != nil {
