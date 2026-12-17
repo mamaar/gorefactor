@@ -81,6 +81,15 @@ type Analysis struct {
 	// later reader of an existing variable of that name.
 	ErrInline bool
 
+	// OkGuard is true when the block returns early on some paths and falls
+	// through on the others, in a function or closure with no results. The
+	// extracted function then returns Results plus a bool that is false when
+	// the block returned, and the call site returns when it is false.
+	// OkName is the fresh call-site variable receiving it; it is unused when
+	// there are no Results, as the call becomes the `if` condition.
+	OkGuard bool
+	OkName  string
+
 	// DroppedDecls are `var x T` statements the extraction makes redundant;
 	// the plan deletes them. A dropped variable that is a Result is declared
 	// by the call site's `:=` instead.
@@ -154,6 +163,8 @@ type analyzer struct {
 	// has it in scope, else a zero value.
 	earlyOuts    []string
 	guardReturns []*ast.ReturnStmt
+	// okReturns are the bare returns that become `return outs..., false`.
+	okReturns []*ast.ReturnStmt
 
 	// fileImports maps import path -> local alias for the imports the source
 	// file already has. An empty alias means "imported under its own package
@@ -1110,6 +1121,10 @@ func (a *analyzer) analyzeReturns(res *Analysis) error {
 		return nil
 	}
 
+	if !alwaysTerminates(a.stmts) && a.innerSig.Results().Len() == 0 {
+		return a.analyzeOkGuard(res)
+	}
+
 	if a.innerBody != a.fn.Body {
 		// The selection lives in a closure, so its returns bind to the
 		// closure. Turning them into returns of a new top-level function
@@ -1552,6 +1567,10 @@ func (a *analyzer) guardEdits() []edit {
 		prefix = strings.Join(a.earlyOuts, ", ") + ", "
 	}
 	var edits []edit
+
+	for _, ret := range a.okReturns {
+		edits = append(edits, edit{a.offset(ret.End()), a.offset(ret.End()), " " + prefix + "false"})
+	}
 
 	for _, ret := range a.guardReturns {
 		last := ret.Results[len(ret.Results)-1]

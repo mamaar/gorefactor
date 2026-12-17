@@ -82,6 +82,10 @@ func renderExtraction(an *extractsig.Analysis, name string, recv *extractReceive
 		results = append(slices.Clone(results), extractsig.Result{Type: "error"})
 	}
 
+	if an.OkGuard {
+		results = append(slices.Clone(results), extractsig.Result{Type: "bool"})
+	}
+
 	var b strings.Builder
 	b.WriteString("func ")
 
@@ -130,7 +134,14 @@ func writeResultTypes(results []extractsig.Result, b *strings.Builder) {
 }
 
 func writeTrailingReturn(an *extractsig.Analysis, b *strings.Builder) {
-	if an.ErrGuard {
+	if an.OkGuard {
+		names := make([]string, 0, len(an.Results)+1)
+		for _, r := range an.Results {
+			names = append(names, r.Name)
+		}
+
+		b.WriteString("\nreturn " + strings.Join(append(names, "true"), ", "))
+	} else if an.ErrGuard {
 		names := make([]string, 0, len(an.Results)+1)
 		for _, r := range an.Results {
 			names = append(names, r.Name)
@@ -166,8 +177,10 @@ func callSite(an *extractsig.Analysis, callExpr string) string {
 	switch {
 	case an.TailReturns:
 		return "return " + callExpr
-	case len(an.Results) == 0 && !an.ErrGuard:
+	case len(an.Results) == 0 && !an.ErrGuard && !an.OkGuard:
 		return callExpr
+	case an.OkGuard && len(an.Results) == 0:
+		return "if !" + callExpr + " {\n\treturn\n}"
 	}
 
 	if an.ErrInline {
@@ -199,6 +212,10 @@ func callSite(an *extractsig.Analysis, callExpr string) string {
 		existing[an.ErrName] = an.ErrExists
 	}
 
+	if an.OkGuard {
+		outs = append(outs, extractsig.Result{Name: an.OkName, Type: "bool"})
+	}
+
 	lhs := make([]string, 0, len(outs))
 	var fresh []extractsig.Result
 
@@ -219,6 +236,10 @@ func callSite(an *extractsig.Analysis, callExpr string) string {
 
 		lines = append(lines, strings.Join(lhs, ", ")+" = "+callExpr)
 		assign = strings.Join(lines, "\n")
+	}
+
+	if an.OkGuard {
+		return assign + "\nif !" + an.OkName + " {\n\treturn\n}"
 	}
 
 	if !an.ErrGuard {
