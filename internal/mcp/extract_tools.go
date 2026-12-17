@@ -72,7 +72,7 @@ func resolveFile(ws *types.Workspace, path string) string {
 func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "extract_method",
-		Description: "Extract a block of code into a new method on a struct. Parameters and return values are inferred automatically.",
+		Description: "Extract a block of code into a new method on a struct. Parameters and return values are inferred automatically. A block that returns early on some paths and falls through on others is accepted when the enclosing function or closure has no results (the new function returns a trailing bool, false when the block returned, and the call site returns on false) or when its last result is error and every early return is `return zero..., err` with a provably non-nil err; other mixes are refused.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractMethodInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 
@@ -104,7 +104,7 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "extract_function",
-		Description: "Extract a block of code into a new standalone function. Parameters and return values are inferred automatically.",
+		Description: "Extract a block of code into a new standalone function. Parameters and return values are inferred automatically. A block that returns early on some paths and falls through on others is accepted when the enclosing function or closure has no results (the new function returns a trailing bool, false when the block returned, and the call site returns on false) or when its last result is error and every early return is `return zero..., err` with a provably non-nil err; other mixes are refused.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractFunctionInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 

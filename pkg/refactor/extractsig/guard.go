@@ -58,6 +58,46 @@ func (a *analyzer) analyzeErrGuard(res *Analysis) error {
 	return nil
 }
 
+// analyzeOkGuard accepts a block that falls through on some paths and
+// returns on the others, in a function or closure with no results. The
+// extracted function returns its outputs plus a bool that is false when the
+// block returned.
+func (a *analyzer) analyzeOkGuard(res *Analysis) error {
+	a.okReturns = a.boundReturns()
+	res.OkGuard = true
+
+	if len(res.Results) == 0 {
+		return nil
+	}
+
+	res.OkName = a.freshName("ok", res.Results)
+
+	return nil
+}
+
+// freshName returns base, or base with a number, that nothing visible at the
+// call site, no result and nothing declared later in its scope already uses.
+func (a *analyzer) freshName(base string, results []Result) string {
+	scope := a.pkg.TypesPkg.Scope().Innermost(a.blockStart - 1)
+
+	taken := map[string]bool{}
+	for _, r := range results {
+		taken[r.Name] = true
+	}
+
+	for i := 1; ; i++ {
+		name := base
+		if i > 1 {
+			name += strconv.Itoa(i)
+		}
+
+		_, obj := scope.LookupParent(name, a.blockStart)
+		if !taken[name] && obj == nil && scope.Lookup(name) == nil {
+			return name
+		}
+	}
+}
+
 func (a *analyzer) checkGuardReturn(ret *ast.ReturnStmt, n int) error {
 	if len(ret.Results) != n {
 		return refuse("an early return in the block does not list all %d results of %s, so it cannot become a call-site guard", n, a.fn.Name.Name)
