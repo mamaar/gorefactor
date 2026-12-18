@@ -1334,6 +1334,8 @@ func (e *DefaultEngine) UpdateFacades(ws *types.Workspace, req types.UpdateFacad
 func (e *DefaultEngine) CleanAliases(ws *types.Workspace, req types.CleanAliasesRequest) (*types.RefactoringPlan, error) {
 	operation := &CleanAliasesOperation{Request: req}
 
+	e.EnsureTypeChecked(ws)
+
 	// Validate the operation
 	err := operation.Validate(ws)
 	if err != nil {

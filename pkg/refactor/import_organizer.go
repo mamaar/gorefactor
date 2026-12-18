@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,11 +43,28 @@ type commentBlock struct {
 // blank lines, with alphabetical sorting within each group.  On any error
 // (parse failure, etc.) the original source is returned unchanged.
 func OrganizeImports(src string, modulePath string, workspaceModules []string) string {
+	block, ok := arrangeImports(src, func(path string) ImportGroup { return classifyImport(path, modulePath, workspaceModules) })
+	if !ok {
+		return src
+	}
+
+	return src[:block.start] + block.text + src[block.end:]
+}
+
+// importBlock is the text to replace the bytes from start to end with.
+type importBlock struct {
+	start, end int
+	text       string
+}
+
+// arrangeImports renders the import declarations of src as one, grouped by
+// classify in ascending order. It returns false when there is nothing to arrange.
+func arrangeImports(src string, classify func(path string) ImportGroup) (importBlock, bool) {
 	fset := token.NewFileSet()
 
 	f, err := parser.ParseFile(fset, "", src, parser.ParseComments)
 	if err != nil {
-		return src
+		return importBlock{}, false
 	}
 
 	// Collect all import specs across all import decls.
@@ -99,13 +118,13 @@ func OrganizeImports(src string, modulePath string, workspaceModules []string) s
 	}
 
 	if importDeclCount == 0 || len(specs) == 0 {
-		return src
+		return importBlock{}, false
 	}
 
 	// A cgo decl between the other decls would be overwritten by the new block.
 	for _, d := range cgoDecls {
 		if d.Pos() > firstImportPos && d.End() < lastImportEnd {
-			return src
+			return importBlock{}, false
 		}
 	}
 
@@ -126,7 +145,7 @@ func OrganizeImports(src string, modulePath string, workspaceModules []string) s
 	tail := commentBlocks(fset, lines, free)
 
 	// Classify and group.
-	groups := groupImports(entries, modulePath, workspaceModules)
+	groups := groupImports(entries, classify)
 
 	// Render the new import block.
 	newBlock := renderImportBlock(groups, cgoEntries, tail)
@@ -136,12 +155,10 @@ func OrganizeImports(src string, modulePath string, workspaceModules []string) s
 	endOff := fset.Position(lastImportEnd).Offset
 
 	if startOff < 0 || endOff < 0 || startOff > len(src) || endOff > len(src) {
-		return src
+		return importBlock{}, false
 	}
 
-	result := src[:startOff] + newBlock + src[endOff:]
-
-	return result
+	return importBlock{start: startOff, end: endOff, text: newBlock}, true
 }
 
 // isStandaloneCgoImport reports whether d is exactly `import "C"`, with or without parentheses.
@@ -155,11 +172,11 @@ func isStandaloneCgoImport(d *ast.GenDecl) bool {
 	return ok && spec.Name == nil && spec.Path.Value == `"C"`
 }
 
-func groupImports(entries []importEntry, modulePath string, workspaceModules []string) map[ImportGroup][]importEntry {
+func groupImports(entries []importEntry, classify func(path string) ImportGroup) map[ImportGroup][]importEntry {
 	groups := make(map[ImportGroup][]importEntry)
 
 	for _, e := range entries {
-		g := classifyImport(e.path, modulePath, workspaceModules)
+		g := classify(e.path)
 		groups[g] = append(groups[g], e)
 	}
 
@@ -286,7 +303,6 @@ func renderImportBlock(groups map[ImportGroup][]importEntry, cgoEntries []import
 	var b strings.Builder
 	b.WriteString("import (\n")
 
-	groupOrder := []ImportGroup{ImportGroupStdlib, ImportGroupExternal, ImportGroupWorkspace, ImportGroupModule}
 	wroteGroup := false
 
 	// Cgo imports come first, separated from everything else.
@@ -296,17 +312,12 @@ func renderImportBlock(groups map[ImportGroup][]importEntry, cgoEntries []import
 		wroteGroup = true
 	}
 
-	for _, g := range groupOrder {
-		entries := groups[g]
-		if len(entries) == 0 {
-			continue
-		}
-
+	for _, g := range slices.Sorted(maps.Keys(groups)) {
 		if wroteGroup {
 			b.WriteString("\n")
 		}
 
-		writeImportGroup(&b, entries)
+		writeImportGroup(&b, groups[g])
 
 		wroteGroup = true
 	}

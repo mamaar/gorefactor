@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -40,10 +41,9 @@ func (op *CleanAliasesOperation) Execute(ws *types.Workspace) (*types.Refactorin
 		Reversible:    true,
 	}
 
-	// Analyze all files for import aliases
 	for _, pkg := range ws.Packages {
 		for _, file := range pkg.Files {
-			changes := op.cleanFileAliases(file)
+			changes := op.cleanFileAliases(ws, pkg, file, plan)
 
 			plan.Changes = append(plan.Changes, changes...)
 			if len(changes) > 0 {
@@ -55,55 +55,63 @@ func (op *CleanAliasesOperation) Execute(ws *types.Workspace) (*types.Refactorin
 	return plan, nil
 }
 
-func (op *CleanAliasesOperation) cleanFileAliases(file *types.File) []types.Change {
+// cleanFileAliases removes the aliases that repeat the last element of the
+// import path, like `import log "log"`, when the package also has that name.
+// An import that cannot be checked is recorded in plan.SkippedSites.
+func (op *CleanAliasesOperation) cleanFileAliases(ws *types.Workspace, pkg *types.Package, file *types.File, plan *types.RefactoringPlan) []types.Change {
 	var changes []types.Change
 
 	if file.AST == nil {
 		return changes
 	}
 
-	// Walk through import declarations
-	ast.Inspect(file.AST, func(n ast.Node) bool {
-		importSpec, ok := n.(*ast.ImportSpec)
-		if ok && importSpec.Name != nil {
-			// Found an aliased import
-			alias := importSpec.Name.Name
-			importPath := strings.Trim(importSpec.Path.Value, `"`)
-
-			// Skip dot imports and blank imports
-			if alias == "." || alias == "_" {
-				return true
-			}
-
-			// Only remove aliases that match the default package name (redundant aliases).
-			// An alias like `import log "log"` is unnecessary, but
-			// `import mylog "log"` is intentional and must be kept.
-			parts := strings.Split(strings.Trim(importPath, "/"), "/")
-
-			defaultName := parts[len(parts)-1]
-			if alias != defaultName {
-				return true
-			}
-
-			if !op.Request.PreserveConflicts || !op.wouldCauseConflict(alias, importPath, file) {
-				changes = append(changes, types.Change{
-					File:        file.Path,
-					Start:       int(importSpec.Name.Pos()),
-					End:         int(importSpec.Name.End()),
-					OldText:     alias,
-					NewText:     "",
-					Description: fmt.Sprintf("Remove import alias '%s' for package %s", alias, importPath),
-				})
-			}
+	for _, importSpec := range file.AST.Imports {
+		importPath := strings.Trim(importSpec.Path.Value, "`\"")
+		if importSpec.Name == nil || importSpec.Name.Name != path.Base(importPath) {
+			continue
 		}
 
-		return true
-	})
+		reason := uncheckedReason(pkg, file)
+		if reason != "" {
+			plan.SkippedSites = append(plan.SkippedSites, skippedImport(ws, file, importSpec, reason))
+			continue
+		}
+
+		pkgName, ok := pkg.TypesInfo.Defs[importSpec.Name].(*gotypes.PkgName)
+		if !ok || pkgName.Imported().Name() != pkgName.Name() {
+			continue
+		}
+
+		if !op.Request.PreserveConflicts || !op.wouldCauseConflict(importPath, file) {
+			changes = append(changes, removeImportAlias(ws, file, importSpec))
+		}
+	}
 
 	return changes
 }
 
-func (op *CleanAliasesOperation) wouldCauseConflict(alias, importPath string, file *types.File) bool {
+func removeImportAlias(ws *types.Workspace, file *types.File, importSpec *ast.ImportSpec) types.Change {
+	start, end := ws.FileSet.Position(importSpec.Name.Pos()).Offset, ws.FileSet.Position(importSpec.Path.Pos()).Offset
+
+	return types.Change{
+		File:        file.Path,
+		Start:       start,
+		End:         end,
+		OldText:     string(file.OriginalContent[start:end]),
+		Description: fmt.Sprintf("Remove import alias '%s' for %s", importSpec.Name.Name, strings.Trim(importSpec.Path.Value, "`\"")),
+	}
+}
+
+func skippedImport(ws *types.Workspace, file *types.File, importSpec *ast.ImportSpec, reason string) types.SkippedSite {
+	return types.SkippedSite{
+		File:    file.Path,
+		Line:    ws.FileSet.Position(importSpec.Pos()).Line,
+		Reason:  reason,
+		Snippet: importSpec.Path.Value,
+	}
+}
+
+func (op *CleanAliasesOperation) wouldCauseConflict(importPath string, file *types.File) bool {
 	if file.AST == nil {
 		return false
 	}
@@ -161,8 +169,6 @@ func (op *CleanAliasesOperation) wouldCauseConflict(alias, importPath string, fi
 
 		return true
 	})
-
-	_ = alias // alias is the current alias being removed; defaultName is the replacement
 
 	return conflictFound
 }
@@ -286,12 +292,7 @@ func (op *StandardizeImportsOperation) standardizeFileImports(ws *types.Workspac
 		}
 
 		skip := func(reason string) {
-			plan.SkippedSites = append(plan.SkippedSites, types.SkippedSite{
-				File:    file.Path,
-				Line:    ws.FileSet.Position(importSpec.Pos()).Line,
-				Reason:  reason,
-				Snippet: importSpec.Path.Value,
-			})
+			plan.SkippedSites = append(plan.SkippedSites, skippedImport(ws, file, importSpec, reason))
 		}
 
 		reason := uncheckedReason(pkg, file)
@@ -339,14 +340,7 @@ func (op *StandardizeImportsOperation) standardizeFileImports(ws *types.Workspac
 
 		switch {
 		case importSpec.Name != nil && !explicit:
-			start, end := offset(importSpec.Name.Pos()), offset(importSpec.Path.Pos())
-			changes = append(changes, types.Change{
-				File:        file.Path,
-				Start:       start,
-				End:         end,
-				OldText:     string(file.OriginalContent[start:end]),
-				Description: fmt.Sprintf("Remove import alias '%s' for %s", current, importPath),
-			})
+			changes = append(changes, removeImportAlias(ws, file, importSpec))
 		case importSpec.Name != nil:
 			changes = append(changes, types.Change{
 				File:        file.Path,
