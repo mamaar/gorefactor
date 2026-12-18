@@ -54,7 +54,6 @@ type RefactorEngine interface {
 	// Import alias operations
 	CleanAliases(ws *types.Workspace, req types.CleanAliasesRequest) (*types.RefactoringPlan, error)
 	StandardizeImports(ws *types.Workspace, req types.StandardizeImportsRequest) (*types.RefactoringPlan, error)
-	ResolveAliasConflicts(ws *types.Workspace, req types.ResolveAliasConflictsRequest) (*types.RefactoringPlan, error)
 	ConvertAliases(ws *types.Workspace, req types.ConvertAliasesRequest) (*types.RefactoringPlan, error)
 
 	// Dependency graph operations
@@ -1368,27 +1367,6 @@ func (e *DefaultEngine) StandardizeImports(ws *types.Workspace, req types.Standa
 	plan, err := operation.Execute(ws)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate standardize imports plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// ResolveAliasConflicts implements resolving import alias conflicts
-func (e *DefaultEngine) ResolveAliasConflicts(ws *types.Workspace, req types.ResolveAliasConflictsRequest) (*types.RefactoringPlan, error) {
-	operation := &ResolveAliasConflictsOperation{Request: req}
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("resolve alias conflicts operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate resolve alias conflicts plan: %w", err)
 	}
 
 	plan.Operations = []types.Operation{operation}

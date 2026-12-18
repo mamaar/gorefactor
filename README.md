@@ -156,7 +156,6 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 |------|-------------|
 | `clean_aliases` | Remove unnecessary import aliases |
 | `standardize_imports` | Rewrite imports to use the alias each rule requires for a matching import path pattern |
-| `resolve_alias_conflicts` | Resolve conflicting import aliases |
 | `convert_aliases` | Convert between alias styles |
 
 ### Package Organization
