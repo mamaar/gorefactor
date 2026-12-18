@@ -148,6 +148,22 @@ func (p *inlineFunctionPlanner) targetFiles(ws *types.Workspace) []string {
 	return files
 }
 
+// packageClause identifies a package, an external test package apart from the
+// one it tests.
+type packageClause struct {
+	pkg  *types.Package
+	name string
+}
+
+func packageClauseOf(ws *types.Workspace, path string) packageClause {
+	file, pkg, err := ws.FindFile(path)
+	if err != nil || file.AST == nil {
+		return packageClause{pkg: pkg}
+	}
+
+	return packageClause{pkg: pkg, name: file.AST.Name.Name}
+}
+
 // linkedFunction returns the function of ws named name that a linked key
 // names, or nil.
 func linkedFunction(ws *types.Workspace, linked types.SymbolKeySet, name string) *types.Symbol {
@@ -166,6 +182,7 @@ func linkedFunction(ws *types.Workspace, linked types.SymbolKeySet, name string)
 type inlineMethodPlanner struct {
 	viewIndexes
 	inlineDecls
+	planTypeChecks
 	req types.InlineMethodRequest
 }
 
@@ -190,7 +207,12 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		return configResult{absent: err, declared: types.SymbolKeySet{}}, nil
 	}
 
-	impl, err := op.findMethodImplementation(ws)
+	sym, err := op.targetMethod(ws)
+	if err != nil {
+		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
+	}
+
+	impl, err := op.methodImplementation(ws, sym)
 	if err != nil {
 		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
 	}
@@ -200,8 +222,14 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
 	}
 
-	sym, _ := op.methodSymbol(ws)
 	p.record(v, sym.File, impl)
+
+	// A body moved to another package may name imports and unexported members
+	// that the target lacks.
+	if packageClauseOf(ws, sym.File) != packageClauseOf(ws, op.TargetFile) {
+		p.verify(v, plan)
+	}
+
 	op.dropAnalysis()
 	p.planned(v, plan)
 

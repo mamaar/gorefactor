@@ -811,7 +811,14 @@ func (e *DefaultEngine) InlineMethodAcrossConfigs(req types.InlineMethodRequest)
 	p := &inlineMethodPlanner{req: req}
 	p.name = req.SourceStruct + "." + req.MethodName
 
-	return e.planAcrossConfigs(p)
+	plan, err := e.planAcrossConfigs(p)
+	if err != nil {
+		return nil, err
+	}
+
+	p.reportTypeChecks(plan)
+
+	return plan, nil
 }
 
 // InlineVariable implements variable inlining

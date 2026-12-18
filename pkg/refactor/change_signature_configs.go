@@ -19,14 +19,17 @@ import (
 // changeSignaturePlanner plans change_signature in one view.
 type changeSignaturePlanner struct {
 	viewIndexes
+	planTypeChecks
 	engine *DefaultEngine
 	req    ChangeSignatureRequest
 	// before holds the signature of each altered declaration as first seen; a
 	// linked declaration must match it to receive the same change.
 	before map[types.SymbolKey]declSignature
-	// checks holds the latest type check of each view's plan, in planning order.
-	checks []viewTypeCheck
 }
+
+// planTypeChecks holds the latest type check of each view's plan, in planning
+// order.
+type planTypeChecks struct{ checks []viewTypeCheck }
 
 // viewTypeCheck is the type check of one view's plan.
 type viewTypeCheck struct {
@@ -116,7 +119,7 @@ func (p *changeSignaturePlanner) planIn(v *analysis.View, linked types.SymbolKey
 
 // verify type-checks plan in v and keeps the result for reportTypeChecks. It
 // checks only the packages the plan touches, under v's build configuration.
-func (p *changeSignaturePlanner) verify(v *analysis.View, plan *types.RefactoringPlan) {
+func (p *planTypeChecks) verify(v *analysis.View, plan *types.RefactoringPlan) {
 	check := viewTypeCheck{view: v, result: VerifyPlanTypesWithImporter(v.Workspace, plan, v.Parser.Importer())}
 	for i, c := range p.checks {
 		if c.view == v {
@@ -131,7 +134,7 @@ func (p *changeSignaturePlanner) verify(v *analysis.View, plan *types.Refactorin
 // reportTypeChecks marks plan blocked by the type errors it would introduce.
 // Errors in files the plan already reports as left unedited are not counted,
 // and a check that could not run is listed in skipped_sites: the plan is unverified.
-func (p *changeSignaturePlanner) reportTypeChecks(plan *types.RefactoringPlan) {
+func (p *planTypeChecks) reportTypeChecks(plan *types.RefactoringPlan) {
 	var unedited []string
 	for _, u := range plan.Coverage.Uncovered {
 		unedited = append(unedited, u.Path+":")

@@ -1,14 +1,13 @@
 package refactor
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/scanner"
 	"go/token"
-	"io"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -56,52 +55,6 @@ func (op *InlineMethodOperation) Validate(ws *types.Workspace) error {
 		}
 	}
 
-	// Find the method to inline
-	resolver := analysis.NewSymbolResolver(ws, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	var methodSymbol *types.Symbol
-	var sourcePackage *types.Package
-
-	for _, pkg := range ws.Packages {
-		if pkg.Symbols == nil {
-			continue
-		}
-
-		structSymbol, err := resolver.ResolveSymbol(pkg, op.SourceStruct)
-		if err != nil {
-			continue
-		}
-
-		if structSymbol.Kind == types.TypeSymbol {
-			sourcePackage = pkg
-			break
-		}
-	}
-
-	if sourcePackage == nil {
-		return &types.RefactorError{
-			Type:    types.SymbolNotFound,
-			Message: fmt.Sprintf("package containing struct %s not found", op.SourceStruct),
-		}
-	}
-
-	// Check if method exists in the package's symbol table
-	methods, exists := sourcePackage.Symbols.Methods[op.SourceStruct]
-	if exists {
-		for _, method := range methods {
-			if method.Name == op.MethodName {
-				methodSymbol = method
-				break
-			}
-		}
-	}
-
-	if methodSymbol == nil {
-		return &types.RefactorError{
-			Type:    types.SymbolNotFound,
-			Message: fmt.Sprintf("method %s not found on struct %s", op.MethodName, op.SourceStruct),
-		}
-	}
-
 	_, _, err := ws.FindFile(op.TargetFile)
 	if errors.Is(err, types.ErrFileNotFound) {
 		return &types.RefactorError{
@@ -114,12 +67,18 @@ func (op *InlineMethodOperation) Validate(ws *types.Workspace) error {
 		return err
 	}
 
-	return nil
+	_, err = op.targetMethod(ws)
+
+	return err
 }
 
 func (op *InlineMethodOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {
-	// Find the method implementation
-	impl, err := op.findMethodImplementation(ws)
+	methodSymbol, err := op.targetMethod(ws)
+	if err != nil {
+		return nil, err
+	}
+
+	impl, err := op.methodImplementation(ws, methodSymbol)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +89,6 @@ func (op *InlineMethodOperation) Execute(ws *types.Workspace) (*types.Refactorin
 		return nil, err
 	}
 
-	methodSymbol, _ := op.methodSymbol(ws)
 	callLocations = referenceSites(ws, op.CachedIndex, methodSymbol).keep(op.TargetFile, callLocations)
 
 	var changes []types.Change
@@ -241,19 +199,11 @@ func (c callSites) keep(file string, calls []MethodCall) []MethodCall {
 	return kept
 }
 
-func (op *InlineMethodOperation) findMethodImplementation(ws *types.Workspace) (MethodImpl, error) {
-	methodSymbol, sourcePackage := op.methodSymbol(ws)
-	if methodSymbol == nil {
-		return MethodImpl{}, &types.RefactorError{
-			Type:    types.SymbolNotFound,
-			Message: fmt.Sprintf("method implementation not found: %s", op.MethodName),
-		}
-	}
-
+func (op *InlineMethodOperation) methodImplementation(ws *types.Workspace, method *types.Symbol) (MethodImpl, error) {
 	// Get the method body from the source file (pkg.Files is keyed by basename)
-	file := findFileContainingSymbol(sourcePackage, methodSymbol)
+	file := findFileContainingSymbol(resolveSymbolPackage(ws, method), method)
 	if file != nil {
-		return op.extractMethodBody(string(file.OriginalContent), methodSymbol)
+		return op.extractMethodBody(string(file.OriginalContent), method)
 	}
 
 	return MethodImpl{}, &types.RefactorError{
@@ -262,30 +212,87 @@ func (op *InlineMethodOperation) findMethodImplementation(ws *types.Workspace) (
 	}
 }
 
-// methodSymbol returns the method to inline and the package of its struct,
-// or nil when ws has no such method.
-func (op *InlineMethodOperation) methodSymbol(ws *types.Workspace) (*types.Symbol, *types.Package) {
-	resolver := quietResolver(ws)
+// targetMethod returns the method to inline. When several types share the
+// struct's name, it is the one whose method the target file calls; calls to
+// more than one are refused.
+func (op *InlineMethodOperation) targetMethod(ws *types.Workspace) (*types.Symbol, error) {
+	candidates, err := op.methodsNamed(ws)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(candidates) == 1 {
+		return candidates[0], nil
+	}
+
+	calls, err := op.findMethodCalls(ws)
+	if err != nil {
+		return nil, err
+	}
+
+	var called []*types.Symbol
+	var files []string
+
+	for _, m := range candidates {
+		if len(referenceSites(ws, op.CachedIndex, m).keep(op.TargetFile, calls)) > 0 {
+			called = append(called, m)
+			files = append(files, relToRoot(ws, m.File))
+		}
+	}
+
+	switch len(called) {
+	case 0:
+		return candidates[0], nil // without a call any of them plans no change
+	case 1:
+		return called[0], nil
+	}
+
+	return nil, &types.RefactorError{
+		Type: types.InvalidOperation,
+		Message: fmt.Sprintf("%s.%s is ambiguous: %s calls the methods declared in %s; inline the calls of one of them by hand",
+			op.SourceStruct, op.MethodName, relToRoot(ws, op.TargetFile), strings.Join(files, " and ")),
+	}
+}
+
+// methodsNamed returns the methods MethodName of every type named SourceStruct,
+// in file order, or an error when there is none.
+func (op *InlineMethodOperation) methodsNamed(ws *types.Workspace) ([]*types.Symbol, error) {
+	var methods []*types.Symbol
+	structFound := false
+
 	for _, pkg := range ws.Packages {
 		if pkg.Symbols == nil {
 			continue
 		}
 
-		structSymbol, err := resolver.ResolveSymbol(pkg, op.SourceStruct)
-		if err != nil || structSymbol.Kind != types.TypeSymbol {
-			continue
-		}
+		structFound = structFound || pkg.Symbols.Types[op.SourceStruct] != nil
 
-		for _, method := range pkg.Symbols.Methods[op.SourceStruct] {
-			if method.Name == op.MethodName {
-				return method, pkg
+		for _, m := range pkg.Symbols.Methods[op.SourceStruct] {
+			if m.Name == op.MethodName {
+				methods = append(methods, m)
 			}
 		}
-
-		return nil, pkg
 	}
 
-	return nil, nil
+	if !structFound {
+		return nil, &types.RefactorError{
+			Type:    types.SymbolNotFound,
+			Message: fmt.Sprintf("package containing struct %s not found", op.SourceStruct),
+		}
+	}
+
+	if len(methods) == 0 {
+		return nil, &types.RefactorError{
+			Type:    types.SymbolNotFound,
+			Message: fmt.Sprintf("method %s not found on struct %s", op.MethodName, op.SourceStruct),
+		}
+	}
+
+	slices.SortFunc(methods, func(a, b *types.Symbol) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Position, b.Position))
+	})
+
+	return methods, nil
 }
 
 func (op *InlineMethodOperation) extractMethodBody(content string, methodSymbol *types.Symbol) (MethodImpl, error) {
@@ -307,7 +314,7 @@ func (op *InlineMethodOperation) extractMethodBody(content string, methodSymbol 
 			continue
 		}
 
-		if funcDecl.Name.Name != op.MethodName || funcDecl.Recv == nil {
+		if funcDecl.Name.Name != op.MethodName || receiverTypeName(funcDecl) != op.SourceStruct {
 			continue
 		}
 		// Extract parameter names
