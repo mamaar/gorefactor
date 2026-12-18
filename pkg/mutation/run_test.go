@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
@@ -203,5 +205,84 @@ func TestPlan_ChangedLines(t *testing.T) {
 		if err == nil {
 			t.Errorf("%+v: no error", scope)
 		}
+	}
+}
+
+// A child process that a test leaves behind could spin for ever on a mutant.
+func TestRun_EndsChildProcesses(t *testing.T) {
+	_, err := exec.LookPath("sleep")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs sleep and process groups")
+	}
+
+	root := t.TempDir()
+	pids := filepath.Join(t.TempDir(), "pids")
+
+	t.Setenv("CHILD_PIDS", pids)
+
+	for name, content := range map[string]string{
+		"go.mod": "module example.com/child\n\ngo 1.22\n",
+		"a.go":   "package child\n\nfunc Less(a, b int) bool { return a < b }\n",
+		"a_test.go": `package child
+
+import ("fmt"; "os"; "os/exec"; "testing")
+
+func TestLess(t *testing.T) {
+	Less(1, 2)
+	cmd := exec.Command("sleep", "100")
+	if err := cmd.Start(); err != nil { t.Fatal(err) }
+	f, err := os.OpenFile(os.Getenv("CHILD_PIDS"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil { t.Fatal(err) }
+	fmt.Fprintln(f, cmd.Process.Pid)
+}
+`,
+	} {
+		err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	plan, err := NewPlan(loadModule(t, root), Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	<-Start(t.Context(), plan, Options{}).Done()
+
+	content, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for pid := range strings.FieldsSeq(string(content)) {
+		state, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+		if err == nil && !strings.HasPrefix(string(state), "Z") {
+			t.Errorf("process %s is still there: %s", pid, state)
+		}
+	}
+}
+
+func TestRun_TestsThatDoNotBuildAreSkipped(t *testing.T) {
+	t.Parallel()
+
+	_, root := runModule(t)
+
+	err := os.WriteFile(filepath.Join(root, "use", "broken_test.go"), []byte("package use\n\nvar _ = missing\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := NewPlan(loadModule(t, root), Scope{Function: "Unreached"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := Start(t.Context(), plan, Options{})
+	<-run.Done()
+
+	report := run.Report()
+	if report.Err != nil || !strings.Contains(report.Skipped["use (tests)"], "undefined: missing") || report.Results[0].Status != Uncovered {
+		t.Errorf("%v, skipped %q, %s", report.Err, report.Skipped, report.Results[0].Status)
 	}
 }

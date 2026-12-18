@@ -30,6 +30,8 @@ type MCPServer struct {
 	updater *watch.WorkspaceUpdater
 	cancel  context.CancelFunc // stops watcher goroutine
 	logger  *slog.Logger
+
+	mutation mutationJobs
 }
 
 // NewMCPServer creates a new MCPServer with the given logger.
@@ -285,6 +287,8 @@ func (s *MCPServer) RUnlock() { s.mu.RUnlock() }
 
 // Close stops the watcher and releases resources.
 func (s *MCPServer) Close() {
+	s.mutation.stop()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

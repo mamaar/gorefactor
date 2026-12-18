@@ -22,6 +22,7 @@ const (
 	Survived    Status = "survived"    // every test that reaches it passed
 	Uncovered   Status = "uncovered"   // no test reaches it
 	Unsupported Status = "unsupported" // it could not be built into a test binary
+	Equivalent  Status = "ignored"     // listed in the IgnoreFile
 )
 
 // Result is a mutant and what became of it.
@@ -100,6 +101,11 @@ func Start(ctx context.Context, plan *Plan, opts Options) *Run {
 		if plan.unsupported[i] {
 			r.report.Results[i].Status = Unsupported
 		}
+
+		_, ignored := plan.ignored[m.ID]
+		if ignored {
+			r.report.Results[i].Status = Equivalent
+		}
 	}
 
 	go func() {
@@ -131,6 +137,57 @@ func (r *Run) Report() *Report {
 	report.Unusable = slices.Clone(report.Unusable)
 
 	return &report
+}
+
+// Ignore takes the mutant with the given ID out of the results.
+func (r *Run) Ignore(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for i := range r.report.Results {
+		if r.report.Results[i].ID == id {
+			r.report.Results[i].Status = Equivalent
+		}
+	}
+}
+
+// Summary counts the results of one package.
+type Summary struct {
+	Package string
+	Counts  map[Status]int
+}
+
+// Score returns the share of the mutants that tests noticed, in percent.
+// Uncovered ones count as missed, and false is returned if none count.
+func (s Summary) Score() (float64, bool) {
+	noticed := s.Counts[Killed] + s.Counts[TimedOut]
+
+	total := noticed + s.Counts[Survived] + s.Counts[Uncovered]
+	if total == 0 {
+		return 0, false
+	}
+
+	return 100 * float64(noticed) / float64(total), true
+}
+
+// Summaries returns the counts of each package with mutants, by import path.
+func (r *Report) Summaries() []Summary {
+	counts := make(map[string]map[Status]int)
+
+	for _, res := range r.Results {
+		if counts[res.Package] == nil {
+			counts[res.Package] = make(map[Status]int)
+		}
+
+		counts[res.Package][res.Status]++
+	}
+
+	summaries := make([]Summary, 0, len(counts))
+	for _, pkg := range slices.Sorted(maps.Keys(counts)) {
+		summaries = append(summaries, Summary{Package: pkg, Counts: counts[pkg]})
+	}
+
+	return summaries
 }
 
 func (r *Run) run(ctx context.Context) error {
@@ -165,6 +222,7 @@ func (r *Run) run(ctx context.Context) error {
 
 	prepared := make(map[*suite]*prepared)
 
+	r.prepare(ctx, own, prepared)
 	r.round(ctx, own, prepared, func(s *suite, m Mutant) bool { return m.Package == s.importPath })
 
 	if !r.opts.OwnTests {
@@ -209,12 +267,13 @@ func (r *Run) open(of func(Mutant) bool) []int {
 }
 
 // prepare builds the suites that still have mutants to try and records what
-// their tests reach.
+// their tests reach. A suite that cannot be used gets a nil entry.
 func (r *Run) prepare(ctx context.Context, suites []*suite, into map[*suite]*prepared) {
 	var wanted []*suite
 
 	for _, s := range suites {
-		if into[s] == nil && len(r.open(func(m Mutant) bool { return s.uses[m.Package] })) > 0 {
+		_, seen := into[s]
+		if !seen && len(r.open(func(m Mutant) bool { return s.uses[m.Package] })) > 0 {
 			wanted = append(wanted, s)
 		}
 	}
@@ -224,7 +283,6 @@ func (r *Run) prepare(ctx context.Context, suites []*suite, into map[*suite]*pre
 			p, err := r.build(ctx, s)
 			if err != nil {
 				r.skip(s, err)
-				return
 			}
 
 			r.mu.Lock()
@@ -247,7 +305,7 @@ func (r *Run) prepare(ctx context.Context, suites []*suite, into map[*suite]*pre
 			if err != nil {
 				r.skip(s, err)
 				r.mu.Lock()
-				delete(into, s)
+				into[s] = nil
 				r.mu.Unlock()
 			}
 		})
@@ -256,8 +314,6 @@ func (r *Run) prepare(ctx context.Context, suites []*suite, into map[*suite]*pre
 
 // round tries the open mutants that each suite is to take.
 func (r *Run) round(ctx context.Context, suites []*suite, ready map[*suite]*prepared, takes func(*suite, Mutant) bool) {
-	r.prepare(ctx, suites, ready)
-
 	r.stage("testing", &r.report.Timings.Test, func() {
 		each(suites, len(suites), func(s *suite) {
 			r.mu.Lock()
