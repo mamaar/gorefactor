@@ -32,6 +32,7 @@ type Mutant struct {
 	// ID is the file, the function, the operator and a hash of the change, with
 	// a counter where those repeat. Edits elsewhere in the file do not alter it.
 	ID       string
+	Package  string // import path
 	File     string // relative to the workspace root, slash-separated
 	Func     string // Name or Type.Method
 	Operator Operator
@@ -85,6 +86,7 @@ func Generate(ws *types.Workspace, pkg *types.Package) ([]Mutant, error) {
 			return nil, fmt.Errorf("name the mutants of %s: %w", c.file.Path, err)
 		}
 
+		c.Package = pkg.ImportPath
 		c.File = filepath.ToSlash(rel)
 		c.ID = fmt.Sprintf("%s:%s:%s:%s", c.File, c.Func, c.Operator, changeHash(c.Original, c.Mutated))
 
