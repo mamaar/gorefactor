@@ -24,7 +24,7 @@ func (op *ChangeSignatureOperation) changesReturns() bool {
 // returnTargets returns the functions whose results change: the target and,
 // with propagate, the interface methods and implementations that change with it.
 func (op *ChangeSignatureOperation) returnTargets(
-	ws *pkgtypes.Workspace, pkg *pkgtypes.Package, file *pkgtypes.File,
+	pkg *pkgtypes.Package, file *pkgtypes.File,
 	typeName, methodName string, isIface bool, members []*gotypes.Func,
 ) ([]*gotypes.Func, error) {
 	var target *gotypes.Func
@@ -32,7 +32,7 @@ func (op *ChangeSignatureOperation) returnTargets(
 	if isIface {
 		var err error
 
-		target, err = methodObject(ws, pkg, typeName, methodName)
+		target, err = methodObject(pkg, file, typeName, methodName)
 		if err != nil {
 			return nil, fmt.Errorf("return targets: %w", err)
 		}

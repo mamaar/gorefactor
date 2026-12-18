@@ -14,9 +14,9 @@ import (
 // target that satisfies an interface outside the workspace, and, without
 // propagate, a concrete target that satisfies a workspace interface.
 func (op *ChangeSignatureOperation) signatureMembers(
-	ws *pkgtypes.Workspace, pkg *pkgtypes.Package, typeName, methodName string, isIface bool,
+	ws *pkgtypes.Workspace, pkg *pkgtypes.Package, file *pkgtypes.File, typeName, methodName string, isIface bool,
 ) ([]*gotypes.Func, error) {
-	seed, err := methodObject(ws, pkg, typeName, methodName)
+	seed, err := methodObject(pkg, file, typeName, methodName)
 	if err != nil {
 		return nil, err
 	}
@@ -75,17 +75,34 @@ func propagatedMembers(survey *ifaceSurvey, seed *gotypes.Func, refuse func(*got
 	return members[1:], nil // the closure starts with the seed
 }
 
-// methodObject returns the go/types method typeName.methodName of pkg.
-func methodObject(ws *pkgtypes.Workspace, pkg *pkgtypes.Package, typeName, methodName string) (*gotypes.Func, error) {
-	sym := symbolForKey(ws, pkgtypes.SymbolKey{PkgPath: pkg.ImportPath, Recv: typeName, Name: methodName})
-	if sym == nil {
+// methodObject returns the go/types method typeName.methodName declared in
+// file, a file of pkg. It goes by the declaration, as a package and its external
+// test package may both declare the type.
+func methodObject(pkg *pkgtypes.Package, file *pkgtypes.File, typeName, methodName string) (*gotypes.Func, error) {
+	ident := findInterfaceMethodIdent(file.AST, typeName+"."+methodName)
+
+	decl := findFuncDeclForMethod(file, typeName, methodName)
+	if decl != nil {
+		ident = decl.Name
+	}
+
+	if ident == nil {
 		return nil, &pkgtypes.RefactorError{
 			Type:    pkgtypes.SymbolNotFound,
-			Message: fmt.Sprintf("method %s.%s not found in package %s", typeName, methodName, pkg.ImportPath),
+			Message: fmt.Sprintf("method %s.%s not found in %s", typeName, methodName, file.Path),
 		}
 	}
 
-	return resolveMethod(pkg, typeName, methodName, sym.Position)
+	if pkg.TypesInfo == nil {
+		return nil, noTypeInfoError(typeName, methodName)
+	}
+
+	f, ok := pkg.TypesInfo.Defs[ident].(*gotypes.Func)
+	if !ok {
+		return nil, unresolvedMethodError(typeName, methodName)
+	}
+
+	return canonicalFunc(f), nil
 }
 
 func labelsOf(funcs []*gotypes.Func) string {

@@ -160,20 +160,25 @@ func (op *RenameMethodOperation) targetFunc(ws *types.Workspace) (*gotypes.Func,
 	return resolveMethod(resolveSymbolPackage(ws, typeSymbol), typeSymbol.Name, methodSymbol.Name, methodSymbol.Position)
 }
 
-// resolveMethod returns the go/types method typeName.name of pkg declared at
-// pos. It fails rather than guessing when pkg has no type information.
+// resolveMethod returns the go/types method typeName.name that pkg or its
+// external test package declares at pos. It fails rather than guessing when pkg
+// has no type information.
 func resolveMethod(pkg *types.Package, typeName, name string, pos token.Pos) (*gotypes.Func, error) {
 	if pkg == nil || pkg.TypesPkg == nil {
-		return nil, &types.RefactorError{
-			Type: types.InvalidOperation,
-			Message: fmt.Sprintf("cannot resolve method %s.%s: type information for its package is unavailable; "+
-				"method operations require a type-checked workspace", typeName, name),
-		}
+		return nil, noTypeInfoError(typeName, name)
 	}
 
-	tn, ok := pkg.TypesPkg.Scope().Lookup(typeName).(*gotypes.TypeName)
-	if ok {
-		obj, _, _ := gotypes.LookupFieldOrMethod(tn.Type(), true, pkg.TypesPkg, name)
+	for _, checked := range []*gotypes.Package{pkg.TypesPkg, pkg.ExternalTestTypesPkg} {
+		if checked == nil {
+			continue
+		}
+
+		tn, ok := checked.Scope().Lookup(typeName).(*gotypes.TypeName)
+		if !ok {
+			continue
+		}
+
+		obj, _, _ := gotypes.LookupFieldOrMethod(tn.Type(), true, checked, name)
 
 		f, ok := obj.(*gotypes.Func)
 		if ok && f.Pos() == pos {
@@ -181,9 +186,21 @@ func resolveMethod(pkg *types.Package, typeName, name string, pos token.Pos) (*g
 		}
 	}
 
-	return nil, &types.RefactorError{
+	return nil, unresolvedMethodError(typeName, name)
+}
+
+func noTypeInfoError(typeName, method string) error {
+	return &types.RefactorError{
+		Type: types.InvalidOperation,
+		Message: fmt.Sprintf("cannot resolve method %s.%s: type information for its package is unavailable; "+
+			"method operations require a type-checked workspace", typeName, method),
+	}
+}
+
+func unresolvedMethodError(typeName, method string) error {
+	return &types.RefactorError{
 		Type:    types.SymbolNotFound,
-		Message: fmt.Sprintf("cannot resolve method %s.%s to a type-checked object", typeName, name),
+		Message: fmt.Sprintf("cannot resolve method %s.%s to a type-checked object", typeName, method),
 	}
 }
 

@@ -96,6 +96,10 @@ func surveyInterfaces(ws *pkgtypes.Workspace) *ifaceSurvey {
 			b.addImportedInterfaces(pkg.TypesPkg)
 		}
 
+		if pkg.ExternalTestTypesPkg != nil {
+			b.addImportedInterfaces(pkg.ExternalTestTypesPkg)
+		}
+
 		if pkg.TypesInfo != nil {
 			b.addMentionedInterfaces(pkg.TypesInfo)
 		}

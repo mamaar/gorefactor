@@ -360,7 +360,7 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 	if isMethod {
 		var err error
 
-		members, err = op.signatureMembers(ws, sourcePackage, typeName, methodName, isIface)
+		members, err = op.signatureMembers(ws, sourcePackage, sourceFile, typeName, methodName, isIface)
 		if err != nil {
 			return nil, err
 		}
@@ -385,7 +385,7 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 	var callSiteCount int
 
 	if op.changesReturns() {
-		targets, err := op.returnTargets(ws, sourcePackage, sourceFile, typeName, methodName, isIface, members)
+		targets, err := op.returnTargets(sourcePackage, sourceFile, typeName, methodName, isIface, members)
 		if err != nil {
 			return nil, err
 		}
