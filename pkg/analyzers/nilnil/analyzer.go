@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"go/ast"
 	"go/types"
+	"reflect"
 	"sort"
 
 	"golang.org/x/tools/go/analysis"
@@ -29,6 +30,7 @@ var Analyzer = &analysis.Analyzer{
 	Name:             "nilnil",
 	RunDespiteErrors: true,
 	Doc:              "detects returns of nil values together with a nil error",
+	ResultType:       reflect.TypeFor[[]*Result](),
 	Requires:         []*analysis.Analyzer{filedata.Analyzer},
 	Run: func(pass *analysis.Pass) (any, error) {
 		return run(pass), nil
@@ -44,7 +46,7 @@ func run(pass *analysis.Pass) []*Result {
 			continue
 		}
 
-		content := fd.Content[pass.Fset.Position(file.Pos()).Filename]
+		content := fd.Content[file]
 		for _, decl := range file.Decls {
 			name := ""
 
@@ -97,6 +99,12 @@ func checkFunc(pass *analysis.Pass, ft *ast.FuncType, body *ast.BlockStmt, name 
 				return true
 			}
 
+			pass.Report(analysis.Diagnostic{
+				Pos:     n.Pos(),
+				End:     n.End(),
+				Message: "return of nil values with a nil error",
+			})
+
 			pos := pass.Fset.Position(n.Pos())
 			results = append(results, &Result{
 				File:        pos.Filename,
@@ -105,7 +113,7 @@ func checkFunc(pass *analysis.Pass, ft *ast.FuncType, body *ast.BlockStmt, name 
 				Function:    name,
 				InClosure:   inClosure,
 				ResultTypes: resultTypes,
-				Code:        sourceLine(content, pos.Line),
+				Code:        sourceLine(content, pass.Fset.PositionFor(n.Pos(), false).Line),
 			})
 		}
 

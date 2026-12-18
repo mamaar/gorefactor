@@ -106,9 +106,7 @@ func makeRun(cfg *config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			filename := pass.Fset.Position(file.Pos()).Filename
-			content := fd.Content[filename]
-			results = append(results, analyzeFile(pass, cfg, file, content)...)
+			results = append(results, analyzeFile(pass, cfg, file, fd.Content[file])...)
 		}
 
 		return results, nil

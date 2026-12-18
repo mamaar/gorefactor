@@ -219,3 +219,10 @@ func Find() (*T, error) { return nil, nil }
 		t.Fatalf("got %+v, want none", results[0])
 	}
 }
+
+func TestCodeIsTheSourceLineDespiteLineDirective(t *testing.T) {
+	results := run(t, "//line other.go:100\npackage testpkg\n\nfunc f() (*int, error) {\n\treturn nil, nil\n}\n")
+	if len(results) != 1 || results[0].Code != "return nil, nil" {
+		t.Fatalf("results = %+v, want one with code %q", results, "return nil, nil")
+	}
+}

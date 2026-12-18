@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"reflect"
 	"sort"
 
 	"golang.org/x/tools/go/analysis"
@@ -30,6 +31,7 @@ var Analyzer = &analysis.Analyzer{
 	Name:             "nilreceiver",
 	RunDespiteErrors: true,
 	Doc:              "detects methods that compare their receiver to nil",
+	ResultType:       reflect.TypeFor[[]*Result](),
 	Requires:         []*analysis.Analyzer{filedata.Analyzer},
 	Run: func(pass *analysis.Pass) (any, error) {
 		return run(pass), nil
@@ -45,7 +47,7 @@ func run(pass *analysis.Pass) []*Result {
 			continue
 		}
 
-		content := fd.Content[pass.Fset.Position(file.Pos()).Filename]
+		content := fd.Content[file]
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv == nil || fn.Body == nil {
@@ -83,16 +85,23 @@ func analyzeMethod(pass *analysis.Pass, fn *ast.FuncDecl, content []byte) []*Res
 			return true
 		}
 
+		function := baseTypeName(recv.Type) + "." + fn.Name.Name
+		pass.Report(analysis.Diagnostic{
+			Pos:     cmp.Pos(),
+			End:     cmp.End(),
+			Message: "method " + function + " compares its receiver to nil",
+		})
+
 		pos := pass.Fset.Position(cmp.Pos())
 		results = append(results, &Result{
 			File:           pos.Filename,
 			Line:           pos.Line,
 			Column:         pos.Column,
-			Function:       baseTypeName(recv.Type) + "." + fn.Name.Name,
+			Function:       function,
 			Receiver:       recvName.Name,
 			ReceiverType:   types.ExprString(recv.Type),
 			FirstStatement: inFirstStatementCond(fn.Body, cmp.Pos()),
-			Code:           sourceLine(content, pos.Line),
+			Code:           sourceLine(content, pass.Fset.PositionFor(cmp.Pos(), false).Line),
 		})
 
 		return true

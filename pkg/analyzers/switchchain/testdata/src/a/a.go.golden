@@ -1,0 +1,23 @@
+package a
+
+func f(x int) string {
+	s := ""
+	switch x {
+	case 1:
+		// want `if-else chain with 3 branches should be a switch statement`
+		s = "one"
+	case 2:
+		s = "two"
+	default:
+		s = "many"
+	}
+	return s
+}
+
+func g(x int) string {
+	s := "many"
+	if x == 1 {
+		s = "one"
+	}
+	return s
+}

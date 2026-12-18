@@ -4,6 +4,8 @@ import (
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errorwrap"
+	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -156,5 +159,54 @@ func TestRun_ExcludedTestFileIsListedAsSkippedForStrictAnalyzers(t *testing.T) {
 
 	if *seen != 1 || !slices.Equal(rr.Skipped, []string{"test/lib (bad_test.go)"}) {
 		t.Fatalf("saw %d files, skipped %v; want 1 file and [test/lib (bad_test.go)]", *seen, rr.Skipped)
+	}
+}
+
+func TestRun_ReadFileReturnsTheBufferNotTheFileOnDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lib.go")
+
+	err := os.WriteFile(path, []byte("package saved\n"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The //line directive must not change which file is read.
+	const buffer = "//line other.go:1\npackage lib\n"
+
+	fset := token.NewFileSet()
+
+	astFile, err := parser.ParseFile(fset, path, buffer, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pkg := &types.Package{
+		Name:  "lib",
+		Path:  "test/lib",
+		Files: map[string]*types.File{"lib.go": {Path: path, AST: astFile, OriginalContent: []byte(buffer)}},
+	}
+	ws := &types.Workspace{Packages: map[string]*types.Package{"test/lib": pkg}, FileSet: fset}
+
+	a := &analysis.Analyzer{
+		Name:     "content",
+		Doc:      "returns file content",
+		Requires: []*analysis.Analyzer{filedata.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			_, err := pass.ReadFile("unknown.go")
+			if err == nil {
+				t.Error("reading a file outside the package succeeded")
+			}
+
+			return string(pass.ResultOf[filedata.Analyzer].(*filedata.Data).Content[pass.Files[0]]), nil
+		},
+	}
+
+	rr, err := analyzers.Run(ws, a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rr.Result != buffer {
+		t.Fatalf("content = %q, want %q", rr.Result, buffer)
 	}
 }

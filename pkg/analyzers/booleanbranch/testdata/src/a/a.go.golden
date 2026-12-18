@@ -1,0 +1,20 @@
+package a
+
+func f(x string) { // want `boolean branching on "x" should use a switch statement \(2 branches\)`
+	switch x {
+	case "a":
+		doA()
+	case "b":
+		doB()
+	}
+}
+
+func single(x string) {
+	isA := x == "a"
+	if isA {
+		doA()
+	}
+}
+
+func doA() {}
+func doB() {}

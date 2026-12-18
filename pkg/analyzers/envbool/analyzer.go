@@ -2,6 +2,7 @@ package envbool
 
 import (
 	"go/ast"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -34,12 +35,8 @@ func WithMaxDepth(n int) Option {
 	return func(c *config) { c.maxDepth = n }
 }
 
-var Analyzer = &analysis.Analyzer{
-	Name:             "envbool",
-	RunDespiteErrors: true,
-	Doc:              "detects environment boolean parameters passed down call stacks",
-	Run:              makeRun(config{maxDepth: 1}),
-}
+// Analyzer is the envbool analyzer with default options.
+var Analyzer = NewAnalyzer()
 
 // NewAnalyzer creates a configured analyzer.
 func NewAnalyzer(opts ...Option) *analysis.Analyzer {
@@ -52,6 +49,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "envbool",
 		RunDespiteErrors: true,
 		Doc:              "detects environment boolean parameters passed down call stacks",
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
 	}
 }

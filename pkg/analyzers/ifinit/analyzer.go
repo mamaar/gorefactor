@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -34,6 +35,7 @@ var Analyzer = &analysis.Analyzer{
 	Name:             "ifinit",
 	RunDespiteErrors: true,
 	Doc:              "detects if/switch-init assignments that should be split into separate assignment and if/switch-check",
+	ResultType:       reflect.TypeFor[[]*Result](),
 	Run:              run,
 	Requires:         []*analysis.Analyzer{filedata.Analyzer},
 }
@@ -47,9 +49,7 @@ func run(pass *analysis.Pass) (any, error) {
 	var results []*Result
 
 	for _, file := range pass.Files {
-		pos := pass.Fset.Position(file.Pos())
-		content := fd.Content[pos.Filename]
-		results = append(results, analyzeFile(pass, file, content)...)
+		results = append(results, analyzeFile(pass, file, fd.Content[file])...)
 	}
 
 	return results, nil
