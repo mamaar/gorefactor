@@ -29,14 +29,6 @@ type StandardizeImportsInput struct {
 	DryRun bool             `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
-// --- convert_aliases ---
-
-type ConvertAliasesInput struct {
-	ToFullNames   bool `json:"to_full_names,omitempty" jsonschema:"convert short imports to fully-qualified alias names"`
-	FromFullNames bool `json:"from_full_names,omitempty" jsonschema:"convert fully-qualified alias names back to short imports"`
-	DryRun        bool `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
-}
-
 func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "clean_aliases",
@@ -105,35 +97,6 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 		return textResult(result), nil, nil
 	})
 
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
-		Name:        "convert_aliases",
-		Description: "Convert between aliased and non-aliased import styles across the workspace.",
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ConvertAliasesInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
-
-		ws, err := state.GetWorkspace()
-		if err != nil {
-			state.RUnlock()
-			return errResult(err), nil, nil
-		}
-
-		plan, err := state.GetEngine().ConvertAliases(ws, types.ConvertAliasesRequest{
-			Workspace:     ws.RootPath,
-			ToFullNames:   in.ToFullNames,
-			FromFullNames: in.FromFullNames,
-		})
-		if err != nil {
-			state.RUnlock()
-			return errResult(err), nil, nil
-		}
-
-		result, err := executePlanWithUnlock(state, plan, "convert aliases", in.DryRun)
-		if err != nil {
-			return errResult(err), nil, nil
-		}
-
-		return textResult(result), nil, nil
-	})
 }
 
 // absPaths resolves workspace-relative paths against root.
