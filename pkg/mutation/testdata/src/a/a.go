@@ -147,7 +147,7 @@ func statements(c chan int, m map[string]int) int {
 outer:
 	for {
 		for {
-			break outer
+			break outer // want `delete-statement \(unused\): break outer => `
 		}
 	}
 
@@ -156,12 +156,19 @@ outer:
 		delete(m, "a") // want `delete-statement: delete\(m, "a"\) => `
 	}
 
+	switch len(m) {
+	case 1:
+		fallthrough
+	default:
+	}
+
 	panic("end")
 }
 
-// The deleted call holds the only use of its import.
-func onlyUse() {
-	os.Getpid()
+func onlyUses() {
+	n := 1
+	os.Getpid() // want `delete-statement \(unused\): os.Getpid\(\) => `
+	println(n)  // want `delete-statement \(unused\): println\(n\) => `
 	fmt.Println(1) // want `delete-statement: fmt.Println\(1\) => `
 	fmt.Println(2) // want `delete-statement: fmt.Println\(2\) => `
 }
@@ -173,7 +180,7 @@ func closure() func() string {
 }
 
 func onlyUseInAReturn() string {
-	return strings.ToUpper("a")
+	return strings.ToUpper("a") // want `zero-return \(unused\): return strings.ToUpper\("a"\) => return ""`
 }
 
 var _ = errors.New("")

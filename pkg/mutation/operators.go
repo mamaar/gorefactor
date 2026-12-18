@@ -78,7 +78,7 @@ func (m *mutator) text(n ast.Node) string {
 	return srctext.NodeText(m.fset, m.file.OriginalContent, n)
 }
 
-func (m *mutator) add(op Operator, n ast.Node, mutated string) {
+func (m *mutator) add(op Operator, n ast.Node, mutated string) *candidate {
 	pos := m.fset.PositionFor(n.Pos(), false)
 
 	name := m.decl.Name.Name
@@ -95,12 +95,15 @@ func (m *mutator) add(op Operator, n ast.Node, mutated string) {
 		name = t.(*gotypes.Named).Obj().Name() + "." + name
 	}
 
-	m.found = append(m.found, &candidate{
+	c := &candidate{
 		file: m.file, decl: m.decl,
 		Func: name, Operator: op, Line: pos.Line, Column: pos.Column,
 		Start: pos.Offset, End: m.fset.PositionFor(n.End(), false).Offset,
 		Original: m.text(n), Mutated: mutated,
-	})
+	}
+	m.found = append(m.found, c)
+
+	return c
 }
 
 // replaceToken returns the text of n with the operator from, at pos, made to.
@@ -149,7 +152,13 @@ func (m *mutator) binary(cur inspector.Cursor, n *ast.BinaryExpr) {
 	case n.Op == token.LOR:
 		m.add(SwapLogical, n, m.conjoined(n))
 	case arithmetic[n.Op] != 0:
-		m.add(SwapArithmetic, n, m.replaceToken(n, n.OpPos, n.Op, arithmetic[n.Op]))
+		c := m.add(SwapArithmetic, n, m.replaceToken(n, n.OpPos, n.Op, arithmetic[n.Op]))
+		c.operator = int(n.OpPos - n.Pos())
+
+		basic, ok := m.pkg.TypesInfo.TypeOf(n).(*gotypes.Basic)
+		if ok {
+			c.basic = basic.Name()
+		}
 	}
 }
 
@@ -321,8 +330,10 @@ func (m *mutator) isWholeErrorCheck(cur inspector.Cursor) bool {
 // declaration or a return rarely compiles.
 func (m *mutator) deletable(n ast.Node) bool {
 	switch n := n.(type) {
-	case *ast.ExprStmt, *ast.SendStmt, *ast.IncDecStmt, *ast.DeferStmt, *ast.GoStmt, *ast.BranchStmt:
+	case *ast.ExprStmt, *ast.SendStmt, *ast.IncDecStmt, *ast.DeferStmt, *ast.GoStmt:
 		return true
+	case *ast.BranchStmt:
+		return n.Tok != token.FALLTHROUGH // cannot be put behind a switch
 	case *ast.AssignStmt:
 		return n.Tok != token.DEFINE && (!onlyBlank(n.Lhs) || slices.ContainsFunc(n.Rhs, m.calls))
 	}
