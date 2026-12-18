@@ -363,3 +363,42 @@ func bar() error { return nil }
 		t.Fatalf("want one unskipped result with a fix, got %+v (fixes %d)", results, fixes)
 	}
 }
+
+func TestErrorWrap_ExcludedSiteIsSkippedAndItsNeighbourFixed(t *testing.T) {
+	results, fixes := runResults(t, `package testpkg
+
+func fooBar() error {
+	err := bar()
+	if err != nil {
+		return err
+	}
+	err = bar()
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func bar() error { return nil }
+`, errorwrap.WithExcludedSites("testpkg.go:6"))
+	if len(results) != 2 || !results[0].Skipped || results[0].SkipReason != "excluded" || results[1].Skipped || fixes != 1 {
+		t.Fatalf("want the first of two sites skipped, got %+v (fixes %d)", results, fixes)
+	}
+}
+
+func TestErrorWrap_ExcludedSiteKeepsItsFormatVerb(t *testing.T) {
+	results, fixes := runResults(t, `package testpkg
+
+import "fmt"
+
+func foo() error {
+	err := bar()
+	return fmt.Errorf("x: %v", err)
+}
+
+func bar() error { return nil }
+`, errorwrap.WithExcludedSites("testpkg.go:7"))
+	if len(results) != 1 || !results[0].Skipped || fixes != 0 {
+		t.Fatalf("want one skipped result without a fix, got %+v (fixes %d)", results, fixes)
+	}
+}

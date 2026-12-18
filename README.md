@@ -147,7 +147,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 | `detect_redundant_negations` | Find negated boolean expressions that De Morgan's laws would simplify |
 | `fix_redundant_negations` | Simplify those negations where doing so strictly reduces the `!` count |
 | `detect_improper_error_wrapping` | Find improperly wrapped errors |
-| `fix_error_wrapping` | Auto-fix error wrapping |
+| `fix_error_wrapping` | Auto-fix error wrapping. `exclude_functions` and `exclude_sites` (`file:line`) leave functions and single lines alone |
 | `detect_missing_context_params` | Find functions that should accept `context.Context` |
 | `detect_environment_booleans` | Find environment variable boolean patterns |
 | `detect_variadics` | Find variadic functions, methods and interface methods, counting how many calls pass zero, one or many variadic arguments or spread a slice, across all build configurations; a variadic with `zero_args == call_sites` can be removed with `change_signature remove_param` |

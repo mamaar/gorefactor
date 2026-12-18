@@ -5,8 +5,10 @@ package errorwrap
 
 import (
 	"cmp"
+	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"path"
 	"reflect"
 	"slices"
@@ -55,14 +57,19 @@ type Result struct {
 	NeedsFmtImport bool `json:"-"`
 }
 
-const skipExcluded = "excluded"
+const (
+	skipExcluded = "excluded"
+	skipCaller   = "a caller already adds this context"
+)
 
 // Option configures the analyzer.
 type Option func(*config)
 
 type config struct {
-	severity Severity
-	excluded []string
+	severity          Severity
+	excluded          []string
+	excludedSites     []string
+	contextFromCaller []string
 }
 
 // WithExcludedFunctions leaves violations inside the named functions, and the
@@ -70,6 +77,23 @@ type config struct {
 func WithExcludedFunctions(names ...string) Option {
 	return func(c *config) {
 		c.excluded = names
+	}
+}
+
+// WithExcludedSites leaves the violations at these places, given as file:line
+// the way Result reports them, unfixed.
+func WithExcludedSites(sites ...string) Option {
+	return func(c *config) {
+		c.excludedSites = sites
+	}
+}
+
+// WithContextFromCallers leaves bare returns unfixed in the functions with
+// these full names (see ContextFromCallers), in addition to those the package's
+// own files give.
+func WithContextFromCallers(names ...string) Option {
+	return func(c *config) {
+		c.contextFromCaller = names
 	}
 }
 
@@ -104,25 +128,45 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 func makeRun(cfg *config) func(*analysis.Pass) (any, error) {
 	return func(pass *analysis.Pass) (any, error) {
 		fd := pass.ResultOf[filedata.Analyzer].(*filedata.Data)
+		fromCallers := append(ContextFromCallers(pass.TypesInfo, pass.Files), cfg.contextFromCaller...)
+
 		var results []*Result
 
 		for _, file := range pass.Files {
-			results = append(results, analyzeFile(pass, cfg, file, fd.Content[file])...)
+			fmtSkip, needsFmt := fmtAvailability(pass, file)
+
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || !returnsError(fn) {
+					continue
+				}
+
+				site := siteInfo{
+					content: fd.Content[file], fn: fn, context: declContext(pass.Pkg, fn),
+					fmtSkip: fmtSkip, needsFmt: needsFmt,
+				}
+
+				obj, _ := pass.TypesInfo.Defs[fn.Name].(*types.Func)
+				switch {
+				case slices.Contains(cfg.excluded, qualifiedName(fn)):
+					site.skip = skipExcluded
+				case obj != nil && slices.Contains(fromCallers, obj.FullName()):
+					site.callerSkip = skipCaller
+				}
+
+				results = append(results, analyzeFunc(pass, cfg, site)...)
+			}
 		}
 
 		return results, nil
 	}
 }
 
-func analyzeFile(pass *analysis.Pass, cfg *config, file *ast.File, content []byte) []*Result {
+func analyzeFunc(pass *analysis.Pass, cfg *config, site siteInfo) []*Result {
 	var results []*Result
-	var currentFunc string
-	var site siteInfo
-	funcReturnsError := false
-	fmtSkip, needsFmt := fmtAvailability(pass, file)
 	var stack []ast.Node
 
-	ast.Inspect(file, func(n ast.Node) bool {
+	ast.Inspect(site.fn, func(n ast.Node) bool {
 		if n == nil {
 			stack = stack[:len(stack)-1]
 			return false
@@ -130,28 +174,10 @@ func analyzeFile(pass *analysis.Pass, cfg *config, file *ast.File, content []byt
 
 		stack = append(stack, n)
 
-		switch node := n.(type) {
-		case *ast.FuncDecl:
-			currentFunc = node.Name.Name
-
-			site = siteInfo{content: content, funcName: currentFunc, fmtSkip: fmtSkip, needsFmt: needsFmt}
-			if slices.Contains(cfg.excluded, qualifiedName(node)) {
-				site.skip = skipExcluded
-			}
-
-			funcReturnsError = returnsError(node)
-			if !funcReturnsError {
-				stack = stack[:len(stack)-1]
-				return false
-			}
-		case *ast.ReturnStmt:
-			if !funcReturnsError || suppress.At(pass, node.Pos()) {
-				return true
-			}
-
+		ret, ok := n.(*ast.ReturnStmt)
+		if ok && !suppress.At(pass, ret.Pos()) {
 			site.stack = stack
-			violations := checkReturnStmt(pass, cfg, site, node)
-			results = append(results, violations...)
+			results = append(results, checkReturnStmt(pass, cfg, site, ret)...)
 		}
 
 		return true
@@ -177,12 +203,15 @@ func returnsError(fn *ast.FuncDecl) bool {
 
 // siteInfo is what the checks need to know about the function they are in.
 type siteInfo struct {
-	content  []byte
-	funcName string
-	skip     string     // why every fix in this function is skipped
-	fmtSkip  string     // why fmt.Errorf cannot be written in this file
-	needsFmt bool       // the file does not import fmt
-	stack    []ast.Node // ancestors of the return being checked, outermost first
+	content    []byte
+	fn         *ast.FuncDecl
+	context    string     // what the function's errors are wrapped with
+	skip       string     // why no context is added in this function
+	callerSkip string     // why bare returns of this function are left alone
+	siteSkip   string     // why this site gets no fix at all
+	fmtSkip    string     // why fmt.Errorf cannot be written in this file
+	needsFmt   bool       // the file does not import fmt
+	stack      []ast.Node // ancestors of the return being checked, outermost first
 }
 
 // qualifiedName returns Func or Type.Method for a declaration.
@@ -252,6 +281,11 @@ func fmtAvailability(pass *analysis.Pass, file *ast.File) (skip string, needsImp
 func checkReturnStmt(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.ReturnStmt) []*Result {
 	var results []*Result
 
+	pos := pass.Fset.Position(ret.Pos())
+	if slices.Contains(cfg.excludedSites, fmt.Sprintf("%s:%d", pos.Filename, pos.Line)) {
+		site.siteSkip = skipExcluded
+	}
+
 	for _, expr := range ret.Results {
 		r := checkBareReturn(pass, cfg, site, ret, expr)
 		if r != nil {
@@ -268,7 +302,7 @@ func checkReturnStmt(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.R
 }
 
 func checkBareReturn(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.ReturnStmt, expr ast.Expr) *Result {
-	content, funcName := site.content, site.funcName
+	content, funcName := site.content, site.fn.Name.Name
 
 	ident, ok := expr.(*ast.Ident)
 	if !ok || !isErrorVarName(ident.Name) {
@@ -279,23 +313,22 @@ func checkBareReturn(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.R
 		return nil
 	}
 
+	if getsContextElsewhere(pass, site, ident.Name) {
+		return nil
+	}
+
 	pos := pass.Fset.Position(ret.Pos())
 	code := sourceText(pass.Fset, content, ret.Pos(), ret.End())
-	ctx := suggestContext(funcName)
+	ctx := site.context
 
 	// Build the suggested fix: replace the bare ident with fmt.Errorf(...)
 	identStart := pass.Fset.Position(ident.Pos()).Offset
 	identEnd := pass.Fset.Position(ident.End()).Offset
 
-	errCtx := ctx
-	if errCtx == "" {
-		errCtx = "operation failed"
-	}
-
 	var fixes []analysis.SuggestedFix
 
 	if identStart >= 0 && identEnd > identStart && identEnd <= len(content) {
-		newText := `fmt.Errorf("` + errCtx + `: %w", ` + ident.Name + `)`
+		newText := `fmt.Errorf("` + ctx + `: %w", ` + ident.Name + `)`
 		fixes = append(fixes, analysis.SuggestedFix{
 			Message: "Wrap bare error return with context",
 			TextEdits: []analysis.TextEdit{
@@ -308,7 +341,7 @@ func checkBareReturn(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.R
 		})
 	}
 
-	skip := cmp.Or(site.skip, site.fmtSkip)
+	skip := cmp.Or(site.siteSkip, site.skip, site.callerSkip, site.fmtSkip)
 	if skip != "" {
 		fixes = nil
 	}
@@ -316,7 +349,7 @@ func checkBareReturn(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.R
 	pass.Report(analysis.Diagnostic{
 		Pos:            ret.Pos(),
 		End:            ret.End(),
-		Message:        "bare error return without wrapping: use fmt.Errorf(\"" + errCtx + ": %w\", " + ident.Name + ")",
+		Message:        "bare error return without wrapping: use fmt.Errorf(\"" + ctx + ": %w\", " + ident.Name + ")",
 		SuggestedFixes: fixes,
 	})
 
@@ -335,8 +368,26 @@ func checkBareReturn(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.R
 	}
 }
 
+// getsContextElsewhere reports whether the error name holds already passes
+// through a wrap with the function's context: it comes from a recursive call, or
+// the return is in a func literal passed to a call, whose own error the function
+// returns.
+func getsContextElsewhere(pass *analysis.Pass, site siteInfo, name string) bool {
+	for i, n := range slices.Backward(site.stack) {
+		_, isLiteral := n.(*ast.FuncLit)
+		if isLiteral {
+			_, passed := site.stack[i-1].(*ast.CallExpr)
+			return passed
+		}
+	}
+
+	callee := staticCallee(pass.TypesInfo, originCall(site.stack, name))
+
+	return callee != nil && callee == pass.TypesInfo.Defs[site.fn.Name]
+}
+
 func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.ReturnStmt, expr ast.Expr) *Result {
-	content, funcName := site.content, site.funcName
+	content, funcName := site.content, site.fn.Name.Name
 
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
@@ -366,7 +417,7 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 
 	pos := pass.Fset.Position(ret.Pos())
 	code := sourceText(pass.Fset, content, ret.Pos(), ret.End())
-	ctx := suggestContext(funcName)
+	ctx := site.context
 
 	// Check for %v instead of %w
 	if strings.Contains(formatStr, "%v") && !strings.Contains(formatStr, "%w") {
@@ -394,6 +445,10 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 				})
 			}
 
+			if site.siteSkip != "" {
+				fixes = nil
+			}
+
 			pass.Report(analysis.Diagnostic{
 				Pos:            ret.Pos(),
 				End:            ret.End(),
@@ -410,6 +465,8 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 				CurrentCode:       strings.TrimSpace(code),
 				ContextSuggestion: ctx,
 				Severity:          string(SeverityCritical),
+				Skipped:           site.siteSkip != "",
+				SkipReason:        site.siteSkip,
 			}
 		}
 	}
@@ -425,15 +482,10 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 			litStart := pass.Fset.Position(formatLit.Pos()).Offset
 			litEnd := pass.Fset.Position(formatLit.End()).Offset
 
-			errCtx := ctx
-			if errCtx == "" {
-				errCtx = "operation failed"
-			}
-
 			var fixes []analysis.SuggestedFix
 
 			if litStart >= 0 && litEnd > litStart && litEnd <= len(content) {
-				newLit := `"` + errCtx + `: %w"`
+				newLit := `"` + ctx + `: %w"`
 				fixes = append(fixes, analysis.SuggestedFix{
 					Message: "Replace generic error message with descriptive context",
 					TextEdits: []analysis.TextEdit{
@@ -446,14 +498,15 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 				})
 			}
 
-			if site.skip != "" {
+			skip := cmp.Or(site.siteSkip, site.skip)
+			if skip != "" {
 				fixes = nil
 			}
 
 			pass.Report(analysis.Diagnostic{
 				Pos:            ret.Pos(),
 				End:            ret.End(),
-				Message:        "error message lacks descriptive context: use \"" + errCtx + ": %w\"",
+				Message:        "error message lacks descriptive context: use \"" + ctx + ": %w\"",
 				SuggestedFixes: fixes,
 			})
 
@@ -466,8 +519,8 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 				CurrentCode:       strings.TrimSpace(code),
 				ContextSuggestion: ctx,
 				Severity:          string(SeverityWarning),
-				Skipped:           site.skip != "",
-				SkipReason:        site.skip,
+				Skipped:           skip != "",
+				SkipReason:        skip,
 			}
 		}
 	}
@@ -529,32 +582,4 @@ func isGenericMessage(msg string) bool {
 	}
 
 	return slices.Contains(generic, lower)
-}
-
-// suggestContext derives a human-readable context string from a camelCase or
-// PascalCase function name. E.g. "CreateOrder" → "create order".
-func suggestContext(funcName string) string {
-	if funcName == "" {
-		return ""
-	}
-
-	var words []string
-	current := strings.Builder{}
-
-	for i, r := range funcName {
-		if i > 0 && r >= 'A' && r <= 'Z' {
-			if current.Len() > 0 {
-				words = append(words, strings.ToLower(current.String()))
-				current.Reset()
-			}
-		}
-
-		current.WriteRune(r)
-	}
-
-	if current.Len() > 0 {
-		words = append(words, strings.ToLower(current.String()))
-	}
-
-	return strings.Join(words, " ")
 }

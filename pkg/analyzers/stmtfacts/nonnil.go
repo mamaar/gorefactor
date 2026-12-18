@@ -37,8 +37,8 @@ func ProvablyNonNil(stack []ast.Node, ret *ast.ReturnStmt, name string) bool {
 			proven = nonNilWhen(ifStmt.Cond, name, false)
 		}
 
-		if proven && !assignsBefore(branch, name, ret.Pos()) && !slices.ContainsFunc(loops, func(l ast.Node) bool {
-			return assignsBefore(l, name, l.End())
+		if proven && !AssignsBefore(branch, name, ret.Pos()) && !slices.ContainsFunc(loops, func(l ast.Node) bool {
+			return AssignsBefore(l, name, l.End())
 		}) {
 			return true
 		}
@@ -71,8 +71,8 @@ func comparesToNil(c *ast.BinaryExpr, name string) bool {
 	return xok && yok && (x.Name == name && y.Name == "nil" || y.Name == name && x.Name == "nil")
 }
 
-// assignsBefore reports whether anything under root before pos may write name.
-func assignsBefore(root ast.Node, name string, pos token.Pos) bool {
+// AssignsBefore reports whether anything under root before pos may write name.
+func AssignsBefore(root ast.Node, name string, pos token.Pos) bool {
 	isName := func(e ast.Expr) bool {
 		id, ok := ast.Unparen(e).(*ast.Ident)
 		return ok && id.Name == name

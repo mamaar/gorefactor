@@ -28,7 +28,7 @@ func TestFixErrorWrapping_AddsFmtImportToFileWithoutIt(t *testing.T) {
 	dir, _ := callToolOnFixture(t, "fix_error_wrapping_nofmt", "fix_error_wrapping", map[string]any{})
 
 	got := readFile(t, filepath.Join(dir, "main.go"))
-	if strings.Count(got, `"fmt"`) != 1 || !strings.Contains(got, `fmt.Errorf("run: %w", err)`) {
+	if strings.Count(got, `"fmt"`) != 1 || !strings.Contains(got, `fmt.Errorf("t run: %w", err)`) {
 		t.Errorf("want one fmt import and the wrapped returns:\n%s", got)
 	}
 
@@ -40,7 +40,7 @@ func TestFixErrorWrapping_ExcludeFunctionsListsThemAsSkipped(t *testing.T) {
 		map[string]any{"exclude_functions": []string{"skipMe", "T.run"}})
 
 	got := readFile(t, filepath.Join(dir, "main.go"))
-	if !strings.Contains(got, "\t\treturn err\n\t}\n\treturn nil\n}\n\ntype T") || strings.Contains(got, `"run: `) || strings.Contains(got, `"skip me: `) {
+	if !strings.Contains(got, "\t\treturn err\n\t}\n\treturn nil\n}\n\ntype T") || strings.Contains(got, `"t run: `) || strings.Contains(got, `"skip me: `) {
 		t.Errorf("excluded functions were modified:\n%s", got)
 	}
 
@@ -91,5 +91,99 @@ func TestFixErrorWrapping_ApplyRefusesPlanThatWouldNotTypeCheck(t *testing.T) {
 	got := readFile(t, filepath.Join(dir, "main.go"))
 	if got != readFile(t, filepath.Join("testdata", "fix_error_wrapping_typeerr", "main.go")) {
 		t.Errorf("refused apply modified the file:\n%s", got)
+	}
+}
+
+var callerContextFiles = map[string]string{
+	"go.mod": "module example.com/wrap\n\ngo 1.22\n",
+	"db/db.go": `package db
+
+import "errors"
+
+func GrantAccess() error {
+	err := work()
+	if err != nil {
+		return err
+	}
+
+	err = work()
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func OpenPool() error {
+	err := work()
+	if err != nil {
+		return err
+	}
+
+	err = work()
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func work() error { return errors.New("x") }
+`,
+	"main.go": `package main
+
+import (
+	"fmt"
+
+	"example.com/wrap/db"
+)
+
+func run() error {
+	err := db.GrantAccess()
+	if err != nil {
+		return fmt.Errorf("grant access: %w", err)
+	}
+
+	return db.OpenPool()
+}
+
+func main() { fmt.Println(run()) }
+`,
+}
+
+func TestFixErrorWrapping_ContextAddedByACallerInAnotherPackageIsNotRepeated(t *testing.T) {
+	dir := writeInlineWorkspace(t, callerContextFiles)
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	out := callJSON(t, sess, "fix_error_wrapping", map[string]any{"package": "db"})
+
+	got := readFile(t, filepath.Join(dir, "db/db.go"))
+	if strings.Contains(got, "grant access") || strings.Count(got, `fmt.Errorf("open pool: %w", err)`) != 2 {
+		t.Errorf("want only OpenPool wrapped:\n%s", got)
+	}
+
+	if out["skipped_count"] != 2.0 {
+		t.Errorf("skipped = %v, want the two sites of GrantAccess", out["skipped"])
+	}
+}
+
+func TestFixErrorWrapping_ExcludeSitesLeavesOneLineAlone(t *testing.T) {
+	dir := writeInlineWorkspace(t, callerContextFiles)
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	res := callTool(t, sess, "fix_error_wrapping", map[string]any{"exclude_sites": []string{"db/db.go:23", "db/db.go:22"}})
+	if !res.IsError || !strings.Contains(errText(res), "db/db.go:23") || strings.Contains(errText(res), "db/db.go:22") {
+		t.Fatalf("got %s, want an error naming the line without a violation", errText(res))
+	}
+
+	callJSON(t, sess, "fix_error_wrapping", map[string]any{"exclude_sites": []string{"db/db.go:22"}})
+
+	got := readFile(t, filepath.Join(dir, "db/db.go"))
+	if strings.Count(got, `fmt.Errorf("open pool: %w", err)`) != 1 {
+		t.Errorf("want one of OpenPool's two sites wrapped:\n%s", got)
 	}
 }

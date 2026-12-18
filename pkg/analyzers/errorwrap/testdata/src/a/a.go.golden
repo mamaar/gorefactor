@@ -5,7 +5,7 @@ import "fmt"
 func bare() error {
 	err := work()
 	if err != nil {
-		return fmt.Errorf("bare: %w", err) // want `bare error return without wrapping`
+		return fmt.Errorf("a bare: %w", err) // want `bare error return without wrapping`
 	}
 	return nil
 }
