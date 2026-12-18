@@ -30,7 +30,6 @@ const (
 	UpdateFacadesOperation
 	CleanAliasesOperation
 	StandardizeImportsOperation
-	ConvertAliasesOperation
 	MoveByDependenciesOperation
 	OrganizeByLayersOperation
 	AnalyzeDependenciesOperation
@@ -488,13 +487,6 @@ type StandardizeImportsRequest struct {
 type AliasRule struct {
 	PackagePattern string // e.g., "github.com/user/repo/pkg/events"
 	Alias          string // e.g., "events"
-}
-
-// ConvertAliasesRequest represents converting between aliased and non-aliased imports
-type ConvertAliasesRequest struct {
-	Workspace     string
-	ToFullNames   bool
-	FromFullNames bool
 }
 
 // MoveByDependenciesRequest represents moving symbols based on dependency analysis
