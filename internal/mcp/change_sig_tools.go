@@ -18,7 +18,7 @@ type ParamSpec struct {
 }
 
 type ChangeSignatureInput struct {
-	FunctionName string      `json:"function_name" jsonschema:"function or method name (use Type.Method for methods)"`
+	FunctionName string      `json:"function_name" jsonschema:"function or method name (use Type.Method for methods; a bare name that several methods of the file have is refused)"`
 	SourceFile   string      `json:"source_file" jsonschema:"file containing the function"`
 	Subcommand   string      `json:"subcommand" jsonschema:"operation: add_param, remove_param, add_return, remove_return, deref_param, or group_params"`
 	Params       []ParamSpec `json:"params,omitempty" jsonschema:"full new parameter list (for add_param/remove_param/deref_param/group_params)"`

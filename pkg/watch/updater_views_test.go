@@ -149,7 +149,7 @@ func TestUpdater_FileGainingATagMovesBetweenViews(t *testing.T) {
 		t.Errorf("tagged b.go content = %q", got)
 	}
 
-	if views[0].Workspace.Packages[dir].Symbols.FindSymbol("B") != nil {
+	if views[0].Workspace.Packages[dir].Symbols.Functions["B"] != nil {
 		t.Error("primary still has symbol B")
 	}
 }

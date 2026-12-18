@@ -200,6 +200,13 @@ func (op *ChangeSignatureOperation) Validate(ws *pkgtypes.Workspace) error {
 		return err
 	}
 
+	if sourceFile.AST != nil {
+		err = analysis.CheckMethodName(sourceFile.AST, op.FunctionName)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Find the function
 	functionNode := op.findFunction(sourceFile, op.FunctionName)
 	if functionNode == nil {
@@ -747,25 +754,7 @@ func (op *ChangeSignatureOperation) findFunction(file *pkgtypes.File, funcName s
 		return findFuncDeclForMethod(file, typeName, methodName)
 	}
 
-	// A plain function wins over a method of the same name; a bare name still finds a lone method.
-	var method *ast.FuncDecl
-
-	for _, decl := range file.AST.Decls {
-		fd, ok := decl.(*ast.FuncDecl)
-		if !ok || fd.Name == nil || fd.Name.Name != funcName {
-			continue
-		}
-
-		if fd.Recv == nil {
-			return fd
-		}
-
-		if method == nil {
-			method = fd
-		}
-	}
-
-	return method
+	return analysis.FindFuncDeclByName(file.AST, funcName)
 }
 
 func (op *ChangeSignatureOperation) tokenPosToOffset(ws *pkgtypes.Workspace, pos token.Pos) int {

@@ -16,7 +16,8 @@ type FuncParam struct {
 }
 
 // FindFuncType finds a function declaration in the workspace and returns its signature.
-// A missing file or function is a SymbolNotFound RefactorError.
+// A missing file or function is a SymbolNotFound RefactorError; a bare name
+// several methods have is refused.
 func FindFuncType(ws *types.Workspace, sourceFile, functionName string) (*ast.FuncType, error) {
 	file, _, err := ws.FindFile(sourceFile)
 	if errors.Is(err, types.ErrFileNotFound) {
@@ -32,6 +33,11 @@ func FindFuncType(ws *types.Workspace, sourceFile, functionName string) (*ast.Fu
 
 	if file.AST == nil {
 		return nil, fmt.Errorf("source file has no AST: %s", sourceFile)
+	}
+
+	err = CheckMethodName(file.AST, functionName)
+	if err != nil {
+		return nil, err
 	}
 
 	// Find the function declaration
@@ -68,7 +74,9 @@ func FuncTypeParams(ft *ast.FuncType) []FuncParam {
 	return params
 }
 
-// FindFuncDeclByName finds a function or method declaration by name, supporting Type.Method syntax.
+// FindFuncDeclByName finds a function or method declaration by name, supporting
+// Type.Method syntax. A bare name means the function over a method, and the first
+// of several methods: CheckMethodName tells when that is a guess.
 func FindFuncDeclByName(astFile *ast.File, name string) *ast.FuncDecl {
 	if strings.Contains(name, ".") {
 		parts := strings.SplitN(name, ".", 2)
@@ -94,19 +102,75 @@ func FindFuncDeclByName(astFile *ast.File, name string) *ast.FuncDecl {
 		return found
 	}
 
-	var found *ast.FuncDecl
+	var method *ast.FuncDecl
 
-	ast.Inspect(astFile, func(n ast.Node) bool {
-		fd, ok := n.(*ast.FuncDecl)
-		if ok && fd.Name != nil && fd.Name.Name == name {
-			found = fd
-			return false
+	for _, decl := range astFile.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != name {
+			continue
 		}
 
-		return true
-	})
+		if fd.Recv == nil {
+			return fd
+		}
 
-	return found
+		if method == nil {
+			method = fd
+		}
+	}
+
+	return method
+}
+
+// CheckMethodName returns an error when the undotted name is that of several
+// methods astFile declares, interface methods included, and of no function.
+func CheckMethodName(astFile *ast.File, name string) error {
+	var spellings []string
+
+	for _, decl := range astFile.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Name.Name != name {
+				continue
+			}
+
+			if d.Recv == nil {
+				return nil
+			}
+
+			spellings = append(spellings, receiverTypeName(d.Recv)+"."+name)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if ok && declaresInterfaceMethod(ts, name) {
+					spellings = append(spellings, ts.Name.Name+"."+name)
+				}
+			}
+		}
+	}
+
+	if len(spellings) > 1 {
+		return types.AmbiguousMethodError(name, spellings)
+	}
+
+	return nil
+}
+
+func declaresInterfaceMethod(ts *ast.TypeSpec, name string) bool {
+	iface, ok := ts.Type.(*ast.InterfaceType)
+	if !ok {
+		return false
+	}
+
+	for _, field := range iface.Methods.List {
+		for _, id := range field.Names {
+			if id.Name == name {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // MatchesReceiverType checks if a receiver type expression matches a given type name.

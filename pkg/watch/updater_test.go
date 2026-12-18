@@ -261,7 +261,7 @@ func TestUpdater_CreateOfNonMatchingFileLeavesPackageUnchanged(t *testing.T) {
 		t.Fatalf("package files = %v, want only a.go", pkg.Files)
 	}
 
-	if pkg.Symbols.FindSymbol("Hidden") != nil {
+	if pkg.Symbols.Functions["Hidden"] != nil {
 		t.Fatal("symbol of an excluded file entered the package")
 	}
 
@@ -295,7 +295,7 @@ func TestUpdater_ModifyAddingConstraintRemovesFileFromPackage(t *testing.T) {
 	_ = os.WriteFile(extra, []byte("package a\n\nfunc Extra() {}\n"), 0644)
 	u.HandleChanges([]ChangeEvent{{Path: extra, Op: fsnotify.Create}})
 
-	if pkg.Symbols.FindSymbol("Extra") == nil {
+	if pkg.Symbols.Functions["Extra"] == nil {
 		t.Fatal("precondition: Extra should be in the package")
 	}
 
@@ -307,7 +307,7 @@ func TestUpdater_ModifyAddingConstraintRemovesFileFromPackage(t *testing.T) {
 		t.Fatal("b.go should have left the package")
 	}
 
-	if pkg.Symbols.FindSymbol("Extra") != nil {
+	if pkg.Symbols.Functions["Extra"] != nil {
 		t.Fatal("symbol of the excluded file is still in the package")
 	}
 }
@@ -324,7 +324,7 @@ func TestUpdater_ModifyRemovingConstraintAddsFileToPackage(t *testing.T) {
 	_ = os.WriteFile(extra, []byte("package a\n\nfunc Extra() {}\n"), 0644)
 	u.HandleChanges([]ChangeEvent{{Path: extra, Op: fsnotify.Write}})
 
-	if pkg.Symbols.FindSymbol("Extra") == nil {
+	if pkg.Symbols.Functions["Extra"] == nil {
 		t.Fatal("symbol should appear once the constraint is gone")
 	}
 }

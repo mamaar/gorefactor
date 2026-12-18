@@ -717,8 +717,8 @@ func lookupSymbolKind(ws *types.Workspace, sourcePackageImportPath, symbolName s
 		return types.TypeSymbol
 	}
 
-	sym := pkg.Symbols.FindSymbol(symbolName)
-	if sym == nil {
+	sym, err := pkg.Symbols.FindSymbol(symbolName)
+	if sym == nil || err != nil {
 		return types.TypeSymbol
 	}
 

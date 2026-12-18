@@ -1,7 +1,9 @@
 package types
 
 import (
+	"fmt"
 	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -71,8 +73,10 @@ type SymbolTable struct {
 	Fields    map[string][]*Symbol // type name -> struct fields
 }
 
-// FindSymbol searches the symbol table for a symbol by name across all categories.
-func (st *SymbolTable) FindSymbol(name string) *Symbol {
+// FindSymbol searches the symbol table for a symbol by name across all
+// categories. It returns nil when there is none, and an error when name is that
+// of methods of several types.
+func (st *SymbolTable) FindSymbol(name string) (*Symbol, error) {
 	// Dotted Type.Member form: resolve methods and struct fields explicitly.
 	// Method first, then field (Go forbids a field and method of the same name
 	// on a type). Fields are reachable ONLY via this dotted form — they are
@@ -85,49 +89,70 @@ func (st *SymbolTable) FindSymbol(name string) *Symbol {
 			typeName, member := parts[0], parts[1]
 			for _, m := range st.Methods[typeName] {
 				if m.Name == member {
-					return m
+					return m, nil
 				}
 			}
 
 			for _, f := range st.Fields[typeName] {
 				if f.Name == member {
-					return f
+					return f, nil
 				}
 			}
 		}
 
-		return nil
+		return nil, nil //nolint:nilnil // nil is documented as no such symbol
 	}
 
 	s, ok := st.Functions[name]
 	if ok {
-		return s
+		return s, nil
 	}
 
 	s, ok = st.Types[name]
 	if ok {
-		return s
+		return s, nil
 	}
 
 	s, ok = st.Variables[name]
 	if ok {
-		return s
+		return s, nil
 	}
 
 	s, ok = st.Constants[name]
 	if ok {
-		return s
+		return s, nil
 	}
 
-	for _, methods := range st.Methods {
-		for _, m := range methods {
-			if m.Name == name {
-				return m
-			}
+	var found *Symbol
+	var spellings []string
+
+	for typeName, methods := range st.Methods {
+		// An external test package may declare a type of the same name.
+		i := slices.IndexFunc(methods, func(m *Symbol) bool { return m.Name == name })
+		if i >= 0 {
+			found = methods[i]
+
+			spellings = append(spellings, typeName+"."+name)
 		}
 	}
 
-	return nil
+	if len(spellings) > 1 {
+		return nil, AmbiguousMethodError(name, spellings)
+	}
+
+	return found, nil
+}
+
+// AmbiguousMethodError is the refusal of a bare method name that could mean any
+// of spellings, each a Type.Method.
+func AmbiguousMethodError(name string, spellings []string) *RefactorError {
+	slices.Sort(spellings)
+
+	return &RefactorError{
+		Type: InvalidOperation,
+		Message: fmt.Sprintf("ambiguous method name %q: declared as %s; use Type.Method syntax to pick one",
+			name, strings.Join(spellings, ", ")),
+	}
 }
 
 // Reference represents where a symbol is used

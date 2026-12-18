@@ -104,9 +104,9 @@ type symbolRun struct {
 func (r *symbolRun) visit(e *DefaultEngine, v *analysis.View, out *SymbolReport) error {
 	defer r.planned(v, nil)
 
-	symbol, pkgPath := r.lookup(v.Workspace)
-	if symbol == nil {
-		return nil
+	symbol, pkgPath, err := r.lookup(v.Workspace)
+	if symbol == nil || err != nil {
+		return err
 	}
 
 	r.pkgPath = pkgPath
@@ -142,10 +142,12 @@ func (r *symbolRun) visit(e *DefaultEngine, v *analysis.View, out *SymbolReport)
 // lookup finds the symbol in ws: in the requested package, in the package the
 // first declaring view settled on, or else in the first package in path order.
 // It returns the key of that package.
-func (r *symbolRun) lookup(ws *types.Workspace) (*types.Symbol, string) {
+func (r *symbolRun) lookup(ws *types.Workspace) (*types.Symbol, string, error) {
 	if r.pkg != "" {
 		path := types.ResolvePackagePath(ws, r.pkg)
-		return symbolIn(ws.Packages[path], r.name), path
+		s, err := symbolIn(ws.Packages[path], r.name)
+
+		return s, path, err
 	}
 
 	for _, path := range slices.Sorted(maps.Keys(ws.Packages)) {
@@ -153,18 +155,18 @@ func (r *symbolRun) lookup(ws *types.Workspace) (*types.Symbol, string) {
 			continue
 		}
 
-		s := symbolIn(ws.Packages[path], r.name)
-		if s != nil {
-			return s, path
+		s, err := symbolIn(ws.Packages[path], r.name)
+		if s != nil || err != nil {
+			return s, path, err
 		}
 	}
 
-	return nil, ""
+	return nil, "", nil
 }
 
-func symbolIn(pkg *types.Package, name string) *types.Symbol {
+func symbolIn(pkg *types.Package, name string) (*types.Symbol, error) {
 	if pkg == nil || pkg.Symbols == nil {
-		return nil
+		return nil, nil //nolint:nilnil // a package that does not declare name
 	}
 
 	return pkg.Symbols.FindSymbol(name)

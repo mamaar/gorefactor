@@ -80,7 +80,7 @@ func TestSyncWorkspaceChanges_ReachesBuiltSecondaryViews(t *testing.T) {
 			t.Errorf("view %s content = %q", v.Config.Key(), got)
 		}
 
-		if pkg.Symbols.FindSymbol("Applied") == nil {
+		if pkg.Symbols.Functions["Applied"] == nil {
 			t.Errorf("view %s lacks symbol Applied", v.Config.Key())
 		}
 	}

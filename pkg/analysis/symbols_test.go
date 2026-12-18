@@ -1283,7 +1283,7 @@ func TestFindMemberReferences_ErrorWhenTypesInfoNil(t *testing.T) {
 		t.Fatal("expected a populated workspace index for this fixture")
 	}
 
-	field := pkg.Symbols.FindSymbol("User.Name")
+	field, _ := pkg.Symbols.FindSymbol("User.Name")
 	if field == nil {
 		t.Fatal("expected to resolve User.Name field symbol")
 	}
@@ -1313,7 +1313,7 @@ func TestFindMemberReferences_EmptyIsNotError(t *testing.T) {
 	_, resolver, pkg := createFieldRefTestWorkspace(t)
 	idx := resolver.BuildReferenceIndex()
 
-	ghost := pkg.Symbols.FindSymbol("Unused.Ghost")
+	ghost, _ := pkg.Symbols.FindSymbol("Unused.Ghost")
 	if ghost == nil {
 		t.Fatal("expected to resolve Unused.Ghost field symbol")
 	}
@@ -1335,9 +1335,9 @@ func TestFindMemberReferences_DoesNotConflateSameNamedFields(t *testing.T) {
 	_, resolver, pkg := createFieldRefTestWorkspace(t)
 	idx := resolver.BuildReferenceIndex()
 
-	userName := pkg.Symbols.FindSymbol("User.Name")
+	userName, _ := pkg.Symbols.FindSymbol("User.Name")
 
-	productName := pkg.Symbols.FindSymbol("Product.Name")
+	productName, _ := pkg.Symbols.FindSymbol("Product.Name")
 	if userName == nil || productName == nil {
 		t.Fatalf("expected to resolve both User.Name and Product.Name (user=%v product=%v)", userName, productName)
 	}

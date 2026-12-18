@@ -1001,19 +1001,19 @@ func (op *RenameSymbolOperation) buildAvailableSymbolsList(pkg *types.Package) [
 		return availableSymbols
 	}
 
-	for name := range pkg.Symbols.Functions {
+	for _, name := range slices.Sorted(maps.Keys(pkg.Symbols.Functions)) {
 		availableSymbols = append(availableSymbols, fmt.Sprintf("func %s", name))
 	}
 
-	for name := range pkg.Symbols.Types {
+	for _, name := range slices.Sorted(maps.Keys(pkg.Symbols.Types)) {
 		availableSymbols = append(availableSymbols, fmt.Sprintf("type %s", name))
 	}
 
-	for name := range pkg.Symbols.Variables {
+	for _, name := range slices.Sorted(maps.Keys(pkg.Symbols.Variables)) {
 		availableSymbols = append(availableSymbols, fmt.Sprintf("var %s", name))
 	}
 
-	for name := range pkg.Symbols.Constants {
+	for _, name := range slices.Sorted(maps.Keys(pkg.Symbols.Constants)) {
 		availableSymbols = append(availableSymbols, fmt.Sprintf("const %s", name))
 	}
 

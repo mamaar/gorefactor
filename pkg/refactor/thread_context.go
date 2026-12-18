@@ -1371,6 +1371,11 @@ func (op *ThreadContextOperation) resolveSeed(ws *pkgtypes.Workspace) (*gotypes.
 	if err != nil {
 		return nil, fmt.Errorf("resolve seed: %w", err)
 	}
+
+	err = analysis.CheckMethodName(file.AST, op.FunctionName)
+	if err != nil {
+		return nil, err
+	}
 	// The name identifier to resolve: an ordinary declaration's, or — when the
 	// seed names an interface method such as "Store.Save", which is an *ast.Field
 	// and so invisible to FindFuncDeclByName — that field's.
