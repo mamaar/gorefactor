@@ -18,6 +18,8 @@ type UnusedRequest struct {
 	RootMarkers []string
 	// RootPackages are import paths; see UnusedAnalyzer.SetRootPackages.
 	RootPackages []string
+	// KeepTestSupport is UnusedAnalyzer.KeepTestSupport.
+	KeepTestSupport bool
 	// Packages keeps the symbols whose package is one of these import paths
 	// or directories; empty keeps every package.
 	Packages []string
@@ -133,6 +135,11 @@ func (r *unusedRun) visit(v *analysis.View) {
 	a.SetIncludeExported(r.req.IncludeExported)
 	a.SetRootMarkers(r.req.RootMarkers)
 	a.SetRootPackages(r.req.RootPackages)
+
+	if r.req.KeepTestSupport {
+		a.KeepTestSupport()
+	}
+
 	a.SetIndex(r.indexOf(v))
 
 	unused := a.FindUnusedSymbols()

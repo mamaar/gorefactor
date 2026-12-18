@@ -124,7 +124,7 @@ func TestLint_CountsGeneratedFilesInsteadOfReportingThem(t *testing.T) {
 	dir := writeInlineWorkspace(t, map[string]string{
 		"go.mod":     genModule,
 		"g/g_gen.go": genHeader + "package g\n" + fixableBody,
-		"h/h.go":     "package h\n\nfunc H() {}\n",
+		"h/h.go":     "package h\n",
 	})
 
 	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)

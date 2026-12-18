@@ -14,6 +14,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errorwrap"
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
+	"github.com/mamaar/gorefactor/pkg/analyzers/unusedexport"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -208,5 +209,23 @@ func TestRun_ReadFileReturnsTheBufferNotTheFileOnDisk(t *testing.T) {
 
 	if rr.Result != buffer {
 		t.Fatalf("content = %q, want %q", rr.Result, buffer)
+	}
+}
+
+func TestRun_ModuleRuleWithoutItsModuleIsAnError(t *testing.T) {
+	fset := token.NewFileSet()
+
+	astFile, err := parser.ParseFile(fset, "lib.go", "package lib\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file := &types.File{Path: "lib.go", AST: astFile}
+	pkg := &types.Package{Name: "lib", Path: "test/lib", Files: map[string]*types.File{"lib.go": file}}
+	ws := &types.Workspace{Packages: map[string]*types.Package{"test/lib": pkg}, FileSet: fset}
+
+	_, err = analyzers.Run(ws, unusedexport.Analyzer, "")
+	if err == nil {
+		t.Error("no error")
 	}
 }

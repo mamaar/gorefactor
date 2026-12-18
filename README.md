@@ -65,8 +65,9 @@ suggested fixes. The `lint` tool reports the same findings inside the server, ex
 or above a statement, declaration or package clause for everything in it. `//nolint:gorefactor` names all analyzers. The
 MCP tools honour it as well, the `fix_*` ones included. Generated files are never reported on.
 
-The same analyzers are a golangci-lint module plugin. `golangci-lint custom` (v2.15.0, run with Go 1.27 or later) reads
-`.custom-gcl.yml` and builds `bin/custom-gcl`, which runs them once the configuration enables them:
+The same analyzers, but for the last four listed below, are a golangci-lint module plugin. `golangci-lint custom`
+(v2.15.0, run with Go 1.27 or later) reads `.custom-gcl.yml` and builds `bin/custom-gcl`, which runs them once the
+configuration enables them:
 
 ```yaml
 version: "2"
@@ -90,6 +91,16 @@ These have no `detect_*` tool of their own:
 | `paramcount` | Functions with more than 5 parameters; `-paramcount.max`, or `max_params` of `lint`, sets another limit | By hand |
 | `receivername` | Receivers named differently than in the type's other methods | Rename to the most common name |
 | `resultcount` | Functions with more than 3 results; `-resultcount.max`, or `max_results` of `lint`, sets another limit | By hand |
+| `singleimpliface` | Interfaces declared in the package of their only implementation, test fakes counted | `move_symbol` if a single other package uses the interface, else by hand |
+| `singleuserfunc` | Exported functions only one other package uses, unless their signature or body ties them to their package | `move_symbol` |
+| `unusedexport` | Exported declarations the module does not use, or only in the tests of their package | `safe_delete`, or unexport by hand |
+| `unusedparam` | Parameters no body reads, or every one of at least two calls passes the same constant for | `change_signature`, or rename to `_` where the signature has to stay |
+
+A message names the MCP tool that fixes the finding, with its arguments, if there is one.
+
+The last four judge by every package of the module under every build configuration; uses outside the module are not
+seen. The `lint` tool asks the loaded workspace, `gorefactor-lint` loads the module once more for them. They are not in
+the golangci-lint plugin, whose cache would not notice that an importing package changed.
 
 A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus its line in `pkg/analyzers/all`.
 

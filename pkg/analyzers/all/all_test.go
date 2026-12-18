@@ -16,6 +16,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/all"
+	"github.com/mamaar/gorefactor/pkg/analyzers/module"
 	"github.com/mamaar/gorefactor/pkg/refactor"
 )
 
@@ -57,10 +58,12 @@ func runnerFindings(t *testing.T, root string) map[string]bool {
 
 	engine.(*refactor.DefaultEngine).EnsureTypeCheckedPackage(ws, "")
 
+	m := module.Of(engine.(*refactor.DefaultEngine))
+
 	found := make(map[string]bool)
 
 	for _, a := range all.Analyzers {
-		rr, err := analyzers.Run(ws, a, "")
+		rr, err := analyzers.Run(ws, a, "", analyzers.WithModule(m))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -3,10 +3,13 @@
 package golangciplugin
 
 import (
+	"slices"
+
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/all"
+	"github.com/mamaar/gorefactor/pkg/analyzers/module"
 )
 
 func init() {
@@ -17,8 +20,13 @@ func init() {
 
 type plugin struct{}
 
+// BuildAnalyzers leaves out the analyzers that look at the whole module:
+// golangci-lint caches the findings of a package until it or a dependency
+// changes, not when an importer does.
 func (plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	return all.Analyzers, nil
+	return slices.DeleteFunc(slices.Clone(all.Analyzers), func(a *analysis.Analyzer) bool {
+		return slices.Contains(a.Requires, module.Analyzer)
+	}), nil
 }
 
 func (plugin) GetLoadMode() string {

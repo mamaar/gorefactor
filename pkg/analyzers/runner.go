@@ -16,6 +16,7 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	wsanalysis "github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/analyzers/module"
 	wstypes "github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -30,12 +31,22 @@ type RunResult struct {
 	Skipped []string
 }
 
+// Option configures Run.
+type Option func(*runState)
+
+// WithModule gives the analyzers that look beyond one package the module ws
+// belongs to.
+func WithModule(m *module.Module) Option {
+	return func(rs *runState) { rs.module = m }
+}
+
 // Run executes an analyzer against workspace packages and returns its typed result
 // plus any diagnostics reported. If pkgFilter is non-empty, only the matching
 // package is reported on; otherwise all packages are. An analyzer that uses
 // facts also runs, unreported, on the workspace packages the filtered package
-// imports, so their facts exist. A panic in an analyzer is returned as an error.
-func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string) (*RunResult, error) {
+// imports, so their facts exist. An analyzer that requires module.Analyzer also
+// needs WithModule. A panic in an analyzer is returned as an error.
+func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...Option) (*RunResult, error) {
 	var packages []*wstypes.Package
 
 	if pkgFilter != "" {
@@ -61,6 +72,9 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string) (*RunRes
 		ws:      ws,
 		facts:   make(map[factKey]analysis.Fact),
 		results: make(map[resultKey]any),
+	}
+	for _, opt := range opts {
+		opt(rs)
 	}
 
 	combined := &RunResult{}
@@ -124,7 +138,8 @@ type runState struct {
 	ws *wstypes.Workspace
 	// facts holds object facts exported so far, so a package sees the facts
 	// of the workspace packages it imports.
-	facts map[factKey]analysis.Fact
+	facts  map[factKey]analysis.Fact
+	module *module.Module
 	// results caches required analyzers' results, one computation per unit.
 	results map[resultKey]any
 }
@@ -408,6 +423,12 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 			}
 
 			pass.ResultOf[req] = res
+		case req == module.Analyzer:
+			if rs.module == nil {
+				return nil, fmt.Errorf("analyzer %s needs the module: pass WithModule", a.Name)
+			}
+
+			pass.ResultOf[req] = rs.module
 		default:
 			key := resultKey{u, req}
 

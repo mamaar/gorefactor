@@ -31,6 +31,10 @@ func fresh(ctx context.Context) { _ = context.TODO() }
 
 func Sort(stable bool) {}
 
+type shape interface{ ready() bool }
+
+func measure(s shape) bool { return s.ready() }
+
 func wide(a, b, c, d, e, f int) (g, h, i, j int) { return }
 
 var errClosed = errors.New("Closed.")
@@ -108,12 +112,20 @@ func complicated(a, b, c, d bool) bool {
 }
 `
 
+// user makes everyFinding a package that another one uses.
+const user = "package q\n\nimport \"example.com/p\"\n\nfunc init() { p.Sort(true) }\n"
+
 func countFindings(t *testing.T, src string) map[string]int {
 	t.Helper()
 
 	dir := t.TempDir()
-	for name, content := range map[string]string{"go.mod": "module example.com/p\n\ngo 1.22\n", "p.go": src} {
-		err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+	for name, content := range map[string]string{"go.mod": "module example.com/p\n\ngo 1.22\n", "p.go": src, "q/q.go": user} {
+		err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
 		if err != nil {
 			t.Fatal(err)
 		}

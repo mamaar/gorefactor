@@ -31,12 +31,7 @@ func run(pass *analysis.Pass) (any, error) {
 	for cur := range in.Root().Preorder((*ast.CallExpr)(nil)) {
 		call := cur.Node().(*ast.CallExpr)
 
-		fn := typeutil.StaticCallee(pass.TypesInfo, call)
-		if fn == nil || (fn.FullName() != "context.Background" && fn.FullName() != "context.TODO") {
-			continue
-		}
-
-		if suppress.At(pass, call.Pos()) {
+		if !CreatesRoot(pass.TypesInfo, call) || suppress.At(pass, call.Pos()) {
 			continue
 		}
 
@@ -44,6 +39,12 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 
 	return nil, nil //nolint:nilnil // an analyzer without a result
+}
+
+// CreatesRoot reports whether call is context.Background() or context.TODO().
+func CreatesRoot(info *types.Info, call *ast.CallExpr) bool {
+	fn := typeutil.StaticCallee(info, call)
+	return fn != nil && (fn.FullName() == "context.Background" || fn.FullName() == "context.TODO")
 }
 
 func checkCall(pass *analysis.Pass, cur inspector.Cursor, call *ast.CallExpr) {
@@ -106,7 +107,7 @@ func contextParams(info *types.Info, cur inspector.Cursor) (params []*types.Var,
 		}
 
 		for v := range signature.Params().Variables() {
-			if isContext(v.Type()) {
+			if IsContext(v.Type()) {
 				params = append(params, v)
 			}
 		}
@@ -121,7 +122,8 @@ func contextParams(info *types.Info, cur inspector.Cursor) (params []*types.Var,
 	return nil, nil, false
 }
 
-func isContext(t types.Type) bool {
+// IsContext reports whether t is context.Context.
+func IsContext(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	if !ok {
 		return false

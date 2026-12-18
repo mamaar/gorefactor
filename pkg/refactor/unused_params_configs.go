@@ -28,7 +28,8 @@ type UnusedParamFinding struct {
 	Signature string
 	Param     string // empty for an unnamed parameter
 	Index     int
-	Blank     bool // the parameter is unnamed or named _
+	Params    []Parameter // of the function, in order
+	Blank     bool        // the parameter is unnamed or named _
 	File      string
 	Line      int
 	Column    int
@@ -308,6 +309,7 @@ func (r *unusedParamsRun) add(v *analysis.View, fn *gotypes.Func, decl *funcDecl
 		pos := v.Workspace.FileSet.Position(fn.Pos())
 		d = &unusedParamDecl{key: key, shape: declShape(decl), params: make(map[int]*unusedParam)}
 		d.Function, d.Signature = key.displayName(), funcSignature(fn)
+		d.Params = (&ChangeSignatureOperation{}).extractParamList(decl.Decl.Type.Params)
 		d.File, d.Line, d.Column = decl.File.Path, pos.Line, pos.Column
 		r.decls[site] = d
 	}

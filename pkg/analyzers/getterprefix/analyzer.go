@@ -12,6 +12,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/signatures"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
+	"github.com/mamaar/gorefactor/pkg/analyzers/toolcall"
 )
 
 // Analyzer reports methods GetX without parameters that return a value.
@@ -62,8 +63,12 @@ func renameAdvice(pkg *types.Package, owner *types.Named, oldName, newName strin
 		return "rename it to " + newName
 	}
 
-	return fmt.Sprintf(`rename it with rename_method {"type_name":%q,"method_name":%q,"new_method_name":%q,"package_path":%q}`,
-		owner.Obj().Name(), oldName, newName, pkg.Path())
+	return "rename it with " + toolcall.Format("rename_method",
+		toolcall.Arg{Name: "type_name", Value: owner.Obj().Name()},
+		toolcall.Arg{Name: "method_name", Value: oldName},
+		toolcall.Arg{Name: "new_method_name", Value: newName},
+		toolcall.Arg{Name: "package_path", Value: pkg.Path()},
+	)
 }
 
 // becomesStandard reports whether a method with this name and signature would

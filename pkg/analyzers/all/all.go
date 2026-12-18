@@ -22,11 +22,15 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/paramcount"
 	"github.com/mamaar/gorefactor/pkg/analyzers/receivername"
 	"github.com/mamaar/gorefactor/pkg/analyzers/resultcount"
+	"github.com/mamaar/gorefactor/pkg/analyzers/singleimpliface"
+	"github.com/mamaar/gorefactor/pkg/analyzers/singleuserfunc"
 	"github.com/mamaar/gorefactor/pkg/analyzers/switchchain"
+	"github.com/mamaar/gorefactor/pkg/analyzers/unusedexport"
+	"github.com/mamaar/gorefactor/pkg/analyzers/unusedparam"
 )
 
-// Analyzers is the list that the MCP server, gorefactor-lint and the
-// golangci-lint plugin run.
+// Analyzers is the list that the MCP server and gorefactor-lint run, and the
+// golangci-lint plugin without those that require module.Analyzer.
 var Analyzers = []*analysis.Analyzer{
 	booleanbranch.Analyzer,
 	boolparam.Analyzer,
@@ -46,5 +50,9 @@ var Analyzers = []*analysis.Analyzer{
 	paramcount.Analyzer,
 	receivername.Analyzer,
 	resultcount.Analyzer,
+	singleimpliface.Analyzer,
+	singleuserfunc.Analyzer,
 	switchchain.Analyzer,
+	unusedexport.Analyzer,
+	unusedparam.Analyzer,
 }

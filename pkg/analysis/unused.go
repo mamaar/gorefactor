@@ -62,6 +62,7 @@ type UnusedAnalyzer struct {
 	includeExported bool
 	rootMarkers     []string
 	rootPackages    []string
+	keepTestSupport bool
 	index           *ReferenceIndex
 	within          *types.SymbolKey
 }
@@ -93,6 +94,12 @@ func (ua *UnusedAnalyzer) SetRootMarkers(markers []string) {
 // paths entry points, for packages bound to another language (gomobile).
 func (ua *UnusedAnalyzer) SetRootPackages(importPaths []string) {
 	ua.rootPackages = importPaths
+}
+
+// KeepTestSupport makes the uses in tests of another package count, so a package
+// of test helpers is not reported for having only tests as users.
+func (ua *UnusedAnalyzer) KeepTestSupport() {
+	ua.keepTestSupport = true
 }
 
 // NewUnusedAnalyzer creates a new unused symbol analyzer
@@ -356,8 +363,8 @@ func (m *marker) visit(n *usageNode) {
 		m.mark(target, n)
 	}
 
-	if m.followTests || m.followed[n] {
-		for _, target := range n.testOut {
+	for _, target := range n.testOut {
+		if m.followTests || m.followed[n] || (m.ua.keepTestSupport && target.pkg != n.pkg) {
 			m.mark(target, n)
 		}
 	}
