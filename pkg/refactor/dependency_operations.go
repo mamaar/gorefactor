@@ -2,10 +2,13 @@ package refactor
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -330,14 +333,17 @@ func (op *OrganizeByLayersOperation) Execute(ws *types.Workspace) (*types.Refact
 
 	// Generate layer organization report
 	reportFile := filepath.Join(op.Request.Workspace, "layer_organization.md")
-	content := op.generateLayerReport(ws)
+
+	previous, err := os.ReadFile(reportFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read the last report: %w", err)
+	}
 
 	plan.Changes = append(plan.Changes, types.Change{
 		File:        reportFile,
-		Start:       0,
-		End:         0,
-		OldText:     "",
-		NewText:     content,
+		End:         len(previous),
+		OldText:     string(previous),
+		NewText:     op.generateLayerReport(ws),
 		Description: "Generate layer organization report",
 	})
 
@@ -346,132 +352,49 @@ func (op *OrganizeByLayersOperation) Execute(ws *types.Workspace) (*types.Refact
 	return plan, nil
 }
 
-// reorderImportsByLayers classifies each import into a tier and returns a Change
-// replacing the import block with the sorted version when the order would change.
-//
-// Tiers (ascending order): 0 stdlib, 1 external, 2 infrastructure, 3 domain, 4 application.
+// reorderImportsByLayers replaces the import declarations of file by one with a
+// group per tier: 0 stdlib, 1 external, 2 infrastructure, 3 domain, 4 application.
 func (op *OrganizeByLayersOperation) reorderImportsByLayers(ws *types.Workspace, file *types.File) []types.Change {
-	if file.AST == nil || len(file.AST.Imports) == 0 || ws.FileSet == nil {
+	if file.AST == nil || len(file.AST.Imports) < 2 {
 		return nil
 	}
 
-	type impEntry struct {
-		tier       int
-		importPath string
-		text       string // original source text for this spec (with surrounding whitespace)
-		start      int    // byte offset in file
-		end        int    // byte offset in file (exclusive)
-	}
+	content := string(file.OriginalContent)
 
-	content := file.OriginalContent
-	var entries []impEntry
-
-	for _, imp := range file.AST.Imports {
-		impPath := strings.Trim(imp.Path.Value, `"`)
-		tier := op.classifyImportTier(ws, impPath)
-
-		startPos := ws.FileSet.Position(imp.Pos())
-		endPos := ws.FileSet.Position(imp.End())
-		start := startPos.Offset
-		end := endPos.Offset
-
-		// Expand start to include leading tab
-		for start > 0 && content[start-1] == '\t' {
-			start--
-		}
-		// Expand end to include trailing newline
-		if end < len(content) && content[end] == '\n' {
-			end++
-		}
-
-		if start < 0 || end > len(content) || start >= end {
-			return nil // safety: cannot determine positions
-		}
-
-		entries = append(entries, impEntry{
-			tier:       tier,
-			importPath: impPath,
-			text:       string(content[start:end]),
-			start:      start,
-			end:        end,
-		})
-	}
-
-	if len(entries) == 0 {
-		return nil
-	}
-
-	// Sort by tier then import path
-	sorted := make([]impEntry, len(entries))
-	copy(sorted, entries)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		if sorted[i].tier != sorted[j].tier {
-			return sorted[i].tier < sorted[j].tier
-		}
-
-		return sorted[i].importPath < sorted[j].importPath
-	})
-
-	alreadySorted := true
-
-	for i := range entries {
-		if entries[i].importPath != sorted[i].importPath {
-			alreadySorted = false
-			break
-		}
-	}
-
-	if alreadySorted {
-		return nil
-	}
-
-	blockStart := entries[0].start
-	blockEnd := entries[len(entries)-1].end
-
-	var newBlock strings.Builder
-	for _, e := range sorted {
-		newBlock.WriteString(e.text)
-	}
-
-	oldBlock := string(content[blockStart:blockEnd])
-
-	newBlockStr := newBlock.String()
-	if oldBlock == newBlockStr {
+	block, ok := arrangeImports(content, func(importPath string) ImportGroup { return op.importTier(ws, importPath) })
+	if !ok || content[block.start:block.end] == block.text {
 		return nil
 	}
 
 	return []types.Change{{
 		File:        file.Path,
-		Start:       blockStart,
-		End:         blockEnd,
-		OldText:     oldBlock,
-		NewText:     newBlockStr,
+		Start:       block.start,
+		End:         block.end,
+		OldText:     content[block.start:block.end],
+		NewText:     block.text,
 		Description: "Reorder imports by architectural layers",
+		KeepImports: true,
 	}}
 }
 
-// classifyImportTier maps an import path to a tier number for ordering.
-func (op *OrganizeByLayersOperation) classifyImportTier(ws *types.Workspace, importPath string) int {
-	// stdlib: no dots in the path (e.g. "fmt", "net/http")
-	if !strings.Contains(importPath, ".") {
-		return 0
-	}
-	// Project-local packages: classify by layer
-	if ws.Module != nil && strings.HasPrefix(importPath, ws.Module.Path) {
-		rel := strings.TrimPrefix(importPath, ws.Module.Path+"/")
-		switch op.classifyPackage(rel) {
-		case "Infrastructure":
-			return 2
-		case "Domain":
-			return 3
-		case "Application":
-			return 4
-		}
+func (op *OrganizeByLayersOperation) importTier(ws *types.Workspace, importPath string) ImportGroup {
+	if ws.Module != nil {
+		rel, ok := strings.CutPrefix(importPath, ws.Module.Path+"/")
+		if ok || importPath == ws.Module.Path {
+			switch op.classifyPackage(rel) {
+			case "Infrastructure":
+				return 2
+			case "Domain":
+				return 3
+			case "Application":
+				return 4
+			}
 
-		return 1 // project-local but unclassified → treat as external tier
+			return 1 // project-local but unclassified → treat as external tier
+		}
 	}
-	// External (third-party)
-	return 1
+
+	return classifyImport(importPath, "", nil)
 }
 
 func (op *OrganizeByLayersOperation) generateLayerReport(ws *types.Workspace) string {
@@ -494,28 +417,44 @@ func (op *OrganizeByLayersOperation) generateLayerReport(ws *types.Workspace) st
 
 	report.WriteString("\n## Package Classification\n\n")
 
-	for pkgPath := range ws.Packages {
-		layer := op.classifyPackage(pkgPath)
-		fmt.Fprintf(&report, "- `%s` → %s Layer\n", pkgPath, layer)
+	for _, dir := range slices.Sorted(maps.Keys(ws.Packages)) {
+		rel, err := filepath.Rel(ws.RootPath, dir)
+		if err != nil {
+			rel = dir
+		}
+
+		rel = filepath.ToSlash(rel)
+
+		layer := op.classifyPackage(rel)
+		if layer != "Unclassified" {
+			layer += " Layer"
+		}
+
+		fmt.Fprintf(&report, "- `%s` → %s\n", rel, layer)
 	}
 
 	return report.String()
 }
 
-func (op *OrganizeByLayersOperation) classifyPackage(packagePath string) string {
-	if strings.HasPrefix(packagePath, op.Request.DomainLayer) {
+// classifyPackage returns the layer of a folder relative to the workspace root.
+func (op *OrganizeByLayersOperation) classifyPackage(rel string) string {
+	switch {
+	case inLayer(rel, op.Request.DomainLayer):
 		return "Domain"
-	}
-
-	if strings.HasPrefix(packagePath, op.Request.InfrastructureLayer) {
+	case inLayer(rel, op.Request.InfrastructureLayer):
 		return "Infrastructure"
-	}
-
-	if strings.HasPrefix(packagePath, op.Request.ApplicationLayer) {
+	case inLayer(rel, op.Request.ApplicationLayer):
 		return "Application"
 	}
 
 	return "Unclassified"
+}
+
+// inLayer reports whether the folder rel is layer or inside it. A layer that
+// was not given holds nothing.
+func inLayer(rel, layer string) bool {
+	layer = strings.Trim(layer, "/")
+	return layer != "" && (rel == layer || strings.HasPrefix(rel, layer+"/"))
 }
 
 func importPathOf(ws *types.Workspace, fsPath string) string {

@@ -456,7 +456,7 @@ func (s *Serializer) computeContent(filePath string, content []byte, changes []r
 	}
 
 	modifiedContent := string(modifiedBytes)
-	if s.modulePath != "" {
+	if s.modulePath != "" && !slices.ContainsFunc(changes, func(c refactorTypes.Change) bool { return c.KeepImports }) {
 		modifiedContent = OrganizeImports(modifiedContent, s.modulePath, s.workspaceModules)
 	}
 
