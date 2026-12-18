@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -546,36 +547,44 @@ func packageCouplingOf(ws *types.Workspace, symbolCounts map[string]int) map[str
 	return coupling
 }
 
+// The layers of packageTier, outermost first. The short names are tied to the
+// edge of a word, so that neither "rapid" nor "score" names a layer.
+var (
+	outerLayer  = regexp.MustCompile(`handler|controller|http|\bapi|api\b|grpc|infra|adapter|repository|persistence|delivery|transport`)
+	middleLayer = regexp.MustCompile(`service|usecase|application|(^|/)app/`)
+	innerLayer  = regexp.MustCompile(`domain|\bcore|model|entity`)
+)
+
 // packageTier returns a numeric tier for an import path based on naming conventions:
 //
 //	-1 = unclassified, 0 = inner (domain/core/model), 1 = middle (service/usecase),
 //	2 = outer (handler/http/infra/repository/…)
-func packageTier(importPath string) int {
-	lower := strings.ToLower(importPath)
+//
+// A workspace package is classified by its directory below the workspace root.
+func packageTier(ws *types.Workspace, importPath string) int {
+	name := importPath
 
-	outerKeywords := []string{"handler", "controller", "http", "api", "grpc",
-		"infra", "adapter", "repository", "persistence", "delivery", "transport"}
-	for _, kw := range outerKeywords {
-		if strings.Contains(lower, kw) {
-			return 2
+	dir, ok := ws.ImportToPath[importPath]
+	if ok {
+		rel, err := filepath.Rel(ws.RootPath, dir)
+		if err == nil {
+			name = filepath.ToSlash(rel)
 		}
 	}
 
-	middleKeywords := []string{"service", "usecase", "application", "/app/"}
-	for _, kw := range middleKeywords {
-		if strings.Contains(lower, kw) {
-			return 1
-		}
-	}
+	// An underscore separates words here but not for \b.
+	name = strings.ReplaceAll(strings.ToLower(name), "_", "-")
 
-	innerKeywords := []string{"domain", "core", "model", "entity"}
-	for _, kw := range innerKeywords {
-		if strings.Contains(lower, kw) {
-			return 0
-		}
+	switch {
+	case outerLayer.MatchString(name):
+		return 2
+	case middleLayer.MatchString(name):
+		return 1
+	case innerLayer.MatchString(name):
+		return 0
+	default:
+		return -1
 	}
-
-	return -1
 }
 
 func detectBackwardsDependencies(ws *types.Workspace) []types.BackwardDependency {
@@ -590,13 +599,13 @@ func detectBackwardsDependencies(ws *types.Workspace) []types.BackwardDependency
 			continue
 		}
 
-		fromTier := packageTier(fromPkg.ImportPath)
+		fromTier := packageTier(ws, fromPkg.ImportPath)
 		if fromTier < 0 {
 			continue
 		}
 
 		for _, importPath := range importPaths {
-			toTier := packageTier(importPath)
+			toTier := packageTier(ws, importPath)
 			if toTier <= fromTier {
 				continue
 			}

@@ -96,6 +96,43 @@ func TestAnalyzeDependencies_InnerImportingOuterIsBackwardsDependency(t *testing
 	}
 }
 
+func TestAnalyzeDependencies_LayersComeFromWordsInTheWorkspacePath(t *testing.T) {
+	tests := []struct {
+		name, module, from, imports string
+		want                        int
+	}{
+		{"module path names a layer", "example.com/api-service", "domain", "example.com/api-service/handler", 1},
+		{"layer at the end of a word", "example.com/m", "model", "example.com/m/userhandler", 1},
+		{"layer after a separator", "example.com/m", "core", "example.com/m/user_api", 1},
+		{"layer inside another word", "example.com/m", "domain", "example.com/m/rapid", 0},
+		{"inner layer inside another word", "example.com/m", "score", "example.com/m/handler", 0},
+		{"package outside the workspace", "example.com/m", "domain", "net/http", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{
+				"go.mod":             "module " + tt.module + "\n\ngo 1.21\n",
+				tt.from + "/from.go": "package " + tt.from + "\n\nimport _ \"" + tt.imports + "\"\n",
+			}
+
+			to, local := strings.CutPrefix(tt.imports, tt.module+"/")
+			if local {
+				files[to+"/to.go"] = "package " + to + "\n"
+			}
+
+			sess := mcptest.Dial(t.Context(), t, mcpTransport(), writeInlineWorkspace(t, files))
+			defer sess.Close()
+
+			out := callJSON(t, sess, "analyze_dependencies", map[string]any{"detect_backwards": true})
+
+			deps, _ := out["backwards_dependencies"].([]any)
+			if len(deps) != tt.want {
+				t.Errorf("backwards_dependencies = %v, want %d", deps, tt.want)
+			}
+		})
+	}
+}
+
 func TestAnalyzeDependencies_CountsImportsAndSymbolsOfEveryConfig(t *testing.T) {
 	dir := writeInlineWorkspace(t, map[string]string{
 		"a/a.go":         "package a\n\nfunc A() int { return 1 }\n",
