@@ -163,6 +163,7 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 		ifaceMethodNames: interfaceMethodNames(ua.workspace),
 		conversions:      &InterfaceConversions{used: conversions.used},
 		runtime:          conversions.runtimeValues(),
+		embedded:         embeddedSources(ua.workspace),
 	}
 
 	return g, idx, m
@@ -289,6 +290,7 @@ type marker struct {
 	ifaceMethodNames map[string]bool     // for test methods and packages that are not type-checked
 	conversions      *InterfaceConversions
 	runtime          *RuntimeValues
+	embedded         map[string]ImplicitUse // Go files embedded by non-test code
 }
 
 // followMarkedTests lets the production edges of each test node that calls a
@@ -408,9 +410,11 @@ func (m *marker) isRoot(n *usageNode) bool {
 }
 
 // keepsExported reports whether an exported declaration n is live regardless
-// of references: exported symbols are not reported, or n's package is a root.
+// of references: exported symbols are not reported, n's package is a root, or
+// its file is embedded.
 func (m *marker) keepsExported(n *usageNode) bool {
-	return !m.includeExported || slices.Contains(m.ua.rootPackages, n.pkg.ImportPath)
+	_, embedded := m.embedded[n.symbol.File]
+	return !m.includeExported || embedded || slices.Contains(m.ua.rootPackages, n.pkg.ImportPath)
 }
 
 // isKeptMethod reports whether the method n is live whenever its receiver type

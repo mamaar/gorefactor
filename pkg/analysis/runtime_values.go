@@ -13,8 +13,8 @@ import (
 )
 
 // ImplicitUse is a place that uses a declaration without naming it: a value
-// known only at run time enters a constant's type, or a conversion to an
-// interface needs a method.
+// known only at run time enters a constant's type, a conversion to an interface
+// needs a method, or a go:embed directive takes in the source.
 type ImplicitUse struct {
 	Pos    token.Pos
 	File   *types.File

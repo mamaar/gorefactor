@@ -130,7 +130,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	res.blockers = append(res.blockers, unresolvedUses(v, targets)...)
 	res.blockers = append(res.blockers, runtimeValueUses(ws, targets)...)
 
-	for _, b := range interfaceUses(ws, targets) {
+	for _, b := range append(interfaceUses(ws, targets), embeddedUses(ws, targets)...) {
 		res.blockers = append(res.blockers, b)
 
 		if op.Force {
@@ -191,6 +191,27 @@ func interfaceUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 		use, ok := uses[t.symbol.Position]
 		if ok && isMethod(t) {
 			out = append(out, implicitUseBlocker(ws, t.symbol, use))
+		}
+	}
+
+	return out
+}
+
+// embeddedUses returns, for each exported symbol asked to be deleted whose file
+// is embedded, a blocker at the go:embed directive.
+func embeddedUses(ws *types.Workspace, targets []deletionTarget) []types.Blocker {
+	var out []types.Blocker
+	sources := analysis.EmbeddedSources(ws)
+
+	for _, t := range targets {
+		use, ok := sources[t.symbol.File]
+		if !ok || !t.symbol.Exported || t.symbol != t.root {
+			continue
+		}
+
+		b := implicitUseBlocker(ws, t.symbol, use)
+		if !insideTargets(ws, targets, &b.Reference) {
+			out = append(out, b)
 		}
 	}
 

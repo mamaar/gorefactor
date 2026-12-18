@@ -93,7 +93,7 @@ These have no `detect_*` tool of their own:
 | `resultcount` | Functions with more than 3 results; `-resultcount.max`, or `max_results` of `lint`, sets another limit | By hand |
 | `singleimpliface` | Interfaces declared in the package of their only implementation, test fakes counted | `move_symbol` if a single other package uses the interface, else by hand |
 | `singleuserfunc` | Exported functions only one other package uses, unless their signature or body ties them to their package | `move_symbol` |
-| `unusedexport` | Exported declarations the module does not use, or only in the tests of their package | `safe_delete`, or unexport by hand |
+| `unusedexport` | Exported declarations the module does not use, or only in the tests of their package; those in a Go file the module embeds count as used | `safe_delete`, or unexport by hand |
 | `unusedparam` | Parameters no body reads, or every one of at least two calls passes the same constant for | `change_signature`, or rename to `_` where the signature has to stay |
 
 A message names the MCP tool that fixes the finding, with its arguments, if there is one.
