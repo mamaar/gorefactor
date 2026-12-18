@@ -36,7 +36,8 @@ type ExtractInterfaceInput struct {
 	SourceStruct  string   `json:"source_struct" jsonschema:"name of the struct to extract methods from"`
 	InterfaceName string   `json:"interface_name" jsonschema:"name for the new interface"`
 	Methods       []string `json:"methods" jsonschema:"list of method names to include in the interface"`
-	TargetPackage string   `json:"target_package,omitempty" jsonschema:"package to place the new interface in (empty for same package)"`
+	Package       string   `json:"package,omitempty" jsonschema:"package that declares the struct; needed when several do"`
+	TargetPackage string   `json:"target_package,omitempty" jsonschema:"package to place the new interface in, created when missing (empty for same package)"`
 	DryRun        bool     `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
@@ -135,7 +136,7 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "extract_interface",
-		Description: "Extract an interface from a struct's method set. The new interface contains the specified methods.",
+		Description: "Extract an interface from a struct's method set, promoted methods included. The new interface contains the specified methods and goes into interfaces.go of the target package. Refused, with nothing written, when the struct is generic, the name is taken, the target package may not name a type in a signature or would get an import cycle, or an existing interfaces.go is not built under every configuration.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractInterfaceInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 
@@ -145,16 +146,12 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
-		tgt := in.TargetPackage
-		if tgt != "" {
-			tgt = types.ResolvePackagePath(ws, tgt)
-		}
-
 		plan, err := state.GetEngine().ExtractInterface(ws, types.ExtractInterfaceRequest{
 			SourceStruct:  in.SourceStruct,
 			InterfaceName: in.InterfaceName,
 			Methods:       in.Methods,
-			TargetPackage: tgt,
+			SourcePackage: in.Package,
+			TargetPackage: in.TargetPackage,
 		})
 		if err != nil {
 			state.RUnlock()

@@ -234,6 +234,23 @@ func sanitizeIdent(s string) string {
 	return b.String()
 }
 
+// declaredNames returns the package-level names of pkg, test files included. A
+// nil pkg has none.
+func declaredNames(pkg *types.Package) map[string]bool {
+	names := make(map[string]bool)
+	if pkg == nil || pkg.Symbols == nil {
+		return names
+	}
+
+	for _, group := range []map[string]*types.Symbol{pkg.Symbols.Types, pkg.Symbols.Functions, pkg.Symbols.Variables, pkg.Symbols.Constants} {
+		for name := range group {
+			names[name] = true
+		}
+	}
+
+	return names
+}
+
 // namesInFileScope lists identifiers an import name in file could collide
 // with: other imports' names, package-level declarations, and every identifier
 // used in the file. Uses of a dropped import's qualifier are excluded, as that
@@ -264,14 +281,7 @@ func namesInFileScope(ws *types.Workspace, file *types.File, dropped []*ast.Impo
 		}
 	}
 
-	pkg := findPackageForFile(ws, file.Path)
-	if pkg != nil && pkg.Symbols != nil {
-		for _, group := range []map[string]*types.Symbol{pkg.Symbols.Types, pkg.Symbols.Functions, pkg.Symbols.Variables, pkg.Symbols.Constants} {
-			for name := range group {
-				taken[name] = true
-			}
-		}
-	}
+	maps.Copy(taken, declaredNames(findPackageForFile(ws, file.Path)))
 
 	ast.Inspect(file.AST, func(n ast.Node) bool {
 		switch node := n.(type) {

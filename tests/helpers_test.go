@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -89,61 +90,42 @@ func buildReferenceIndex(t *testing.T, ws *types.Workspace) *analysis.ReferenceI
 	return resolver.BuildReferenceIndex()
 }
 
-// compareGoldenFiles walks the fixture dir for *.golden files and compares them
-// against actual output in tmpDir. If -update is set, writes actual output to golden files.
-//
-// When -update is set, it walks the source (non-golden) files in the fixture dir
-// and creates/updates corresponding .golden files from the tmpDir output. This
-// allows initial golden file generation when no .golden files exist yet.
+// compareGoldenFiles compares the files in tmpDir with the *.golden files of the
+// fixture. A file the refactoring created or changed must have one. With
+// -update it writes the golden files from tmpDir instead.
 func compareGoldenFiles(t *testing.T, fixtureDir, tmpDir string) {
 	t.Helper()
 
 	srcDir := filepath.Join("testdata", fixtureDir)
 
 	if *update {
-		// Walk source files (non-golden, non-deleted) and create golden files from actual output.
-		err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		for _, rel := range outputFiles(t, tmpDir) {
+			actual, err := os.ReadFile(filepath.Join(tmpDir, rel))
 			if err != nil {
-				return err
+				t.Fatal(err)
 			}
 
-			if d.IsDir() {
-				return nil
-			}
-
-			if strings.HasSuffix(path, ".golden") || strings.HasSuffix(path, ".deleted") {
-				return nil
-			}
-			// Skip go.mod — not a refactoring output
-			if d.Name() == "go.mod" {
-				return nil
-			}
-
-			rel, _ := filepath.Rel(srcDir, path)
-			actualPath := filepath.Join(tmpDir, rel)
-
-			actual, err := os.ReadFile(actualPath)
-			if err != nil {
-				// File may have been deleted by the refactoring; skip.
-				return nil
-			}
-			// Normalize temp paths before writing golden files.
-			normalized := normalizeTempPaths(string(actual), tmpDir)
-
-			goldenPath := path + ".golden"
-
-			err = os.WriteFile(goldenPath, []byte(normalized), 0o644)
-			if err != nil {
-				t.Errorf("failed to update golden file %s: %v", goldenPath, err)
-			}
-
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walking source files for update: %v", err)
+			mustWrite(t, filepath.Join(srcDir, rel+".golden"), normalizeTempPaths(string(actual), tmpDir))
 		}
 
 		return
+	}
+
+	for _, rel := range outputFiles(t, tmpDir) {
+		_, err := os.Stat(filepath.Join(srcDir, rel+".golden"))
+		if err == nil {
+			continue
+		}
+
+		actual, err := os.ReadFile(filepath.Join(tmpDir, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		source, err := os.ReadFile(filepath.Join(srcDir, rel))
+		if err != nil || !bytes.Equal(source, actual) {
+			t.Errorf("%s was created or changed but has no golden file:\n%s", rel, actual)
+		}
 	}
 
 	// Normal mode: compare actual output against existing golden files.
@@ -193,6 +175,30 @@ func compareGoldenFiles(t *testing.T, fixtureDir, tmpDir string) {
 	if found == 0 {
 		t.Fatal("no golden files found")
 	}
+}
+
+// outputFiles lists the files in dir relative to it, without go.mod, which no
+// refactoring writes.
+func outputFiles(t *testing.T, dir string) []string {
+	t.Helper()
+
+	var files []string
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() == "go.mod" {
+			return err
+		}
+
+		rel, err := filepath.Rel(dir, path)
+		files = append(files, rel)
+
+		return err
+	})
+	if err != nil {
+		t.Fatalf("walking %s: %v", dir, err)
+	}
+
+	return files
 }
 
 // normalizeTempPaths replaces occurrences of the temp directory path (and

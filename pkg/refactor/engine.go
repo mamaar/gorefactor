@@ -711,7 +711,9 @@ func (e *DefaultEngine) ExtractInterface(ws *types.Workspace, req types.ExtractI
 		SourceStruct:  req.SourceStruct,
 		InterfaceName: req.InterfaceName,
 		Methods:       req.Methods,
+		SourcePackage: req.SourcePackage,
 		TargetPackage: req.TargetPackage,
+		Parser:        e.parserFor(ws),
 	}
 
 	// Validate the operation

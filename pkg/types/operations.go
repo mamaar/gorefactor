@@ -173,7 +173,8 @@ type ExtractInterfaceRequest struct {
 	SourceStruct  string
 	InterfaceName string
 	Methods       []string
-	TargetPackage string
+	SourcePackage string // needed when several packages declare SourceStruct
+	TargetPackage string // the source package when empty; need not exist yet
 }
 
 // ExtractVariableRequest represents extracting a variable from an expression
