@@ -238,7 +238,7 @@ type switchWriter struct {
 // imported on the line of the package clause, whose end is at clauseEnd.
 func (w *switchWriter) file(clauseEnd int, importPath string, choices []*choice) []byte {
 	w.buf.Write(w.src[:clauseEnd])
-	fmt.Fprintf(&w.buf, "; import %s %q", switchName, importPath)
+	fmt.Fprintf(&w.buf, "; import %s %q", switchIdent, importPath)
 	w.copy(clauseEnd, len(w.src), nest(choices))
 
 	return w.buf.Bytes()
@@ -307,7 +307,7 @@ func (w *switchWriter) arithmetic(s *site, c *choice) {
 		name += "[" + c.basic + "]"
 	}
 
-	fmt.Fprintf(&w.buf, "%s.%s(%d, ", switchName, name, c.id)
+	fmt.Fprintf(&w.buf, "%s.%s(%d, ", switchIdent, name, c.id)
 	w.copy(s.start, at, s.inner[:split])
 	w.buf.WriteString(", ")
 	w.copy(at+1, s.end, s.inner[split:])
@@ -319,11 +319,11 @@ func (w *switchWriter) boolean(s *site) {
 	w.buf.WriteString("(")
 
 	for _, c := range s.choices {
-		fmt.Fprintf(&w.buf, "%s.On(%d) && (%s) || ", switchName, c.id, c.Mutated)
+		fmt.Fprintf(&w.buf, "%s.On(%d) && (%s) || ", switchIdent, c.id, c.Mutated)
 	}
 
 	for _, c := range s.choices {
-		fmt.Fprintf(&w.buf, "!%s.On(%d) && ", switchName, c.id)
+		fmt.Fprintf(&w.buf, "!%s.On(%d) && ", switchIdent, c.id)
 	}
 
 	w.buf.WriteString("(")
@@ -334,7 +334,7 @@ func (w *switchWriter) boolean(s *site) {
 
 func (w *switchWriter) statement(s *site) {
 	for _, c := range s.choices {
-		fmt.Fprintf(&w.buf, "if %s.On(%d) { %s } else ", switchName, c.id, c.Mutated)
+		fmt.Fprintf(&w.buf, "if %s.On(%d) { %s } else ", switchIdent, c.id, c.Mutated)
 	}
 
 	w.buf.WriteString("{ ")
