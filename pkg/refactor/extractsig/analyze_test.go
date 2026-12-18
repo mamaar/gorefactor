@@ -568,6 +568,24 @@ func fill(sink func(*int)) int {
 			wantParams:  []Param{{Name: "sink", Type: "func(*int)"}, {Name: "n", Type: "int"}},
 			wantResults: []Result{{Name: "n", Type: "int"}},
 		},
+		{
+			name: "an endless loop returns for the caller",
+			src: `package app
+
+func poll(next func() int) int {
+	for {
+		if n := next(); n > 0 {
+			return n
+		}
+	}
+}
+`,
+			startMark:     "for {",
+			endOffset:     4,
+			wantParams:    []Param{{Name: "next", Type: "func() int"}},
+			wantTail:      true,
+			wantEnclosing: []Result{{Type: "int"}},
+		},
 	}
 
 	for _, tc := range cases {
@@ -927,5 +945,37 @@ func run(n int) int {
 
 	if !strings.Contains(refusal.Reason, "type information is unavailable") {
 		t.Errorf("unexpected reason: %q", refusal.Reason)
+	}
+}
+
+// Control gets past a loop without a condition when a break names its label.
+func TestAnalyze_LoopLeftByLabeledBreakDoesNotReturnForTheCaller(t *testing.T) {
+	for name, exit := range map[string]string{
+		"directly":         "break loop",
+		"from a switch":    "switch { default: break loop }",
+		"from an if":       "if n < 0 { break loop }",
+		"from a loop":      "for { break loop }",
+		"after a return":   "select { case <-done: break loop }",
+		"not from a label": "break",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "package app\n\nfunc poll(next func() int, done chan int) int {\nloop:\n\tfor {\n\t\tn := next()\n\t\tif n > 0 {\n\t\t\treturn n\n\t\t}\n\t\t" +
+				exit + "\n\t}\n\n\treturn -1\n}\n"
+			if name == "not from a label" {
+				src = strings.Replace(src, "loop:\n", "", 1)
+			}
+
+			ws, pkg, file := setup(t, "app/app.go", map[string]string{"app/app.go": src})
+
+			start := markLine(t, src, "n := next()") - 1
+			if strings.Contains(src, "loop:") {
+				start--
+			}
+
+			got, err := Analyze(ws, pkg, file, start, markLine(t, src, "return -1")-2)
+			if err == nil && got.TailReturns {
+				t.Error("the loop counts as one that never ends")
+			}
+		})
 	}
 }
