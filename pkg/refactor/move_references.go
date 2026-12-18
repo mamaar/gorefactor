@@ -199,6 +199,12 @@ func chooseImportName(ws *types.Workspace, file *types.File, dropped []*ast.Impo
 	taken := namesInFileScope(ws, file, dropped)
 	maps.Copy(taken, avoid)
 
+	return freeImportName(targetImportPath, targetName, taken)
+}
+
+// freeImportName picks a name for an import that is not in taken, in the order
+// chooseImportName describes.
+func freeImportName(targetImportPath, targetName string, taken map[string]bool) string {
 	segments := strings.Split(targetImportPath, "/")
 	candidates := []string{targetName}
 

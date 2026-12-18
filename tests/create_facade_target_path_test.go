@@ -69,3 +69,29 @@ func New() *Store { return &Store{} }
 		})
 	}
 }
+
+func TestFacades_ImportNamesAreDistinctAndMatchThePackages(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"x/util/u.go": "package util\n\nfunc X() int { return 1 }\n",
+		"y/util/u.go": "package util\n\nfunc Y() int { return 1 }\n",
+		// The folder and the package in it have different names.
+		"z/zutil/u.go": "package util\n\nfunc W() int { return 1 }\n",
+		"odd/o.go":     "package even\n\ntype Z struct{}\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	callJSON(t, sess, "create_facade", map[string]any{"target_package": "api", "exports": []map[string]any{
+		{"source_package": "example.com/threadmcp/x/util", "symbol_name": "X"},
+		{"source_package": "example.com/threadmcp/y/util", "symbol_name": "Y"},
+		{"source_package": "example.com/threadmcp/z/zutil", "symbol_name": "W"},
+		{"source_package": "example.com/threadmcp/odd", "symbol_name": "Z"},
+	}})
+	mustBuild(t, dir)
+
+	mustWrite(t, filepath.Join(dir, "odd", "new.go"), "package even\n\nconst New = 1\n")
+	callJSON(t, sess, "update_facades", map[string]any{"facade_packages": []string{"api"}})
+	assertFileContains(t, dir, "api/facade.go", "const New = even.New\n")
+	mustBuild(t, dir)
+}

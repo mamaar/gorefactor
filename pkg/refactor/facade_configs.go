@@ -6,7 +6,6 @@ import (
 	"go/build/constraint"
 	"go/token"
 	"maps"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -37,6 +36,7 @@ type facadeKey struct {
 type facadeFile struct {
 	key   facadeKey
 	decls map[string]map[facadeDecl]bool // source import path -> declarations
+	names map[string]string              // source import path -> package name
 }
 
 // facadeBuilder groups the exported symbols of source packages by the
@@ -71,7 +71,7 @@ func (b *facadeBuilder) add(importPath string, files []*analysis.SourceFile, kee
 
 			ff := b.files[key]
 			if ff == nil {
-				ff = &facadeFile{key: key, decls: make(map[string]map[facadeDecl]bool)}
+				ff = &facadeFile{key: key, decls: make(map[string]map[facadeDecl]bool), names: make(map[string]string)}
 				b.files[key] = ff
 			}
 
@@ -80,6 +80,7 @@ func (b *facadeBuilder) add(importPath string, files []*analysis.SourceFile, kee
 			}
 
 			ff.decls[importPath][d] = true
+			ff.names[importPath] = f.AST.Name.Name
 		}
 	}
 }
@@ -194,31 +195,57 @@ func (ff *facadeFile) render(pkgName string) string {
 
 	fmt.Fprintf(&sb, "// %s\npackage %s\n\n", facadeMarker, pkgName)
 
-	imports := slices.Sorted(maps.Keys(ff.decls))
-	if len(imports) > 0 {
-		sb.WriteString("import (\n")
+	block, qualifiers := facadeImports(ff.names, nil)
+	sb.WriteString(block)
 
-		for _, imp := range imports {
-			fmt.Fprintf(&sb, "\t%q\n", imp)
-		}
-
-		sb.WriteString(")\n\n")
-	}
-
-	for _, imp := range imports {
+	for _, imp := range slices.Sorted(maps.Keys(ff.decls)) {
 		decls := slices.SortedFunc(maps.Keys(ff.decls[imp]), func(a, b facadeDecl) int { return strings.Compare(a.name, b.name) })
 		for _, d := range decls {
 			fmt.Fprintf(&sb, "// %s is re-exported from %s\n", d.name, imp)
 
 			if d.keyword == "type" {
-				fmt.Fprintf(&sb, "type %s = %s.%s\n\n", d.name, path.Base(imp), d.name)
+				fmt.Fprintf(&sb, "type %s = %s.%s\n\n", d.name, qualifiers[imp], d.name)
 			} else {
-				fmt.Fprintf(&sb, "%s %s = %s.%s\n\n", d.keyword, d.name, path.Base(imp), d.name)
+				fmt.Fprintf(&sb, "%s %s = %s.%s\n\n", d.keyword, d.name, qualifiers[imp], d.name)
 			}
 		}
 	}
 
 	return sb.String()
+}
+
+// facadeImports returns the import block of a facade for the packages in names
+// (import path to package name), and the name it gives each: its own unless
+// another import or one of the exports has it.
+func facadeImports(names map[string]string, exports map[string]bool) (block string, qualifiers map[string]string) {
+	if len(names) == 0 {
+		return "", nil
+	}
+
+	var sb strings.Builder
+
+	taken := make(map[string]bool)
+	maps.Copy(taken, exports)
+
+	qualifiers = make(map[string]string, len(names))
+
+	sb.WriteString("import (\n")
+
+	for _, imp := range slices.Sorted(maps.Keys(names)) {
+		name := freeImportName(imp, names[imp], taken)
+		taken[name] = true
+		qualifiers[imp] = name
+
+		if name == names[imp] && name == lastPathSegment(imp) {
+			fmt.Fprintf(&sb, "\t%q\n", imp)
+		} else {
+			fmt.Fprintf(&sb, "\t%s %q\n", name, imp)
+		}
+	}
+
+	sb.WriteString(")\n\n")
+
+	return sb.String(), qualifiers
 }
 
 // planFacadeDir adds the changes that make the generated facade files of dir
