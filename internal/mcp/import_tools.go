@@ -29,13 +29,6 @@ type StandardizeImportsInput struct {
 	DryRun bool             `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
-// --- resolve_alias_conflicts ---
-
-type ResolveAliasConflictsInput struct {
-	Strategy string `json:"strategy,omitempty" jsonschema:"conflict resolution strategy: full_names, shortest_unique, or custom_alias (default: full_names)"`
-	DryRun   bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
-}
-
 // --- convert_aliases ---
 
 type ConvertAliasesInput struct {
@@ -105,44 +98,6 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		result, err := executePlanWithUnlock(state, plan, "standardize imports", in.DryRun)
-		if err != nil {
-			return errResult(err), nil, nil
-		}
-
-		return textResult(result), nil, nil
-	})
-
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
-		Name:        "resolve_alias_conflicts",
-		Description: "Resolve import alias conflicts where two packages have the same default name.",
-	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ResolveAliasConflictsInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
-
-		ws, err := state.GetWorkspace()
-		if err != nil {
-			state.RUnlock()
-			return errResult(err), nil, nil
-		}
-
-		strategy := types.UseFullNames
-
-		switch in.Strategy {
-		case "shortest_unique":
-			strategy = types.UseShortestUnique
-		case "custom_alias":
-			strategy = types.UseCustomAlias
-		}
-
-		plan, err := state.GetEngine().ResolveAliasConflicts(ws, types.ResolveAliasConflictsRequest{
-			Workspace: ws.RootPath,
-			Strategy:  strategy,
-		})
-		if err != nil {
-			state.RUnlock()
-			return errResult(err), nil, nil
-		}
-
-		result, err := executePlanWithUnlock(state, plan, "resolve alias conflicts", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

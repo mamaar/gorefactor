@@ -30,7 +30,6 @@ const (
 	UpdateFacadesOperation
 	CleanAliasesOperation
 	StandardizeImportsOperation
-	ResolveAliasConflictsOperation
 	ConvertAliasesOperation
 	MoveByDependenciesOperation
 	OrganizeByLayersOperation
@@ -487,20 +486,6 @@ type AliasRule struct {
 	PackagePattern string // e.g., "github.com/user/repo/pkg/events"
 	Alias          string // e.g., "events"
 }
-
-// ResolveAliasConflictsRequest represents resolving import alias conflicts
-type ResolveAliasConflictsRequest struct {
-	Workspace string
-	Strategy  ConflictStrategy
-}
-
-type ConflictStrategy int
-
-const (
-	UseFullNames ConflictStrategy = iota
-	UseShortestUnique
-	UseCustomAlias
-)
 
 // ConvertAliasesRequest represents converting between aliased and non-aliased imports
 type ConvertAliasesRequest struct {
