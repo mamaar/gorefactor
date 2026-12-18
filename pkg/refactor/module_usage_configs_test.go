@@ -48,6 +48,18 @@ func Variadic(a ...int) int { return len(a) }
 func Ported(a int) int { return a }
 
 func Mentioned(a int) int { return a }
+
+func Changed(a int, s string) string {
+	if a == 0 {
+		return s
+	}
+
+	s += "x"
+
+	return Changed(a-1, s)
+}
+
+func Typed(v any) any { return v }
 `,
 		"q/q.go": `package q
 
@@ -79,6 +91,10 @@ func use(d p.Doer) {
 	p.T{}.Own(1)
 	p.T{}.Own(1)
 	p.T.Own(p.T{}, 1)
+	p.Changed(1, "a")
+	p.Changed(2, "a")
+	p.Typed(1)
+	p.Typed(int64(1))
 }
 
 func local() {

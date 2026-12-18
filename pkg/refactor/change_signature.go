@@ -135,6 +135,7 @@ type ChangeSignatureOperation struct {
 	removedVariadic bool              // the last of them is variadic
 	refusals        []siteRefusal     // every site that stops a remove_param or return change, reported together
 	removedSpans    []pkgtypes.Change // deleted parameters, arguments and folded checks, whose imports may become unused
+	keptImports     []keptImport
 }
 
 // AlteredDecl is a declaration whose signature a ChangeSignatureOperation rewrites.
@@ -339,8 +340,10 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 	op.refusals = nil
 
 	op.removedSpans = nil
+	op.keptImports = nil
+
 	if op.RemoveParam {
-		err := op.planRemoveParam(ws, sourcePackage, sourceFile, typeName, methodName, isIface)
+		err := op.planRemoveParam(sourceFile, typeName, methodName, isIface)
 		if err != nil {
 			return nil, err
 		}
@@ -366,6 +369,15 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 		}
 	}
 
+	if op.RemoveParam {
+		funcs, err := op.changedFuncs(sourcePackage, sourceFile, typeName, methodName, isIface, members)
+		if err != nil {
+			return nil, err
+		}
+
+		op.replaceRemovedUses(ws, idx, funcs, plan)
+	}
+
 	if isIface {
 		var err error
 
@@ -385,7 +397,7 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 	var callSiteCount int
 
 	if op.changesReturns() {
-		targets, err := op.returnTargets(sourcePackage, sourceFile, typeName, methodName, isIface, members)
+		targets, err := op.changedFuncs(sourcePackage, sourceFile, typeName, methodName, isIface, members)
 		if err != nil {
 			return nil, err
 		}

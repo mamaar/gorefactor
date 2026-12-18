@@ -37,16 +37,13 @@ func removedParamIndex(old, updated []Parameter) (int, error) {
 	return 0, fmt.Errorf("remove_param: removal is ambiguous, parameters %v are identical and unnamed or equal; name them first", found)
 }
 
-// planRemoveParam finds the removed parameter of the target and refuses when
-// the target's body uses it.
-func (op *ChangeSignatureOperation) planRemoveParam(ws *pkgtypes.Workspace, pkg *pkgtypes.Package, file *pkgtypes.File, typeName, methodName string, isIface bool) error {
-	var decl *ast.FuncDecl
-
+// planRemoveParam finds the removed parameter of the target.
+func (op *ChangeSignatureOperation) planRemoveParam(file *pkgtypes.File, typeName, methodName string, isIface bool) error {
 	var old []Parameter
 	if isIface {
 		old = op.extractInterfaceMethodParams(file, typeName, methodName)
 	} else {
-		decl = op.findFunction(file, op.FunctionName)
+		decl := op.findFunction(file, op.FunctionName)
 		if decl == nil {
 			return nil // collectConcreteChanges reports it
 		}
@@ -62,29 +59,8 @@ func (op *ChangeSignatureOperation) planRemoveParam(ws *pkgtypes.Workspace, pkg 
 	op.removedIdx, op.removedCount = idx, len(old)
 
 	op.removedVariadic = strings.HasPrefix(old[len(old)-1].Type, "...")
-	if decl != nil {
-		op.checkRemovedUnused(ws, pkg, decl)
-	}
 
 	return nil
-}
-
-// checkRemovedUnused records every use of the removed parameter in decl's body.
-func (op *ChangeSignatureOperation) checkRemovedUnused(ws *pkgtypes.Workspace, pkg *pkgtypes.Package, decl *ast.FuncDecl) {
-	param := paramIdent(decl, op.removedIdx)
-	if param == nil || param.Name == "_" || decl.Body == nil {
-		return
-	}
-
-	uses, ok := paramUses(pkg.TypesInfo, decl, param)
-	if !ok {
-		op.refuse(ws, param.Pos(), fmt.Sprintf("no type information to check whether parameter %s of %s is used", param.Name, decl.Name.Name))
-		return
-	}
-
-	for _, id := range uses {
-		op.refuse(ws, id.Pos(), fmt.Sprintf("parameter %s of %s is used in its body", param.Name, decl.Name.Name))
-	}
 }
 
 // paramIdent returns the name of the idx-th parameter of decl, or nil when it
@@ -249,7 +225,10 @@ func (op *ChangeSignatureOperation) pruneRemovedImports(ws *pkgtypes.Workspace, 
 
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		file, _, _ := ws.FindFile(path)
-		plan.Changes = append(plan.Changes, removeImportSpecs(ws, file, unusedImportsAfterRemoval(ws, file, op.removedSpans))...)
+		unused := slices.DeleteFunc(unusedImportsAfterRemoval(ws, file, op.removedSpans), func(imp *ast.ImportSpec) bool {
+			return slices.Contains(op.keptImports, keptImport{path, strings.Trim(imp.Path.Value, `"`)})
+		})
+		plan.Changes = append(plan.Changes, removeImportSpecs(ws, file, unused)...)
 	}
 }
 

@@ -167,9 +167,5 @@ func (op *ChangeSignatureOperation) memberChange(ws *pkgtypes.Workspace, d *func
 		return op.generateInterfaceMethodSignatureChange(ws, d.File, recv, name)
 	}
 
-	if op.RemoveParam {
-		op.checkRemovedUnused(ws, d.Pkg, d.Decl)
-	}
-
 	return op.signatureChange(ws, d.File, d.Decl, fmt.Sprintf("Update implementation %s.%s", recv, name)), nil
 }

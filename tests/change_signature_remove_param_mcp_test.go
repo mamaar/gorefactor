@@ -143,7 +143,7 @@ func TestChangeSignature_RemoveParamRefusals(t *testing.T) {
 		{
 			name:     "body uses the parameter",
 			target:   "func f(a, b int) int { return a + b }",
-			use:      "func A() int { return f(1, 2) }",
+			use:      "func A(x int) int { return f(1, x) }",
 			remain:   []map[string]any{param("a", "int")},
 			contains: []string{"f.go:3", "b"},
 		},
@@ -233,6 +233,8 @@ func TestChangeSignature_RemoveParamRefusals(t *testing.T) {
 
 const removeParamIface = "package p\n\ntype Runner interface{ Run(n, m int) int }\n\nfunc Use(r Runner) int { return r.Run(1, 2) }\n"
 
+const removeParamVariableIface = "package p\n\ntype Runner interface{ Run(n, m int) int }\n\nfunc Use(r Runner, m int) int { return r.Run(1, m) }\n"
+
 func TestChangeSignature_RemoveParamOnInterfaceMethodUpdatesImplementationsAndCalls(t *testing.T) {
 	dir := writeInlineWorkspace(t, map[string]string{
 		"p/iface.go": removeParamIface,
@@ -255,7 +257,7 @@ func TestChangeSignature_RemoveParamOnInterfaceMethodUpdatesImplementationsAndCa
 func TestChangeSignature_RemoveParamRefusesWhenImplementationBodyUsesIt(t *testing.T) {
 	a := "package p\n\ntype A struct{}\n\nfunc (A) Run(n, m int) int { return n }\n"
 	b := "package p\n\ntype B struct{}\n\nfunc (B) Run(n, m int) int { return n + m }\n"
-	dir := writeInlineWorkspace(t, map[string]string{"p/iface.go": removeParamIface, "p/a.go": a, "p/b.go": b})
+	dir := writeInlineWorkspace(t, map[string]string{"p/iface.go": removeParamVariableIface, "p/a.go": a, "p/b.go": b})
 
 	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
 	defer sess.Close()
@@ -273,7 +275,7 @@ func TestChangeSignature_RemoveParamRefusesWhenImplementationBodyUsesIt(t *testi
 		}
 	}
 
-	assertFileUnchanged(t, dir, "p/iface.go", removeParamIface)
+	assertFileUnchanged(t, dir, "p/iface.go", removeParamVariableIface)
 	assertFileUnchanged(t, dir, "p/a.go", a)
 	assertFileUnchanged(t, dir, "p/b.go", b)
 }
@@ -348,7 +350,7 @@ func TestChangeSignature_ImplementationInTestFileIsRewrittenAndChecked(t *testin
 	})
 	t.Run("body use refused", func(t *testing.T) {
 		b := "package p\n\ntype B struct{}\n\nfunc (B) Run(n, m int) int { return n + m }\n"
-		dir := writeInlineWorkspace(t, map[string]string{"p/iface.go": removeParamIface, "p/a.go": a, "p/b_test.go": b})
+		dir := writeInlineWorkspace(t, map[string]string{"p/iface.go": removeParamVariableIface, "p/a.go": a, "p/b_test.go": b})
 
 		sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
 		defer sess.Close()

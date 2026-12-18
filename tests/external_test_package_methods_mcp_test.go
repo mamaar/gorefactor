@@ -20,7 +20,7 @@ func externalTestMethodWorkspace(t *testing.T, libDecls string) string {
 			"type saver interface{ keep(n, unused int) }\n\n" +
 			"type disk struct{}\n\nfunc (disk) keep(n, unused int) {}\n\n" +
 			"var _ io.Writer = (*env)(nil)\n\n" +
-			"func TestP(t *testing.T) {\n\tp.P()\n\n\te := &env{}\n\te.save(\"kari\", 1)\n\te.used(\"kari\")\n\n\tvar s saver = disk{}\n\ts.keep(1, 2)\n}\n",
+			"func TestP(t *testing.T) {\n\tp.P()\n\n\te := &env{}\n\te.save(\"kari\", 1)\n\te.used(\"kari\")\n\te.used(\"ola\")\n\n\tvar s saver = disk{}\n\ts.keep(1, 2)\n}\n",
 	})
 }
 

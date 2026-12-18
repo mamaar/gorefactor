@@ -152,7 +152,7 @@ func (r *sameArgumentsRun) addCall(v *analysis.View, key declKey, fn *gotypes.Fu
 		arg := ast.Unparen(site.Call.Args[i])
 
 		id, ok := arg.(*ast.Ident)
-		if ok && slices.Contains(uses, id) {
+		if ok && slices.Contains(uses, id) && keepsValue(r.indexOf(v), decl.Decl, name, decl.Pkg.TypesInfo.Defs[name]) {
 			continue // a recursive call that hands the parameter on
 		}
 
@@ -180,7 +180,8 @@ func (a *sameArgument) add(call token.Pos, arg ast.Expr, constant string) {
 	}
 }
 
-// argumentConstant identifies the constant or nil arg passes, or returns "".
+// argumentConstant identifies the constant, with its type, or nil arg passes, or
+// returns "".
 func argumentConstant(info *gotypes.Info, arg ast.Expr) string {
 	tv := info.Types[arg]
 
@@ -188,7 +189,7 @@ func argumentConstant(info *gotypes.Info, arg ast.Expr) string {
 	case tv.IsNil():
 		return "nil"
 	case tv.Value != nil:
-		return tv.Value.Kind().String() + " " + tv.Value.ExactString()
+		return tv.Value.Kind().String() + " " + tv.Value.ExactString() + " " + gotypes.TypeString(tv.Type, nil)
 	}
 
 	return ""

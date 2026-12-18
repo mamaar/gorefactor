@@ -21,9 +21,9 @@ func (op *ChangeSignatureOperation) changesReturns() bool {
 	return op.NewReturnPosition >= 0 || op.RemovedReturnIndex >= 0
 }
 
-// returnTargets returns the functions whose results change: the target and,
+// changedFuncs returns the functions whose signature changes: the target and,
 // with propagate, the interface methods and implementations that change with it.
-func (op *ChangeSignatureOperation) returnTargets(
+func (op *ChangeSignatureOperation) changedFuncs(
 	pkg *pkgtypes.Package, file *pkgtypes.File,
 	typeName, methodName string, isIface bool, members []*gotypes.Func,
 ) ([]*gotypes.Func, error) {
@@ -34,7 +34,7 @@ func (op *ChangeSignatureOperation) returnTargets(
 
 		target, err = methodObject(pkg, file, typeName, methodName)
 		if err != nil {
-			return nil, fmt.Errorf("return targets: %w", err)
+			return nil, fmt.Errorf("changed funcs: %w", err)
 		}
 	} else {
 		decl := op.findFunction(file, op.FunctionName)
@@ -44,7 +44,7 @@ func (op *ChangeSignatureOperation) returnTargets(
 	}
 
 	if target == nil {
-		return nil, fmt.Errorf("%s: no type information for %s; its results cannot be changed by object identity", op.subcommandName(), op.FunctionName)
+		return nil, fmt.Errorf("%s: no type information for %s; it cannot be changed by object identity", op.subcommandName(), op.FunctionName)
 	}
 
 	return append([]*gotypes.Func{target}, members...), nil
