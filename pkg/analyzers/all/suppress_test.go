@@ -25,6 +25,12 @@ type T struct{}
 
 func (t *T) ready() bool { return t != nil }
 
+func (x *T) GetSize() int { return 0 }
+
+func fresh(ctx context.Context) { _ = context.TODO() }
+
+var errClosed = errors.New("Closed.")
+
 func work() error { return errors.New("x") }
 
 func env(isProd bool) { env(isProd) }

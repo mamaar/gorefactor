@@ -75,3 +75,35 @@ func TestLint_UnknownAnalyzerListsTheValidNames(t *testing.T) {
 		t.Fatalf("got %s, want an error naming the valid analyzers", errText(res))
 	}
 }
+
+func TestLint_RenameHintsAreCallsThatSucceed(t *testing.T) {
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), writeInlineWorkspace(t, map[string]string{
+		"go.mod":      "module example.com/lint\n\ngo 1.22\n",
+		"a/a.go":      "package a\n\ntype Store interface{ GetSize() int }\n\ntype Mem struct{}\n\nfunc (Mem) GetSize() int { return 0 }\nfunc (Mem) GetCap() int { return 0 }\n",
+		"a/a_test.go": "package a\n\ntype fake struct{}\n\nfunc (fake) GetFake() int { return 0 }\n",
+	}))
+	defer sess.Close()
+
+	out := callJSON(t, sess, "lint", map[string]any{"analyzers": []string{"getterprefix"}})
+
+	findings := out["findings"].([]any)
+	if len(findings) != 3 {
+		t.Fatalf("got %v, want findings for GetSize, GetCap and GetFake", findings)
+	}
+
+	for _, f := range findings {
+		_, hint, _ := strings.Cut(f.(map[string]any)["message"].(string), "rename_method ")
+
+		var args map[string]any
+
+		err := json.Unmarshal([]byte(hint), &args)
+		if err != nil {
+			t.Fatalf("%v: %v", f, err)
+		}
+
+		res := callTool(t, sess, "rename_method", args)
+		if res.IsError {
+			t.Errorf("rename_method %v: %s", args, errText(res))
+		}
+	}
+}

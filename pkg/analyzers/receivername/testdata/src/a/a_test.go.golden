@@ -1,0 +1,11 @@
+package a
+
+func (i InTests) Two() {} // want `receiver x of InTests.Two should be i`
+
+func (i InTests) Three() {} // want `receiver x of InTests.Three should be i`
+
+type onlyInTests struct{}
+
+func (o onlyInTests) One() {}
+
+func (o onlyInTests) Two() {} // want `receiver x of onlyInTests.Two should be o`

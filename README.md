@@ -56,9 +56,10 @@ configuration, or that of the file asked from if the host's leaves it out.
 
 ## Linter
 
-`gorefactor-lint ./...` runs the analyzers behind the `detect_*` tools with their default options, outside the MCP
-server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the suggested fixes. The `lint`
-tool reports the same findings inside the server, except in cgo files, where `nilnil` and `nilreceiver` report only there.
+`gorefactor-lint ./...` runs the analyzers behind the `detect_*` tools with their default options, and those listed
+below, outside the MCP server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the
+suggested fixes. The `lint` tool reports the same findings inside the server, except in cgo files, where `nilnil`,
+`nilreceiver` and those listed below report only there.
 
 `//nolint` or `//nolint:errorwrap,nilnil` keeps findings out, by the rules of golangci-lint: on the line of the finding,
 or above a statement, declaration or package clause for everything in it. `//nolint:gorefactor` names all analyzers. The
@@ -77,6 +78,15 @@ linters:
       gorefactor:
         type: module
 ```
+
+These have no `detect_*` tool of their own:
+
+| Analyzer | Reports | Fix |
+|----------|---------|-----|
+| `ctxbackground` | `context.Background()` or `context.TODO()` in a function with a `context.Context` parameter | Use the parameter, or `context.WithoutCancel` of it where the code may run after a cancellation |
+| `errmsgstyle` | Error strings that are capitalized, end with punctuation or start with "failed to" | Rewrite the string; "failed to" goes only if the message wraps its cause |
+| `getterprefix` | Getters named `GetX` | The message holds the `rename_method` call |
+| `receivername` | Receivers named differently than in the type's other methods | Rename to the most common name |
 
 A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus its line in `pkg/analyzers/all`.
 
