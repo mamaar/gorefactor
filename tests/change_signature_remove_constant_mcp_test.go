@@ -77,6 +77,16 @@ func TestChangeSignature_RemoveParamPutsTheConstantOfEveryCallInTheBody(t *testi
 			[]string{"s := \"a\"", "f(n - len(s))", "\tf(3)\n"}, "",
 		},
 		{
+			"literal next to literals", "func g(...string) {}\n\nfunc f(x, q string) {\n\tg(\"?\"+q, x+q+\"b\"+q, q+x+q)\n\tg(\"a\"+\"b\", \"a\"+\n\t\tq)\n}" + use + "\tf(\"c\", \"q=1\")\n}\n",
+			[]map[string]any{param("x", "string")},
+			[]string{`g("?q=1", x+"q=1bq=1", "q=1"+x+"q=1")`, "g(\"a\"+\"b\", \"a\"+\n\t\t\"q=1\")"}, "",
+		},
+		{
+			"named constant next to a literal", "const c = \"c\"\n\nfunc f(q string) string { return \"?\" + q }" + use + "\tf(c)\n}\n",
+			nil,
+			[]string{`return "?" + c`}, "",
+		},
+		{
 			"operator expression", "const a, b = true, false\n\nfunc g(bool) {}\n\nfunc f(v bool) bool { g(v); return !v }" + use + "\tf(a || b)\n}\n",
 			nil,
 			[]string{"g(a || b)", "return !(a || b)"}, "",

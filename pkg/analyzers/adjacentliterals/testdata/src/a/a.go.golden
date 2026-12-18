@@ -1,0 +1,46 @@
+package a
+
+const name = "n"
+
+const joined = "ab" // want `adjacent string literals: write "ab"`
+
+func chains(x string) []string {
+	return []string{
+		"ab" + x,        // want `write "ab"`
+		x + "ab",        // want `write "ab"`
+		x + "abc",       // want `write "abc"`
+		"ab" + x + "cd", // want `write "ab"` `write "cd"`
+		x + ("ab") + x,  // want `write "ab"`
+		id("ab") + "cd", // want `write "ab"` `write "cd"`
+		"a" + name + "b",
+		"a" + x + "b",
+	}
+}
+
+func spelling() []string {
+	return []string{
+		"\x41\n\u00e9\"", // want `write "\\x41\\n\\u00e9\\""`
+		`\d"x"`,          // want "write `.d\"x\"`"
+		`\dx`,            // want "write `.dx`"
+		"\\d\"\n",        // want `write "\\\\d\\"\\n"`
+		"\\d`",           // want "write \"..d`\""
+		"\xe2\x82\xac",   // want `write "\\xe2\\x82\\xac"`
+	}
+}
+
+func deliberate() []string {
+	return []string{
+		"a" +
+			"b",
+		"ab" + // want `write "ab"`
+			"c",
+		`a
+b` + "c",
+		"a" + /* why */ "b",
+		"a" + "b", //nolint:adjacentliterals // kept apart
+	}
+}
+
+func id(s string) string { return s }
+
+var sum = 1 + 2

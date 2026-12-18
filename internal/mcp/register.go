@@ -26,6 +26,7 @@ func RegisterAllTools(s *mcpsdk.Server, state *MCPServer) {
 	registerDeleteTools(s, state)
 	registerFixTools(s, state)
 	registerLintTools(s, state)
+	registerAdjacentLiteralsTools(s, state)
 	registerTouchTools(s, state)
 	registerMutationTools(s, state)
 }

@@ -4,6 +4,7 @@ package all
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/mamaar/gorefactor/pkg/analyzers/adjacentliterals"
 	"github.com/mamaar/gorefactor/pkg/analyzers/booleanbranch"
 	"github.com/mamaar/gorefactor/pkg/analyzers/boolparam"
 	"github.com/mamaar/gorefactor/pkg/analyzers/boolsimplify"
@@ -32,6 +33,7 @@ import (
 // Analyzers is the list that the MCP server and gorefactor-lint run, and the
 // golangci-lint plugin without those that require module.Analyzer.
 var Analyzers = []*analysis.Analyzer{
+	adjacentliterals.Analyzer,
 	booleanbranch.Analyzer,
 	boolparam.Analyzer,
 	boolsimplify.Analyzer,

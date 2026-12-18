@@ -170,6 +170,8 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 | `fix_early_returns` | Invert those conditionals so the happy path is no longer nested |
 | `detect_redundant_negations` | Find negated boolean expressions that De Morgan's laws would simplify |
 | `fix_redundant_negations` | Simplify those negations where doing so strictly reduces the `!` count |
+| `detect_adjacent_string_literals` | Find string literals concatenated on one line (`"a"+"b"`, `x+"a"+"b"`) that one literal could spell; those split over several lines are left alone |
+| `fix_adjacent_string_literals` | Join them into one literal of the same value |
 | `detect_improper_error_wrapping` | Find improperly wrapped errors |
 | `fix_error_wrapping` | Auto-fix error wrapping. `exclude_functions` and `exclude_sites` (`file:line`) leave functions and single lines alone |
 | `detect_missing_context_params` | Find functions that should accept `context.Context` |

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/ast/edge"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
 	pkgtypes "github.com/mamaar/gorefactor/pkg/types"
 )
@@ -45,6 +46,7 @@ type bodyConstant struct {
 	names    []string // what text refers to by name
 	imports  []string // the paths of the packages it names
 	operator bool     // text is a unary or binary expression
+	literal  bool     // text is a string literal
 	typ      gotypes.Type
 }
 
@@ -213,10 +215,7 @@ func (op *ChangeSignatureOperation) writeConstant(
 		}
 
 		if replaceable {
-			for _, u := range uses {
-				plan.Changes = append(plan.Changes, p.replaceUse(ws, u, c))
-			}
-
+			plan.Changes = append(plan.Changes, p.replaceUses(ws, uses, c)...)
 			op.keepImports(p.decl.File, c.imports)
 
 			return ""
@@ -297,6 +296,9 @@ func constantFor(ws *pkgtypes.Workspace, d *funcDecl, a removedArg) (c bodyConst
 		return c, false
 	}
 
+	lit, isLit := a.expr.(*ast.BasicLit)
+	c.literal = isLit && lit.Kind == token.STRING
+
 	c.text = text
 	if !tv.IsNil() {
 		c.typ = gotypes.Default(tv.Type)
@@ -365,6 +367,95 @@ func takesConstant(u analysis.ValueUse, typ gotypes.Type) bool {
 	}
 
 	return false
+}
+
+// replaceUses returns the changes that put c in place of uses, joined with the
+// string literals next to it.
+func (p removedParam) replaceUses(ws *pkgtypes.Workspace, uses []analysis.ValueUse, c bodyConstant) []pkgtypes.Change {
+	var changes []pkgtypes.Change
+
+	joined := make(map[ast.Expr]bool)
+
+	if c.literal {
+		for _, r := range p.joinedLiterals(ws, uses, c) {
+			start, _ := nodeOffsets(ws, r.Literals[0])
+			_, end := nodeOffsets(ws, r.Literals[len(r.Literals)-1])
+
+			changes = append(changes, pkgtypes.Change{
+				File: p.decl.File.Path, Start: start, End: end, OldText: string(p.decl.File.OriginalContent[start:end]), NewText: r.Text,
+				Description: fmt.Sprintf("Replace parameter %s with the constant every call passes, joined with the literals next to it", p.ident.Name),
+			})
+
+			for _, l := range r.Literals {
+				joined[l] = true
+			}
+		}
+	}
+
+	for _, u := range uses {
+		if !joined[u.Ident] {
+			changes = append(changes, p.replaceUse(ws, u, c))
+		}
+	}
+
+	return changes
+}
+
+// joinedLiterals returns the runs of string literals that uses become part of
+// when the literal c takes their place.
+func (p removedParam) joinedLiterals(ws *pkgtypes.Workspace, uses []analysis.ValueUse, c bodyConstant) []srctext.LiteralRun {
+	content := p.decl.File.OriginalContent
+	replaced := func(e ast.Expr) bool {
+		return slices.ContainsFunc(uses, func(u analysis.ValueUse) bool { return u.Ident == e })
+	}
+
+	literal := func(e ast.Expr) string {
+		if replaced(e) {
+			return c.text
+		}
+
+		lit, ok := e.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return ""
+		}
+
+		return srctext.ExprText(ws.FileSet, content, lit)
+	}
+
+	var runs []srctext.LiteralRun
+
+	seen := make(map[*ast.BinaryExpr]bool)
+
+	for _, u := range uses {
+		sum := concatenationOf(u)
+		if sum == nil || seen[sum] {
+			continue
+		}
+
+		seen[sum] = true
+
+		for _, r := range srctext.LiteralRuns(ws.FileSet, content, sum, literal) {
+			if slices.ContainsFunc(r.Literals, replaced) {
+				runs = append(runs, r)
+			}
+		}
+	}
+
+	return runs
+}
+
+// concatenationOf returns the outermost + that u is an operand of, or nil.
+func concatenationOf(u analysis.ValueUse) *ast.BinaryExpr {
+	var outermost *ast.BinaryExpr
+
+	for cur := u.Cursor.Parent(); ; cur = cur.Parent() {
+		sum, ok := cur.Node().(*ast.BinaryExpr)
+		if !ok || sum.Op != token.ADD {
+			return outermost
+		}
+
+		outermost = sum
+	}
 }
 
 func (p removedParam) replaceUse(ws *pkgtypes.Workspace, u analysis.ValueUse, c bodyConstant) pkgtypes.Change {

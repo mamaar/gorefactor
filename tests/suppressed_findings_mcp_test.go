@@ -22,6 +22,8 @@ func work() error { return nil }
 
 func negated(a, b bool) bool { return !(!a && !b) }
 
+func joined() string { return "a" + "b" }
+
 func branches(s string) int {
 	isA := s == "a"
 	isB := s == "b"
@@ -79,6 +81,7 @@ func TestFixers_SkipGeneratedFilesAndFixTheRest(t *testing.T) {
 	for _, tool := range []string{
 		"fix_if_init_assignments", "fix_error_wrapping", "fix_boolean_branching", "fix_deep_if_else_chains",
 		"fix_switchable_if_chains", "fix_early_returns", "fix_redundant_negations",
+		"fix_adjacent_string_literals",
 	} {
 		t.Run(tool, func(t *testing.T) {
 			t.Parallel()

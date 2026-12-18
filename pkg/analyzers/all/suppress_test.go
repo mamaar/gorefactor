@@ -31,6 +31,8 @@ func fresh(ctx context.Context) { _ = context.TODO() }
 
 func Sort(stable bool) {}
 
+func joined() string { return "a" + "b" }
+
 type shape interface{ ready() bool }
 
 func measure(s shape) bool { return s.ready() }
