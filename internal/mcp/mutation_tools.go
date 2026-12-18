@@ -108,12 +108,13 @@ type MutationRunInput struct {
 	OwnTestsOnly bool   `json:"own_tests_only,omitempty" jsonschema:"do not try what a package's own tests miss with the tests of packages that import it (faster)"`
 	Isolate      bool   `json:"isolate,omitempty" jsonschema:"one process per mutant, for tests that depend on global state (slower)"`
 	Parallel     int    `json:"parallel,omitempty" jsonschema:"test processes at a time (default half the CPUs); 1 for tests that share files or ports"`
+	TestSeconds  int    `json:"test_seconds,omitempty" jsonschema:"time the tests of one folder may take for one mutant (default 5); the slowest are left out, so raise it to settle undecided mutants"`
 	WaitSeconds  int    `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the job to finish before returning its progress (default 30)"`
 }
 
 type MutationReportInput struct {
 	Job      string `json:"job,omitempty" jsonschema:"job ID (default: the latest)"`
-	Status   string `json:"status,omitempty" jsonschema:"survived (default), uncovered, killed, timeout, unsupported, ignored or pending"`
+	Status   string `json:"status,omitempty" jsonschema:"survived (default), undecided (slow tests left out), uncovered, killed, timeout, unsupported, ignored or pending"`
 	Package  string `json:"package,omitempty" jsonschema:"only mutants of this package"`
 	File     string `json:"file,omitempty" jsonschema:"only mutants of this file, relative to the workspace root"`
 	Function string `json:"function,omitempty" jsonschema:"only mutants of this function: Name, or Type.Method"`
@@ -283,7 +284,8 @@ func mutationJobFor(state *MCPServer, in MutationRunInput) (*mutationJob, string
 		return nil, "", fmt.Errorf("no mutants in scope%s", skippedNote(plan.Skipped))
 	}
 
-	job, stopped := state.mutation.start(root, plan, mutation.Options{Parallel: max(in.Parallel, 0), OwnTests: in.OwnTestsOnly, Isolate: in.Isolate})
+	job, stopped := state.mutation.start(root, plan, mutation.Options{Parallel: max(in.Parallel, 0), OwnTests: in.OwnTestsOnly, Isolate: in.Isolate,
+		TestTime: time.Duration(max(in.TestSeconds, 0)) * time.Second})
 
 	return job, stopped, nil
 }
@@ -383,6 +385,10 @@ func summarizeMutation(job *mutationJob) *MutationSummary {
 
 		if countMutants(report, mutation.Survived) == 0 {
 			out.Next = "no mutant survived"
+			if countMutants(report, mutation.Undecided) > 0 {
+				out.Next += "; run the undecided ones again with a higher test_seconds"
+			}
+
 			if countMutants(report, mutation.Uncovered) > 0 {
 				out.Next += "; call mutation_report with status uncovered for code no test reaches"
 			}
@@ -415,7 +421,7 @@ func reportMutants(state *MCPServer, job *mutationJob, in MutationReportInput) (
 	status := mutation.Status(cmp.Or(in.Status, string(mutation.Survived)))
 
 	valid := []mutation.Status{
-		mutation.Survived, mutation.Uncovered, mutation.Killed, mutation.TimedOut, mutation.Unsupported, mutation.Equivalent, mutation.Pending,
+		mutation.Survived, mutation.Undecided, mutation.Uncovered, mutation.Killed, mutation.TimedOut, mutation.Unsupported, mutation.Equivalent, mutation.Pending,
 	}
 	if !slices.Contains(valid, status) {
 		return nil, fmt.Errorf("unknown status %q, want one of %q", in.Status, valid)

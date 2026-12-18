@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 )
@@ -304,5 +305,20 @@ func TestPlan_PackageThatUsesTheNameOfTheSwitches(t *testing.T) {
 
 	if len(plan.Mutants) == 0 || len(plan.Skipped) > 0 {
 		t.Errorf("%d mutants, skipped %q", len(plan.Mutants), plan.Skipped)
+	}
+}
+
+func TestRun_MutantWithTestsLeftOutIsUndecided(t *testing.T) {
+	t.Parallel()
+
+	scope := Scope{Function: "FromOutside"}
+
+	for limit, want := range map[time.Duration]Status{time.Nanosecond: Undecided, 0: Killed} {
+		report := runScope(t, scope, Options{TestTime: limit})
+
+		i := slices.IndexFunc(report.Results, func(r Result) bool { return r.Operator == FlipComparison })
+		if got := report.Results[i]; got.Status != want {
+			t.Errorf("with %v for tests: %s by %q, want %s", limit, got.Status, got.KilledBy, want)
+		}
 	}
 }
