@@ -239,3 +239,10 @@ func (r *T) GetX() int {
 		t.Fatalf("got %+v, want none", results[0])
 	}
 }
+
+func TestCodeIsTheSourceLineDespiteLineDirective(t *testing.T) {
+	results := run(t, "//line other.go:100\npackage testpkg\n\ntype T struct{}\n\nfunc (t *T) M() bool {\n\treturn t == nil\n}\n")
+	if len(results) != 1 || results[0].Code != "return t == nil" {
+		t.Fatalf("results = %+v, want one with code %q", results, "return t == nil")
+	}
+}

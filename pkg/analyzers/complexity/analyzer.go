@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"reflect"
 	"sort"
 
 	"golang.org/x/tools/go/analysis"
@@ -47,13 +48,8 @@ func WithMinComplexity(n int) Option {
 	return func(c *config) { c.minComplexity = n }
 }
 
-var Analyzer = &analysis.Analyzer{
-	Name:             "complexity",
-	RunDespiteErrors: true,
-	Doc:              "analyzes cyclomatic and cognitive complexity of functions",
-	Run:              makeRun(config{minComplexity: 10}),
-	Requires:         []*analysis.Analyzer{inspect.Analyzer},
-}
+// Analyzer is the complexity analyzer with default options.
+var Analyzer = NewAnalyzer()
 
 // NewAnalyzer creates a configured complexity analyzer.
 func NewAnalyzer(opts ...Option) *analysis.Analyzer {
@@ -66,6 +62,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "complexity",
 		RunDespiteErrors: true,
 		Doc:              "analyzes cyclomatic and cognitive complexity of functions",
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
 		Requires:         []*analysis.Analyzer{inspect.Analyzer},
 	}

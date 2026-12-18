@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -95,13 +96,8 @@ func WithMinElseLines(n int) Option {
 	return func(c *config) { c.minElseLines = n }
 }
 
-var Analyzer = &analysis.Analyzer{
-	Name:             "deepifelse",
-	RunDespiteErrors: true,
-	Doc:              "detects nested if-else chains that should use early returns (guard clauses)",
-	Run:              makeRun(config{maxNesting: 2, minElseLines: 3}),
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
-}
+// Analyzer is the deepifelse analyzer with default options.
+var Analyzer = NewAnalyzer()
 
 // NewAnalyzer creates a configured analyzer.
 func NewAnalyzer(opts ...Option) *analysis.Analyzer {
@@ -114,6 +110,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "deepifelse",
 		RunDespiteErrors: true,
 		Doc:              "detects nested if-else chains that should use early returns (guard clauses)",
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
 		Requires:         []*analysis.Analyzer{filedata.Analyzer},
 	}
@@ -137,8 +134,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			pos := pass.Fset.Position(file.Pos())
-			w := &walker{pass: pass, cfg: cfg, content: fd.Content[pos.Filename]}
+			w := &walker{pass: pass, cfg: cfg, content: fd.Content[file]}
 			w.walkFile(file)
 			results = append(results, w.results...)
 		}

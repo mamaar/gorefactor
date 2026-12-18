@@ -19,6 +19,7 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"reflect"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -116,13 +117,7 @@ func WithPatterns(patterns ...Pattern) Option {
 }
 
 // Analyzer is the default-configured analyzer.
-var Analyzer = &analysis.Analyzer{
-	Name:             "earlyreturn",
-	RunDespiteErrors: true,
-	Doc:              "detects conditionals that should be inverted into early-return guard clauses",
-	Run:              makeRun(defaultConfig()),
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
-}
+var Analyzer = NewAnalyzer()
 
 // NewAnalyzer creates a configured analyzer.
 func NewAnalyzer(opts ...Option) *analysis.Analyzer {
@@ -135,6 +130,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "earlyreturn",
 		RunDespiteErrors: true,
 		Doc:              "detects conditionals that should be inverted into early-return guard clauses",
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
 		Requires:         []*analysis.Analyzer{filedata.Analyzer},
 	}
@@ -146,8 +142,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			pos := pass.Fset.Position(file.Pos())
-			w := &walker{pass: pass, cfg: cfg, content: fd.Content[pos.Filename]}
+			w := &walker{pass: pass, cfg: cfg, content: fd.Content[file]}
 			w.walkFile(file)
 			results = append(results, w.results...)
 		}

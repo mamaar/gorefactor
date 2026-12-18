@@ -16,7 +16,6 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	wsanalysis "github.com/mamaar/gorefactor/pkg/analysis"
-	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	wstypes "github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -395,17 +394,9 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 		},
 	}
 
-	// Build file content map for filedata.
-	fd := &filedata.Data{Content: make(map[string][]byte)}
-	for _, f := range u.files {
-		fd.Content[f.Path] = f.OriginalContent
-	}
-
 	// Pre-compute results for required analyzers.
 	for _, req := range a.Requires {
 		switch {
-		case req == filedata.Analyzer:
-			pass.ResultOf[req] = fd
 		case req.Name == "inspect":
 			// One inspector per unit: typeindex rejects results built on a different one.
 			key := resultKey{u, req}

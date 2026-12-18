@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"reflect"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -75,6 +76,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "booleanbranch",
 		RunDespiteErrors: true,
 		Doc:              "detects intermediate boolean variables used for branching that should be switch statements instead",
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Requires:         []*analysis.Analyzer{filedata.Analyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
 			return run(pass, cfg)
@@ -87,9 +89,7 @@ func run(pass *analysis.Pass, cfg *config) ([]*Result, error) {
 	var results []*Result
 
 	for _, file := range pass.Files {
-		pos := pass.Fset.Position(file.Pos())
-		content := fd.Content[pos.Filename]
-		results = append(results, analyzeFile(pass, file, content, cfg)...)
+		results = append(results, analyzeFile(pass, file, fd.Content[file], cfg)...)
 	}
 
 	return results, nil

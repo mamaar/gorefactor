@@ -30,6 +30,7 @@ package boolsimplify
 import (
 	"go/ast"
 	"go/token"
+	"reflect"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -78,13 +79,7 @@ func WithMinReduction(n int) Option {
 const doc = "removes negations that De Morgan's laws can push inwards, where that leaves fewer negations"
 
 // Analyzer is the default-configured analyzer.
-var Analyzer = &analysis.Analyzer{
-	Name:             "boolsimplify",
-	RunDespiteErrors: true,
-	Doc:              doc,
-	Run:              makeRun(defaultConfig()),
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
-}
+var Analyzer = NewAnalyzer()
 
 // NewAnalyzer creates a configured analyzer.
 func NewAnalyzer(opts ...Option) *analysis.Analyzer {
@@ -97,6 +92,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "boolsimplify",
 		RunDespiteErrors: true,
 		Doc:              doc,
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
 		Requires:         []*analysis.Analyzer{filedata.Analyzer},
 	}
@@ -108,8 +104,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			pos := pass.Fset.Position(file.Pos())
-			w := &walker{pass: pass, cfg: cfg, content: fd.Content[pos.Filename]}
+			w := &walker{pass: pass, cfg: cfg, content: fd.Content[file]}
 			w.walkFile(file)
 			results = append(results, w.results...)
 		}

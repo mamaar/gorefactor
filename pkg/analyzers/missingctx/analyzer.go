@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"go/ast"
 	"go/token"
+	"reflect"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -27,6 +28,7 @@ var Analyzer = &analysis.Analyzer{
 	Name:             "missingctx",
 	RunDespiteErrors: true,
 	Doc:              "detects functions that should accept ctx context.Context but create context internally",
+	ResultType:       reflect.TypeFor[[]*Result](),
 	Run:              run,
 	Requires:         []*analysis.Analyzer{filedata.Analyzer},
 }
@@ -36,9 +38,7 @@ func run(pass *analysis.Pass) (any, error) {
 	var results []*Result
 
 	for _, file := range pass.Files {
-		pos := pass.Fset.Position(file.Pos())
-		content := fd.Content[pos.Filename]
-		results = append(results, analyzeFile(pass, file, content)...)
+		results = append(results, analyzeFile(pass, file, fd.Content[file])...)
 	}
 
 	return results, nil

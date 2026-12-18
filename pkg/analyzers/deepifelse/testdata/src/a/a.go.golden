@@ -1,0 +1,33 @@
+package a
+
+import "errors"
+
+func f(a, b, c bool) error {
+	if !a {
+		work()
+		work()
+		return errors.New("no a")
+	}
+	// want `deep if-else chain \(depth 3\) should use early returns`
+	if !b {
+		work()
+		work()
+		return errors.New("no b")
+	}
+	if c {
+		work()
+		return nil
+	}
+	work()
+	work()
+	return errors.New("no c")
+}
+
+func shallow(a bool) error {
+	if a {
+		return nil
+	}
+	return errors.New("no a")
+}
+
+func work() {}

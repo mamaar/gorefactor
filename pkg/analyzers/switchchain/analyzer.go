@@ -47,6 +47,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"reflect"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -137,13 +138,8 @@ func defaultConfig() config {
 	}
 }
 
-var Analyzer = &analysis.Analyzer{
-	Name:             "switchchain",
-	RunDespiteErrors: true,
-	Doc:              "detects if-else chains that should be switch statements",
-	Run:              makeRun(defaultConfig()),
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
-}
+// Analyzer is the switchchain analyzer with default options.
+var Analyzer = NewAnalyzer()
 
 // NewAnalyzer creates a configured analyzer.
 func NewAnalyzer(opts ...Option) *analysis.Analyzer {
@@ -156,6 +152,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Name:             "switchchain",
 		RunDespiteErrors: true,
 		Doc:              "detects if-else chains that should be switch statements",
+		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
 		Requires:         []*analysis.Analyzer{filedata.Analyzer},
 	}
@@ -188,8 +185,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			pos := pass.Fset.Position(file.Pos())
-			w := &walker{pass: pass, cfg: cfg, content: fd.Content[pos.Filename], file: file}
+			w := &walker{pass: pass, cfg: cfg, content: fd.Content[file], file: file}
 			w.walkFile(file)
 			results = append(results, w.results...)
 		}

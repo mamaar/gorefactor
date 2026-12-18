@@ -1,24 +1,23 @@
-// Package filedata provides a pass-through analyzer that makes raw file
-// content available to downstream analyzers via pass.ResultOf.
-//
-// The runner pre-populates the result with a *Data value containing
-// per-file byte slices sourced from the workspace.
+// Package filedata provides an analyzer that makes raw file content available
+// to downstream analyzers via pass.ResultOf.
 package filedata
 
 import (
+	"fmt"
+	"go/ast"
 	"reflect"
 
 	"golang.org/x/tools/go/analysis"
 )
 
-// Data holds raw file content indexed by the filename registered in token.FileSet.
+// Data holds the raw content of a pass's files.
 type Data struct {
-	// Content maps token.Position.Filename → raw bytes.
-	Content map[string][]byte
+	// Content is keyed by file, not name: a //line directive changes the name
+	// token.FileSet.Position reports.
+	Content map[*ast.File][]byte
 }
 
-// Analyzer is a placeholder required by downstream analyzers so the runner
-// can inject file content via pass.ResultOf[filedata.Analyzer].
+// Analyzer reads each file of the pass through pass.ReadFile.
 var Analyzer = &analysis.Analyzer{
 	Name:             "filedata",
 	RunDespiteErrors: true,
@@ -28,7 +27,18 @@ var Analyzer = &analysis.Analyzer{
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	// In normal analysistest usage this returns empty data.
-	// The runner overrides this via pass.ResultOf.
-	return &Data{Content: make(map[string][]byte)}, nil
+	data := &Data{Content: make(map[*ast.File][]byte, len(pass.Files))}
+
+	for _, file := range pass.Files {
+		name := pass.Fset.File(file.FileStart).Name()
+
+		content, err := pass.ReadFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+
+		data.Content[file] = content
+	}
+
+	return data, nil
 }
