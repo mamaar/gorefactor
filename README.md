@@ -83,10 +83,13 @@ These have no `detect_*` tool of their own:
 
 | Analyzer | Reports | Fix |
 |----------|---------|-----|
+| `boolparam` | Exported functions with `bool` parameters | By hand: split the function or take an options struct |
 | `ctxbackground` | `context.Background()` or `context.TODO()` in a function with a `context.Context` parameter | Use the parameter, or `context.WithoutCancel` of it where the code may run after a cancellation |
 | `errmsgstyle` | Error strings that are capitalized, end with punctuation or start with "failed to" | Rewrite the string; "failed to" goes only if the message wraps its cause |
 | `getterprefix` | Getters named `GetX` | The message holds the `rename_method` call |
+| `paramcount` | Functions with more than 5 parameters; `-paramcount.max`, or `max_params` of `lint`, sets another limit | By hand |
 | `receivername` | Receivers named differently than in the type's other methods | Rename to the most common name |
+| `resultcount` | Functions with more than 3 results; `-resultcount.max`, or `max_results` of `lint`, sets another limit | By hand |
 
 A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus its line in `pkg/analyzers/all`.
 

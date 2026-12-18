@@ -23,7 +23,7 @@ var lintFiles = map[string]string{
 	"go.mod":  "module example.com/lint\n\ngo 1.22\n",
 	"a/a.go":  "package a\n\nfunc F() (*int, error) {\n\tif err := g(); err != nil {\n\t\treturn nil, err\n\t}\n\treturn nil, nil\n}\n\nfunc g() error { return nil }\n",
 	"b/b.go":  "package b\n\nfunc F() (*int, error) {\n\treturn nil, nil\n}\n",
-	"a/ok.go": "package a\n",
+	"a/ok.go": "package a\n\nfunc two(a, b int) {}\n",
 }
 
 func TestLint_RunsTheRegistryAndNarrowsByAnalyzerAndPackage(t *testing.T) {
@@ -37,6 +37,7 @@ func TestLint_RunsTheRegistryAndNarrowsByAnalyzerAndPackage(t *testing.T) {
 		"all":         {nil, map[string]int{"errorwrap": 1, "ifinit": 1, "nilnil": 2}},
 		"by analyzer": {map[string]any{"analyzers": []string{"nilnil"}}, map[string]int{"nilnil": 2}},
 		"by package":  {map[string]any{"package": "example.com/lint/b"}, map[string]int{"nilnil": 1}},
+		"thresholds":  {map[string]any{"analyzers": []string{"paramcount", "resultcount"}, "max_params": 1, "max_results": 1}, map[string]int{"paramcount": 1, "resultcount": 2}},
 		"none found":  {map[string]any{"analyzers": []string{"envbool"}}, map[string]int{}},
 	}
 	for name, tt := range tests {

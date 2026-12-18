@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/mamaar/gorefactor/pkg/analyzers/signatures"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
@@ -45,7 +46,7 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 
-			owner := ownerOf(pass.TypesInfo.Defs[fn.Name].(*types.Func))
+			owner := signatures.Owner(pass.TypesInfo.Defs[fn.Name].(*types.Func)).Obj()
 			if methods[owner] == nil {
 				owners = append(owners, owner)
 			}
@@ -65,17 +66,6 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 
 	return nil, nil //nolint:nilnil // an analyzer without a result
-}
-
-func ownerOf(fn *types.Func) *types.TypeName {
-	t := types.Unalias(fn.Signature().Recv().Type())
-
-	ptr, ok := t.(*types.Pointer)
-	if ok {
-		t = types.Unalias(ptr.Elem())
-	}
-
-	return t.(*types.Named).Obj()
 }
 
 // commonName returns the name most methods use, the first one on a tie. Methods

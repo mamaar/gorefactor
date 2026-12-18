@@ -29,6 +29,10 @@ func (x *T) GetSize() int { return 0 }
 
 func fresh(ctx context.Context) { _ = context.TODO() }
 
+func Sort(stable bool) {}
+
+func wide(a, b, c, d, e, f int) (g, h, i, j int) { return }
+
 var errClosed = errors.New("Closed.")
 
 func work() error { return errors.New("x") }

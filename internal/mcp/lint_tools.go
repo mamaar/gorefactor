@@ -10,14 +10,18 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/all"
+	"github.com/mamaar/gorefactor/pkg/analyzers/paramcount"
+	"github.com/mamaar/gorefactor/pkg/analyzers/resultcount"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
 // --- lint ---
 
 type LintInput struct {
-	Analyzers []string `json:"analyzers,omitempty" jsonschema:"analyzer names to run (default: all); an unknown name errors with the valid names"`
-	Package   string   `json:"package,omitempty" jsonschema:"specific package to lint"`
+	Analyzers  []string `json:"analyzers,omitempty" jsonschema:"analyzer names to run (default: all); an unknown name errors with the valid names"`
+	Package    string   `json:"package,omitempty" jsonschema:"specific package to lint"`
+	MaxParams  int      `json:"max_params,omitempty" jsonschema:"parameters a function may have before paramcount reports it (default 5)"`
+	MaxResults int      `json:"max_results,omitempty" jsonschema:"results a function may have before resultcount reports it (default 3)"`
 }
 
 type LintFinding struct {
@@ -83,6 +87,16 @@ func lint(ws *types.Workspace, in LintInput) ([]LintFinding, []string, error) {
 		selected, err = analyzersNamed(in.Analyzers, all.Analyzers)
 		if err != nil {
 			return nil, nil, err
+		}
+	}
+
+	selected = slices.Clone(selected)
+	for i, a := range selected {
+		switch {
+		case a == paramcount.Analyzer && in.MaxParams > 0:
+			selected[i] = paramcount.NewAnalyzer(in.MaxParams)
+		case a == resultcount.Analyzer && in.MaxResults > 0:
+			selected[i] = resultcount.NewAnalyzer(in.MaxResults)
 		}
 	}
 

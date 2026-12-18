@@ -5,6 +5,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/booleanbranch"
+	"github.com/mamaar/gorefactor/pkg/analyzers/boolparam"
 	"github.com/mamaar/gorefactor/pkg/analyzers/boolsimplify"
 	"github.com/mamaar/gorefactor/pkg/analyzers/complexity"
 	"github.com/mamaar/gorefactor/pkg/analyzers/ctxbackground"
@@ -18,7 +19,9 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/missingctx"
 	"github.com/mamaar/gorefactor/pkg/analyzers/nilnil"
 	"github.com/mamaar/gorefactor/pkg/analyzers/nilreceiver"
+	"github.com/mamaar/gorefactor/pkg/analyzers/paramcount"
 	"github.com/mamaar/gorefactor/pkg/analyzers/receivername"
+	"github.com/mamaar/gorefactor/pkg/analyzers/resultcount"
 	"github.com/mamaar/gorefactor/pkg/analyzers/switchchain"
 )
 
@@ -26,6 +29,7 @@ import (
 // golangci-lint plugin run.
 var Analyzers = []*analysis.Analyzer{
 	booleanbranch.Analyzer,
+	boolparam.Analyzer,
 	boolsimplify.Analyzer,
 	complexity.Analyzer,
 	ctxbackground.Analyzer,
@@ -39,6 +43,8 @@ var Analyzers = []*analysis.Analyzer{
 	missingctx.Analyzer,
 	nilnil.Analyzer,
 	nilreceiver.Analyzer,
+	paramcount.Analyzer,
 	receivername.Analyzer,
+	resultcount.Analyzer,
 	switchchain.Analyzer,
 }
