@@ -3,11 +3,12 @@
 # Default target
 all: build
 
-# Build the MCP server and language server binaries
+# Build the MCP server, language server and linter binaries
 build:
-	@echo "Building gorefactor-mcp and gorefactor-lsp..."
+	@echo "Building gorefactor-mcp, gorefactor-lsp and gorefactor-lint..."
 	@go build -o gorefactor-mcp ./cmd/gorefactor-mcp
 	@go build -o gorefactor-lsp ./cmd/gorefactor-lsp
+	@go build -o gorefactor-lint ./cmd/gorefactor-lint
 
 # Run all tests
 test:
@@ -23,14 +24,14 @@ test-coverage:
 
 # Install the binary
 install: build
-	@echo "Installing gorefactor-mcp and gorefactor-lsp to GOPATH/bin..."
-	@cp gorefactor-mcp gorefactor-lsp $(GOPATH)/bin/
+	@echo "Installing gorefactor-mcp, gorefactor-lsp and gorefactor-lint to GOPATH/bin..."
+	@cp gorefactor-mcp gorefactor-lsp gorefactor-lint $(GOPATH)/bin/
 	@echo "Installed successfully!"
 
 # Clean build artifacts
 clean:
 	@echo "Cleaning..."
-	@rm -f gorefactor-mcp gorefactor-lsp
+	@rm -f gorefactor-mcp gorefactor-lsp gorefactor-lint
 	@rm -f coverage.out coverage.html
 	@echo "Clean complete!"
 

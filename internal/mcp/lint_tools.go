@@ -1,0 +1,112 @@
+package mcp
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers"
+	"github.com/mamaar/gorefactor/pkg/analyzers/all"
+	"github.com/mamaar/gorefactor/pkg/types"
+)
+
+// --- lint ---
+
+type LintInput struct {
+	Analyzers []string `json:"analyzers,omitempty" jsonschema:"analyzer names to run (default: all); an unknown name errors with the valid names"`
+	Package   string   `json:"package,omitempty" jsonschema:"specific package to lint"`
+}
+
+type LintFinding struct {
+	Analyzer string `json:"analyzer"`
+	File     string `json:"file"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Message  string `json:"message"`
+}
+
+func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
+	mcpsdk.AddTool(s, &mcpsdk.Tool{
+		Name: "lint",
+		Description: "Run every gorefactor analyzer with its default options, or the subset named in `analyzers`, and list the findings by file and line with a count per analyzer. " +
+			"Reports the same findings as the gorefactor-lint command. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options.",
+	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in LintInput) (*mcpsdk.CallToolResult, any, error) {
+		state.RLock()
+		defer state.RUnlock()
+
+		ws, err := state.GetWorkspace()
+		if err != nil {
+			return errResult(err), nil, nil
+		}
+
+		state.GetEngine().EnsureTypeCheckedPackage(ws, in.Package)
+
+		findings, skipped, err := lint(ws, in)
+		if err != nil {
+			return errResult(err), nil, nil
+		}
+
+		counts := make(map[string]int)
+		for _, f := range findings {
+			counts[f.Analyzer]++
+		}
+
+		out := map[string]any{
+			"findings":    findings,
+			"total_count": len(findings),
+			"counts":      counts,
+		}
+		if len(skipped) > 0 {
+			out["skipped_packages"] = skipped
+		}
+
+		return textResult(out), nil, nil
+	})
+}
+
+// lint returns the findings in file order and the packages left unanalyzed.
+func lint(ws *types.Workspace, in LintInput) ([]LintFinding, []string, error) {
+	selected := all.Analyzers
+
+	if len(in.Analyzers) > 0 {
+		var err error
+
+		selected, err = analyzersNamed(in.Analyzers, all.Analyzers)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	findings := []LintFinding{}
+
+	var skipped []string
+
+	for _, a := range selected {
+		rr, err := analyzers.Run(ws, a, in.Package)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", a.Name, err)
+		}
+
+		skipped = mergeSorted(skipped, rr.Skipped)
+
+		for _, d := range rr.Diagnostics {
+			pos := ws.FileSet.Position(d.Pos)
+			findings = append(findings, LintFinding{a.Name, pos.Filename, pos.Line, pos.Column, d.Message})
+		}
+	}
+
+	slices.SortFunc(findings, func(a, b LintFinding) int {
+		return cmp.Or(
+			cmp.Compare(a.File, b.File),
+			cmp.Compare(a.Line, b.Line),
+			cmp.Compare(a.Column, b.Column),
+			cmp.Compare(a.Analyzer, b.Analyzer),
+			cmp.Compare(a.Message, b.Message),
+		)
+	})
+
+	return findings, skipped, nil
+}

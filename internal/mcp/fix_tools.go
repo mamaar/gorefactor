@@ -287,8 +287,14 @@ func selectModernizers(names []string) ([]*analysis.Analyzer, error) {
 		return defaultAnalyzers(), nil
 	}
 
+	return analyzersNamed(names, slices.Concat(defaultAnalyzers(), namedOnlyAnalyzers))
+}
+
+// analyzersNamed returns the analyzers of available that names lists, in name
+// order. An unknown name is an error that gives the valid ones.
+func analyzersNamed(names []string, available []*analysis.Analyzer) ([]*analysis.Analyzer, error) {
 	byName := make(map[string]*analysis.Analyzer)
-	for _, a := range slices.Concat(defaultAnalyzers(), namedOnlyAnalyzers) {
+	for _, a := range available {
 		byName[a.Name] = a
 	}
 
