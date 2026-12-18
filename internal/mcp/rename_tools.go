@@ -53,9 +53,12 @@ func registerRenameTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in RenameSymbolInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, err := planRenameSymbol(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil
@@ -74,11 +77,11 @@ func registerRenameTools(s *mcpsdk.Server, state *MCPServer) {
 		Description: "Rename a Go package. Updates the package declaration in all files and import statements across the workspace. Considers every .go file in the workspace regardless of build constraints; it rewrites only the package clauses and the importers' qualified references. " +
 			"Uses of the old package name are renamed with type information; a file that cannot be renamed safely keeps the old name as an import alias and is listed in skipped_sites. Aliased and dot imports are only re-pathed.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in RenamePackageInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -88,11 +91,12 @@ func registerRenameTools(s *mcpsdk.Server, state *MCPServer) {
 			UpdateImports:  true,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "rename package → "+in.NewPackageName, in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "rename package → "+in.NewPackageName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -112,9 +116,12 @@ func registerRenameTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in RenameMethodInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, err := planRenameMethod(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil
@@ -140,9 +147,12 @@ func registerRenameTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in RenameFieldInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, err := planRenameField(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil

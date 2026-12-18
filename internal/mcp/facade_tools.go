@@ -44,11 +44,11 @@ func registerFacadeTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "create_facade",
 		Description: "Create a facade package that re-exports symbols from other packages, providing a unified public API.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in CreateFacadeInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -68,11 +68,12 @@ func registerFacadeTools(s *mcpsdk.Server, state *MCPServer) {
 			Exports:       exports,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "create facade", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "create facade", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -84,11 +85,11 @@ func registerFacadeTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "generate_facades",
 		Description: "Auto-generate facade packages for a set of modules, re-exporting their public API. Symbols from every build configuration are re-exported: those declared in files with a build constraint, GOOS/GOARCH suffix or cgo go into facade_*.go files carrying the same constraint, so the facade builds wherever the source does. An existing generated facade is regenerated in place.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in GenerateFacadesInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -98,11 +99,12 @@ func registerFacadeTools(s *mcpsdk.Server, state *MCPServer) {
 			ExportTypes: in.ExportTypes,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "generate facades", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "generate facades", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -114,11 +116,11 @@ func registerFacadeTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "update_facades",
 		Description: "Update existing facade packages to reflect changes in the underlying packages they re-export from, across every build configuration. Generated facade*.go files are regenerated whole and deleted when no longer needed; hand-written files are never touched.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in UpdateFacadesInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -127,11 +129,12 @@ func registerFacadeTools(s *mcpsdk.Server, state *MCPServer) {
 			AutoDetect:     in.AutoDetect,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "update facades", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "update facades", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

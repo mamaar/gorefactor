@@ -32,11 +32,11 @@ func registerDependencyTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "move_by_dependencies",
 		Description: "Analyze the dependency graph and move symbols to reduce coupling. Shared symbols are moved to a common package. Candidates are identified in the default build configuration; each move is checked under every configuration and skipped, with the reason in skipped_sites, if it would break one. Every candidate whose move is acceptable on its own is moved in the same call, planned as one combined move; a candidate that is refused, or that uses another symbol moved in the same call from a different package, stays and is listed in skipped_sites.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in MoveByDependenciesInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -47,13 +47,10 @@ func registerDependencyTools(s *mcpsdk.Server, state *MCPServer) {
 			AnalyzeOnly:  in.AnalyzeOnly,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
 		if in.AnalyzeOnly {
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"description":    "dependency analysis",
 				"affected_files": plan.AffectedFiles,
@@ -62,7 +59,9 @@ func registerDependencyTools(s *mcpsdk.Server, state *MCPServer) {
 			}), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "move by dependencies", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "move by dependencies", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -74,11 +73,11 @@ func registerDependencyTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "organize_by_layers",
 		Description: "Organize packages according to an architectural layer structure (domain, infrastructure, application).",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in OrganizeByLayersInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -90,11 +89,12 @@ func registerDependencyTools(s *mcpsdk.Server, state *MCPServer) {
 			ReorderImports:      in.ReorderImports,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "organize by layers", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "organize by layers", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

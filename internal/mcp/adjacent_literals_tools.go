@@ -60,17 +60,16 @@ func registerAdjacentLiteralsTools(s *mcpsdk.Server, state *MCPServer) {
 }
 
 func fixAdjacentLiterals(state *MCPServer, in FixAdjacentStringLiteralsInput) (map[string]any, error) {
-	state.RLock()
+	unlock := state.readLock()
+	defer unlock()
 
 	ws, err := state.GetWorkspace()
 	if err != nil {
-		state.RUnlock()
 		return nil, err
 	}
 
 	rr, err := analyzers.Run(ws, adjacentliterals.Analyzer, in.Package)
 	if err != nil {
-		state.RUnlock()
 		return nil, fmt.Errorf("fix adjacent string literals: %w", err)
 	}
 
@@ -78,15 +77,15 @@ func fixAdjacentLiterals(state *MCPServer, in FixAdjacentStringLiteralsInput) (m
 
 	changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 	if len(changes) == 0 {
-		state.RUnlock()
-
 		out["files_modified"], out["changes_count"] = []string{}, 0
 		out["message"] = "No adjacent string literals found"
 
 		return out, nil
 	}
 
-	result, err := executePlanWithUnlock(state, analyzers.ChangesToPlan(changes), "Join adjacent string literals", in.DryRun)
+	unlock()
+
+	result, err := executePlan(state, analyzers.ChangesToPlan(changes), "Join adjacent string literals", in.DryRun)
 	if err != nil {
 		return nil, err
 	}

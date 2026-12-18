@@ -47,9 +47,12 @@ All call sites are updated automatically, under every build configuration (GOOS/
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ChangeSignatureInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, err := planChangeSignature(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil

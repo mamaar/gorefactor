@@ -75,11 +75,11 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "extract_method",
 		Description: "Extract a block of code into a new method on a struct. Parameters and return values are inferred automatically, with a context.Context first; `warnings` says so when there are many parameters. A block that returns early on some paths and falls through on others is accepted when the enclosing function or closure has no results (the new function returns a trailing bool, false when the block returned, and the call site returns on false) or when its last result is error and every early return is `return zero..., err` with a provably non-nil err; other mixes are refused.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractMethodInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -91,11 +91,12 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 			TargetStruct:  in.TargetStruct,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
-		// executePlanWithUnlock releases the read lock, so no defer RUnlock needed
-		result, err := executePlanWithUnlock(state, plan, "extract method "+in.NewMethodName, in.DryRun)
+
+		unlock()
+
+		result, err := executePlan(state, plan, "extract method "+in.NewMethodName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -107,11 +108,11 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "extract_function",
 		Description: "Extract a block of code into a new standalone function. Parameters and return values are inferred automatically, with a context.Context first; `warnings` says so when there are many parameters. A block that returns early on some paths and falls through on others is accepted when the enclosing function or closure has no results (the new function returns a trailing bool, false when the block returned, and the call site returns on false) or when its last result is error and every early return is `return zero..., err` with a provably non-nil err; other mixes are refused.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractFunctionInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -122,11 +123,12 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 			NewFunctionName: in.NewFunctionName,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "extract function "+in.NewFunctionName, in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "extract function "+in.NewFunctionName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -138,11 +140,11 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "extract_interface",
 		Description: "Extract an interface from a struct's method set, promoted methods included. The new interface contains the specified methods and goes into interfaces.go of the target package. Refused, with nothing written, when the struct is generic, the name is taken, the target package may not name a type in a signature or would get an import cycle, or an existing interfaces.go is not built under every configuration.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractInterfaceInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -154,11 +156,12 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 			TargetPackage: in.TargetPackage,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "extract interface "+in.InterfaceName, in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "extract interface "+in.InterfaceName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -170,11 +173,11 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "extract_variable",
 		Description: "Extract an expression into a named variable, declared just before the statement that holds the expression. Only that occurrence is replaced. Refused when evaluating it there could give something else: in a loop condition, an else if or the right side of && or || unless its operands never change, or after a call in the same statement.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractVariableInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -186,11 +189,12 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 			Expression:   in.Expression,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "extract variable "+in.VariableName, in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "extract variable "+in.VariableName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -202,11 +206,11 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "extract_constant",
 		Description: "Extract a literal (int, float, imaginary, char or string) into an untyped package-level constant and replace every equal literal in the package with it, test files included. Import paths and struct tags are never touched; occurrences where the name is shadowed or that sit in generated files are left alone and reported in skipped_sites.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractConstantInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -217,11 +221,12 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 			ConstantName: in.ConstantName,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "extract constant "+in.ConstantName, in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "extract constant "+in.ConstantName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

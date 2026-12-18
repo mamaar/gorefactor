@@ -209,7 +209,8 @@ func previewPlan(state *MCPServer, plan *types.RefactoringPlan, desc string) *Pl
 
 // executePlan validates, executes, and returns a PlanResult for the given plan.
 // When dryRun is true it returns the preview instead: no file is written and no
-// workspace sync happens.
+// workspace sync happens. An apply takes the write lock, so the caller must have
+// released its read lock.
 func executePlan(state *MCPServer, plan *types.RefactoringPlan, desc string, dryRun bool) (*PlanResult, error) {
 	if dryRun {
 		return previewPlan(state, plan, desc), nil
@@ -284,14 +285,6 @@ func planBuildConfigs(plan *types.RefactoringPlan) []string {
 	}
 
 	return plan.Coverage.Configs
-}
-
-// executePlanWithUnlock releases the read lock before calling executePlan.
-// This prevents deadlock when executePlan calls SyncWorkspaceChanges which needs a write lock.
-// Use this when the caller holds a read lock with defer RUnlock().
-func executePlanWithUnlock(state *MCPServer, plan *types.RefactoringPlan, desc string, dryRun bool) (*PlanResult, error) {
-	state.RUnlock()
-	return executePlan(state, plan, desc, dryRun)
 }
 
 // verificationBlocker returns why a type-check verification forbids applying

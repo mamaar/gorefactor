@@ -78,9 +78,12 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineMethodInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, err := planInlineMethod(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil
@@ -101,11 +104,11 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 			"or a call, or a value other code may change, is used after the next statement or in another order. " +
 			"The file must be part of the default build configuration.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineVariableInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -115,11 +118,12 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 			Line:         in.Line,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "inline variable "+in.VariableName, in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "inline variable "+in.VariableName, in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -134,9 +138,12 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineFunctionInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, err := planInlineFunction(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil

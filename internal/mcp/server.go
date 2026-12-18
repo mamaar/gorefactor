@@ -335,6 +335,14 @@ func (s *MCPServer) RLock() { s.mu.RLock() }
 // RUnlock releases the read lock.
 func (s *MCPServer) RUnlock() { s.mu.RUnlock() }
 
+// readLock acquires a read lock and returns the function that releases it, which
+// does nothing when called again. Defer it, as a panic in a handler does not end
+// the server, and call it before a step that takes the write lock.
+func (s *MCPServer) readLock() (unlock func()) {
+	s.mu.RLock()
+	return sync.OnceFunc(s.mu.RUnlock)
+}
+
 // Close stops the watcher and releases resources.
 func (s *MCPServer) Close() {
 	s.mutation.stop()

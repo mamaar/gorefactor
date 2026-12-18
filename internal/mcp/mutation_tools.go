@@ -430,14 +430,15 @@ func reportMutants(state *MCPServer, job *mutationJob, in MutationReportInput) (
 	importPath := in.Package
 
 	if in.Package != "" {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err == nil && ws.Packages[types.ResolvePackagePath(ws, in.Package)] != nil {
 			importPath = ws.Packages[types.ResolvePackagePath(ws, in.Package)].ImportPath
 		}
 
-		state.RUnlock()
+		unlock()
 	}
 
 	finished := job.done()

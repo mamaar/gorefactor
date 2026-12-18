@@ -68,9 +68,12 @@ Set thread: true to thread a real context.Context transitively through every cal
 
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		plan, desc, err := planAddContextParameter(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil

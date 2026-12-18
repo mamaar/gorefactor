@@ -34,11 +34,11 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "clean_aliases",
 		Description: "Remove unnecessary import aliases across the workspace. Optionally preserves aliases that resolve naming conflicts.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in CleanAliasesInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -47,11 +47,12 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 			PreserveConflicts: in.PreserveConflicts,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "clean aliases", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "clean aliases", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -63,11 +64,11 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "standardize_imports",
 		Description: "Standardize import aliases according to a set of rules. Each rule maps an import path pattern to a required alias.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in StandardizeImportsInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -85,11 +86,12 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 			Files:     absPaths(ws.RootPath, in.Files),
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "standardize imports", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "standardize imports", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

@@ -889,9 +889,12 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in UnusedInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the report exists: a watcher batch
 		// takes the write lock and may drop a view being analysed.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		report, err := findUnused(state, in)
-		state.RUnlock()
+
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil
@@ -924,7 +927,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			"Packages whose code cannot be analysed (cgo, unresolved identifiers, test packages that do not type-check) are listed in bodiless_packages: calls inside them are missing from sites. An entry_package of that kind is an error. " +
 			"Sites are merged across build configurations; configs names those that reach a site, omitted when all do. Test code counts only with include_tests.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ReachableReferencesInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
+
 		ws, err := state.GetWorkspace()
 
 		var report *refactor.ReachableReport
@@ -932,7 +937,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			report, err = state.GetEngine().ReachableAcrossConfigs(refactor.ReachableRequest{Entry: in.EntryPackage, Targets: in.Targets, IncludeTests: in.IncludeTests, Within: in.Within})
 		}
 
-		state.RUnlock()
+		unlock()
 
 		if err != nil {
 			return errResult(err), nil, nil
@@ -1276,11 +1281,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_if_init_assignments",
 		Description: "Split if/switch/type-switch init assignments into a separate assignment and check statement. Else-if inits are de-sugared into a nested block, and a `:=` is downgraded to `=` only when every declared name already exists in the same scope with an identical type, either introduced by an earlier split or an original variable whose overwritten value nothing can observe (no later read before its next write, no closure, pointer, named result or goto). A split is skipped when it would redeclare a name later in the scope, capture a later use of an outer name, or overwrite an original variable whose value is still observable. A split whose statement directly follows another starts a new paragraph, as wsl expects. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run. Sites the analyzer judges unsafe to rewrite are left unmodified and reported in `skipped` rather than silently dropped; for loops and range statements are never touched. Generated files are left out and listed in `generated_files`.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixIfInitInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1288,7 +1293,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		rr, err := analyzers.Run(ws, ifinit.Analyzer, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1315,8 +1319,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			message := "No if-init assignment violations found"
 			if len(skipped) > 0 {
 				message = "All if-init assignment sites found were skipped as unsafe to rewrite; see skipped"
@@ -1339,11 +1341,12 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		blocking := verificationBlocker(verification)
 		if blocking != "" && !in.DryRun {
-			state.RUnlock()
 			return errResult(errors.New(blocking)), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "Fix if-init assignments", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Fix if-init assignments", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -1509,11 +1512,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_boolean_branching",
 		Description: "Convert boolean-based if/else chains to switch statements. Removes intermediate boolean variables and generates clean switch cases.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixBooleanBranchingInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1526,7 +1529,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		rr, err := analyzers.Run(ws, a, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1534,8 +1536,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		changes := analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics)
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"generated_files":  generated,
 				"files_modified":   []string{},
@@ -1560,7 +1560,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		plan := analyzers.ChangesToPlan(changes)
 
-		result, err := executePlanWithUnlock(state, plan, "Fix boolean branching", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Fix boolean branching", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -1644,11 +1646,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_deep_if_else_chains",
 		Description: "Flatten deep if/else-if/else chains into early returns. Drops the `else` after any branch that hands control away (return, continue, break, panic, ...), and inverts the chain's last condition into a guard clause when that pays off. Each rewrite is verified against go/types before being applied; one that would not type-check is left alone and reported in `unfixable` with the type error as the reason, and a chain flattened only partway is reported in `partial` with the reason flattening stopped there. Does not hoist an `if init; cond` header — run fix_if_init_assignments first on chains that declare variables in their if headers, then run this.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixDeepIfElseInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1673,7 +1675,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		rr, err := analyzers.Run(ws, a, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1715,8 +1716,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			message := "No deep if-else chain violations found"
 			if len(unfixable) > 0 {
 				message = fmt.Sprintf("Found %d deep if-else chain(s), none of a shape this fixer can rewrite", len(unfixable))
@@ -1737,7 +1736,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		if len(changes) != len(fixableResults) {
 			// Should not happen (see the invariant above); refuse rather than
 			// guess which change belongs to which finding.
-			state.RUnlock()
 			state.logger.Error("fix_deep_if_else_chains: diagnostics/results count mismatch, refusing to apply",
 				"changes", len(changes), "fixable_results", len(fixableResults))
 
@@ -1759,8 +1757,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			// TypeCheckResult.OK() says nothing about skipped packages, so an
 			// unverified plan must not be treated as clean. Nothing is
 			// applied; the caller is told why.
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"generated_files": generated,
 				"files_modified":  []string{},
@@ -1809,8 +1805,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		if len(appliedChanges) == 0 {
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"generated_files": generated,
 				"files_modified":  []string{},
@@ -1849,7 +1843,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		plan = analyzers.ChangesToPlan(appliedChanges)
 
-		result, err := executePlanWithUnlock(state, plan, "Fix deep if-else chains", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Fix deep if-else chains", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -1933,11 +1929,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_switchable_if_chains",
 		Description: "Convert if/else-if/else chains into switch statements, in three forms — tagged, type switch, and tagless (see detect_switchable_if_chains for what each form requires). This is the deliberate complement of fix_deep_if_else_chains: a chain whose branches all hand control away and whose `if` headers declare nothing is left entirely to that tool, since guard clauses are the better idiom there; this tool converts the dispatch-shaped chains that one refuses. A chain that declares variables in a later `else if` header is refused with a reason naming fix_if_init_assignments — run that first and this second to convert roughly a third more chains. Every rewrite is verified against go/types before being applied; one that would not type-check is left alone and reported in `unfixable` with the type error as the reason.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixSwitchableIfChainsInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -1960,7 +1956,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		rr, err := analyzers.Run(ws, a, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2005,8 +2000,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			message := "No switchable if-else chains found"
 			if len(unfixable) > 0 {
 				message = fmt.Sprintf("Found %d if-else chain(s) that map onto a switch, none of a shape this fixer can rewrite", len(unfixable))
@@ -2026,7 +2019,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		if len(changes) != len(fixableResults) {
 			// Should not happen (see the invariant above); refuse rather than
 			// guess which change belongs to which finding.
-			state.RUnlock()
 			state.logger.Error("fix_switchable_if_chains: diagnostics/results count mismatch, refusing to apply",
 				"changes", len(changes), "fixable_results", len(fixableResults))
 
@@ -2049,8 +2041,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			// TypeCheckResult.OK() says nothing about skipped packages, so an
 			// unverified plan must not be treated as clean. Nothing is
 			// applied; the caller is told why.
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"generated_files":  generated,
 				"files_modified":   []string{},
@@ -2099,8 +2089,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		if len(appliedChanges) == 0 {
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"generated_files":  generated,
 				"files_modified":   []string{},
@@ -2122,7 +2110,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		plan = analyzers.ChangesToPlan(appliedChanges)
 
-		result, err := executePlanWithUnlock(state, plan, "Convert if-else chains to switch statements", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Convert if-else chains to switch statements", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -2185,11 +2175,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_early_returns",
 		Description: "Invert conditionals into early-return guard clauses so the happy path is no longer nested. Skips any rewrite that would redeclare a name in the scope it dedents into, or that would require inventing return values.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixEarlyReturnsInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2199,13 +2189,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		a, err := earlyReturnAnalyzer(in.MinBodyLines, in.Patterns)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
 		rr, err := analyzers.Run(ws, a, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2224,8 +2212,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			return textResult(&EarlyReturnFixResult{
 				GeneratedFiles: generated,
 				Applied:        !in.DryRun,
@@ -2237,7 +2223,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		plan := analyzers.ChangesToPlan(changes)
 
-		result, err := executePlanWithUnlock(state, plan, "Invert conditionals into early returns", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Invert conditionals into early returns", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -2290,11 +2278,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_redundant_negations",
 		Description: "Simplify negated boolean expressions via De Morgan's laws where doing so strictly reduces the number of `!` operators. Safe to run after any other fixer as a cleanup pass, and safe to run repeatedly.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixRedundantNegationsInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2306,7 +2294,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		rr, err := analyzers.Run(ws, a, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2316,8 +2303,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			return textResult(map[string]any{
 				"generated_files": generated,
 				"files_modified":  []string{},
@@ -2329,7 +2314,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		plan := analyzers.ChangesToPlan(changes)
 
-		result, err := executePlanWithUnlock(state, plan, "Simplify redundant negations", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Simplify redundant negations", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -2398,11 +2385,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		Name:        "fix_error_wrapping",
 		Description: "Automatically fix improper error wrapping. Wraps a bare `return err` with `fmt.Errorf` only where err is provably non-nil (inside an `if err != nil` branch, not reassigned before the return; adding the fmt import when the file lacks it), replaces `%v` with `%w`, and replaces generic error messages with descriptive context derived from the function name, with the receiver type or package in front of a name of one word. An error from a recursive call, and one returned inside a func literal that is passed to a call, is not a violation: it gets the context where the function itself returns it. Context-adding sites in `exclude_functions` (not `%v`→`%w`, which keeps the message), sites in `exclude_sites`, functions whose context some caller in the workspace already adds, and sites in a file where another package is named fmt, are left unmodified and reported in `skipped`. To leave a site out for good, put `//nolint:errorwrap // reason` on its line or above the function. Generated files are left out and listed in `generated_files`. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixErrorWrappingInput) (*mcpsdk.CallToolResult, any, error) {
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2417,7 +2404,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		rr, err := analyzers.Run(ws, a, in.Package)
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -2427,7 +2413,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		for i, site := range excludedSites {
 			if !slices.ContainsFunc(results, func(r *errorwrap.Result) bool { return fmt.Sprintf("%s:%d", r.File, r.Line) == site }) {
-				state.RUnlock()
 				return errResult(fmt.Errorf("exclude_sites: no violation at %s", in.ExcludeSites[i])), nil, nil
 			}
 		}
@@ -2456,8 +2441,6 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		if len(changes) == 0 {
-			state.RUnlock()
-
 			message := "No error wrapping violations found"
 			if len(skipped) > 0 {
 				message = "All error wrapping sites found were skipped; see skipped"
@@ -2501,11 +2484,12 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		blocking := verificationBlocker(verification)
 		if blocking != "" && !in.DryRun {
-			state.RUnlock()
 			return errResult(errors.New(blocking)), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "Fix error wrapping", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "Fix error wrapping", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

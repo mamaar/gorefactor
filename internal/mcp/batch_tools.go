@@ -28,11 +28,11 @@ func registerBatchTools(s *mcpsdk.Server, state *MCPServer) {
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in BatchOperationsInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
-		state.RLock()
+		unlock := state.readLock()
+		defer unlock()
 
 		ws, err := state.GetWorkspace()
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
@@ -40,11 +40,12 @@ func registerBatchTools(s *mcpsdk.Server, state *MCPServer) {
 			Operations: in.Operations,
 		})
 		if err != nil {
-			state.RUnlock()
 			return errResult(err), nil, nil
 		}
 
-		result, err := executePlanWithUnlock(state, plan, "batch operations", in.DryRun)
+		unlock()
+
+		result, err := executePlan(state, plan, "batch operations", in.DryRun)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
