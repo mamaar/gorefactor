@@ -737,3 +737,60 @@ func onlySuggestedFix(t *testing.T, diags []analysis.Diagnostic) []byte {
 
 	return found[0]
 }
+
+// A dedented := that reuses a name assigns to the outer variable, so the name
+// must not be read anywhere else in the function.
+func TestDeepIfElse_DedentReusingANameReadElsewhereRefused(t *testing.T) {
+	const reuse = `dedenting the branch would reuse "err", which the surrounding code still reads`
+
+	for name, tc := range map[string]struct{ before, after, want string }{
+		"read nowhere else":     {"", "", ""},
+		"read after":            {"", "println(err)", reuse},
+		"read before":           {"defer func() { println(err) }()", "", reuse},
+		"read in an assignment": {"", "last := err; println(last)", reuse},
+		"read in a var":         {"", "var last error = err; println(last)", reuse},
+		"read through a field":  {"", "println(err.Error())", reuse},
+		"a field of that name":  {"", "println(box{}.err)", ""},
+		"declared again":        {"", "{ a, err := g(); println(a); _ = func(err int) {} }", ""},
+		"a label":               {"", "err: for { break err }", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := `package testpkg
+
+type box struct{ err int }
+
+func g() (int, error) { return 0, nil }
+
+func f() int {
+	n, err := g()
+	` + tc.before + `
+	for range 3 {
+		if n > 0 {
+			continue
+		} else {
+			m, err := g()
+			println(m, err)
+			continue
+		}
+	}
+	` + tc.after + `
+	return 0
+}
+`
+
+			rr, err := analyzers.Run(createTestWorkspace(t, src), deepifelse.NewAnalyzer(deepifelse.WithMaxNesting(0), deepifelse.WithMinElseLines(0)), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			results, _ := rr.Result.([]*deepifelse.Result)
+			if len(results) != 1 {
+				t.Fatalf("expected 1 finding, got %d", len(results))
+			}
+
+			if results[0].Reason != tc.want {
+				t.Errorf("Reason = %q, want %q", results[0].Reason, tc.want)
+			}
+		})
+	}
+}

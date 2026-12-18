@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -1189,10 +1190,12 @@ func alwaysTerminates(stmts []ast.Stmt) bool {
 		return false
 	}
 
-	return terminates(stmts[len(stmts)-1])
+	return terminates(stmts[len(stmts)-1], "")
 }
 
-func terminates(s ast.Stmt) bool {
+// terminates is alwaysTerminates for one statement, which label names if it is
+// not empty.
+func terminates(s ast.Stmt, label string) bool {
 	switch x := s.(type) {
 	case *ast.ReturnStmt:
 		return true
@@ -1207,28 +1210,28 @@ func terminates(s ast.Stmt) bool {
 		return x.Tok == token.GOTO || x.Tok == token.FALLTHROUGH
 
 	case *ast.LabeledStmt:
-		return terminates(x.Stmt)
+		return terminates(x.Stmt, x.Label.Name)
 
 	case *ast.BlockStmt:
 		return alwaysTerminates(x.List)
 
 	case *ast.IfStmt:
-		return x.Else != nil && terminates(x.Body) && terminates(x.Else)
+		return x.Else != nil && terminates(x.Body, "") && terminates(x.Else, "")
 
 	case *ast.ForStmt:
 		// `for {}` with no condition and no break out of it never completes.
-		return x.Cond == nil && !hasBreak(x.Body, "", true)
+		return x.Cond == nil && !stmtfacts.BreaksOut(x.Body.List, label)
 
 	case *ast.SwitchStmt:
-		return terminatingClauses(x.Body, true)
+		return terminatingClauses(x.Body, label, true)
 
 	case *ast.TypeSwitchStmt:
-		return terminatingClauses(x.Body, true)
+		return terminatingClauses(x.Body, label, true)
 
 	case *ast.SelectStmt:
 		// A select with no ready case blocks forever, so unlike a switch it
 		// does not need a default clause to be terminating.
-		return terminatingClauses(x.Body, false)
+		return terminatingClauses(x.Body, label, false)
 	}
 
 	return false
@@ -1237,8 +1240,8 @@ func terminates(s ast.Stmt) bool {
 // terminatingClauses reports whether every clause of a switch or select body
 // terminates. needDefault distinguishes switch (which falls through when no
 // case matches unless there is a default) from select (which blocks instead).
-func terminatingClauses(body *ast.BlockStmt, needDefault bool) bool {
-	if body == nil {
+func terminatingClauses(body *ast.BlockStmt, label string, needDefault bool) bool {
+	if body == nil || stmtfacts.BreaksOut(body.List, label) {
 		return false
 	}
 
@@ -1267,69 +1270,9 @@ func terminatingClauses(body *ast.BlockStmt, needDefault bool) bool {
 		if !alwaysTerminates(list) {
 			return false
 		}
-
-		for _, s := range list {
-			if hasBreak(s, "", true) {
-				return false
-			}
-		}
 	}
 
 	return hasDefault || !needDefault
-}
-
-// hasBreak reports whether s contains a break that targets the statement the
-// caller is asking about: an unlabeled break when implicit is true, or a
-// labeled break naming label.
-func hasBreak(s ast.Stmt, label string, implicit bool) bool {
-	switch x := s.(type) {
-	case *ast.BranchStmt:
-		if x.Tok == token.BREAK {
-			if x.Label == nil {
-				return implicit
-			}
-
-			return x.Label.Name == label
-		}
-	case *ast.BlockStmt:
-		return hasBreakList(x.List, label, implicit)
-	case *ast.IfStmt:
-		if hasBreak(x.Body, label, implicit) {
-			return true
-		}
-
-		return x.Else != nil && hasBreak(x.Else, label, implicit)
-	case *ast.CaseClause:
-		return hasBreakList(x.Body, label, false)
-	case *ast.CommClause:
-		return hasBreakList(x.Body, label, false)
-	case *ast.LabeledStmt:
-		return hasBreak(x.Stmt, label, implicit)
-	case *ast.SwitchStmt:
-		// An unlabeled break inside a nested switch binds to that switch, so
-		// only a labeled break can escape it.
-		return label != "" && hasBreak(x.Body, label, false)
-	case *ast.TypeSwitchStmt:
-		return label != "" && hasBreak(x.Body, label, false)
-	case *ast.SelectStmt:
-		return label != "" && hasBreak(x.Body, label, false)
-	case *ast.ForStmt:
-		return label != "" && hasBreak(x.Body, label, false)
-	case *ast.RangeStmt:
-		return label != "" && hasBreak(x.Body, label, false)
-	}
-
-	return false
-}
-
-func hasBreakList(list []ast.Stmt, label string, implicit bool) bool {
-	for _, s := range list {
-		if hasBreak(s, label, implicit) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // isTerminalCall recognises calls that never return: panic, os.Exit,
