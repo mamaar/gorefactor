@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	pkgtypes "github.com/mamaar/gorefactor/pkg/types"
@@ -293,19 +291,7 @@ const testEntryPointRefusal = "is a go test entry point, whose signature go test
 // isTestEntryPoint reports whether decl, declared in the file at path, is a
 // TestXxx, BenchmarkXxx, FuzzXxx or ExampleXxx function of a _test.go file.
 func isTestEntryPoint(path string, decl *ast.FuncDecl) bool {
-	if decl.Recv != nil || !strings.HasSuffix(path, "_test.go") {
-		return false
-	}
-
-	for _, prefix := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
-		rest, ok := strings.CutPrefix(decl.Name.Name, prefix)
-		if ok {
-			r, _ := utf8.DecodeRuneInString(rest)
-			return rest == "" || !unicode.IsLower(r)
-		}
-	}
-
-	return false
+	return decl.Recv == nil && strings.HasSuffix(path, "_test.go") && analysis.IsTestEntryPointName(decl.Name.Name)
 }
 
 // genericUnsupported is why change_signature refuses a generic declaration.

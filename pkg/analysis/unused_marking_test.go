@@ -114,6 +114,18 @@ func TestFindUnusedSymbols_TestHelperCalledFromTestIsNotReported(t *testing.T) {
 	assertNotReported(t, facts, "a_test.go:helper")
 }
 
+func TestFindUnusedSymbols_UnreferencedHelperInTestFileIsReported(t *testing.T) {
+	files := map[string]string{
+		"p/a.go":      "package p\n",
+		"p/a_test.go": testImport + "func ptr() {}\n\nfunc Testify() {}\n\nfunc testHelper() {}\n\nfunc TestMain(m *testing.M) { testHelper() }\n\nfunc ExampleX() {}\n",
+	}
+	facts := typedUnusedFacts(t, files, true)
+	assertNotReported(t, facts, "a_test.go:testHelper", "a_test.go:TestMain", "a_test.go:ExampleX")
+	assertReported(t, facts, "a_test.go:Testify", "No references found")
+	assertReported(t, facts, "a_test.go:ptr", "No references found")
+	assertSafe(t, facts, "a_test.go:ptr", true)
+}
+
 func TestFindUnusedSymbols_VariableInTestFileReferencedByTestIsNotReported(t *testing.T) {
 	facts := typedUnusedFacts(t, map[string]string{
 		"p/a.go":      "package p\n\nfunc keep() {}\n\nfunc main() { keep() }\n",

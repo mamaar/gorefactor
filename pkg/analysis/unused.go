@@ -6,6 +6,9 @@ import (
 	gotypes "go/types"
 	"log/slog"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -245,22 +248,20 @@ func (c *interfaceMethodCollector) Visit(n ast.Node) ast.Visitor {
 	return c
 }
 
-// isTestFunction checks if a function is a test function
-func (ua *UnusedAnalyzer) isTestFunction(symbol *types.Symbol) bool {
-	if symbol.Kind != types.FunctionSymbol {
-		return false
-	}
+// isTestEntryPoint reports whether go test calls the function symbol itself.
+func isTestEntryPoint(symbol *types.Symbol) bool {
+	return symbol.Kind == types.FunctionSymbol && strings.HasSuffix(symbol.File, "_test.go") && IsTestEntryPointName(symbol.Name)
+}
 
-	// Check if it's in a test file
-	if len(symbol.File) > 8 && symbol.File[len(symbol.File)-8:] == "_test.go" {
-		return true
-	}
-
-	// Check common test function patterns
-	testPrefixes := []string{"Test", "Benchmark", "Example", "Fuzz"}
-	for _, prefix := range testPrefixes {
-		if len(symbol.Name) >= len(prefix) && symbol.Name[:len(prefix)] == prefix {
-			return true
+// IsTestEntryPointName reports whether go test calls a function of a test file
+// by this name: a Test, Benchmark, Fuzz or Example prefix not followed by a
+// lower case letter.
+func IsTestEntryPointName(name string) bool {
+	for _, prefix := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+		rest, ok := strings.CutPrefix(name, prefix)
+		if ok {
+			r, _ := utf8.DecodeRuneInString(rest)
+			return !unicode.IsLower(r)
 		}
 	}
 
@@ -291,7 +292,7 @@ func (m *marker) followMarkedTests(g *usageGraph) {
 	var work []*usageNode
 
 	for _, n := range g.nodes {
-		if n.symbol != nil && m.ua.isTestFunction(n.symbol) && m.callsRootMarker(n) {
+		if n.test && n.symbol != nil && n.symbol.Kind == types.FunctionSymbol && m.callsRootMarker(n) {
 			m.followed[n] = true
 			work = append(work, n)
 		}
@@ -386,7 +387,7 @@ func (m *marker) isRoot(n *usageNode) bool {
 		return false
 	}
 
-	if m.ua.isTestFunction(s) {
+	if isTestEntryPoint(s) {
 		return true
 	}
 
