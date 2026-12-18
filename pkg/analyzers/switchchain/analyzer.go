@@ -55,6 +55,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // The switch forms a chain can map onto.
@@ -154,7 +155,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Doc:              "detects if-else chains that should be switch statements",
 		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
-		Requires:         []*analysis.Analyzer{filedata.Analyzer},
+		Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 	}
 }
 
@@ -303,8 +304,9 @@ func (w *walker) walkClauses(body *ast.BlockStmt, fnName string) {
 }
 
 // tryChain reports a chain worth converting and attaches the rewrite if one
-// could be built. It returns whether the chain was reported, which is also
-// whether the caller should stop descending into it.
+// could be built. It returns whether the chain was reported, or kept out of the
+// report by the source, which is also whether the caller should stop descending
+// into it.
 func (w *walker) tryChain(root *ast.IfStmt, fnName string) bool {
 	if w.alreadyReported(root) {
 		return false
@@ -323,6 +325,11 @@ func (w *walker) tryChain(root *ast.IfStmt, fnName string) bool {
 
 	if w.flattenerHandlesIt(links, final) {
 		return false
+	}
+
+	if suppress.At(w.pass, root.Pos()) {
+		w.reported = append(w.reported, span{root.Pos(), root.End()})
+		return true
 	}
 
 	// Classification runs even when a hazard has already ruled the rewrite out,

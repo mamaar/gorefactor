@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is one comparison of a method's receiver to nil.
@@ -26,13 +27,13 @@ type Result struct {
 	Code           string `json:"code"`
 }
 
-// Analyzer reports receiver nil comparisons outside generated files.
+// Analyzer reports receiver nil comparisons.
 var Analyzer = &analysis.Analyzer{
 	Name:             "nilreceiver",
 	RunDespiteErrors: true,
 	Doc:              "detects methods that compare their receiver to nil",
 	ResultType:       reflect.TypeFor[[]*Result](),
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
+	Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 	Run: func(pass *analysis.Pass) (any, error) {
 		return run(pass), nil
 	},
@@ -43,10 +44,6 @@ func run(pass *analysis.Pass) []*Result {
 	var results []*Result
 
 	for _, file := range pass.Files {
-		if ast.IsGenerated(file) {
-			continue
-		}
-
 		content := fd.Content[file]
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -81,7 +78,7 @@ func analyzeMethod(pass *analysis.Pass, fn *ast.FuncDecl, content []byte) []*Res
 
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		cmp, ok := n.(*ast.BinaryExpr)
-		if !ok || !comparesToNil(pass.TypesInfo, cmp, recvName) {
+		if !ok || !comparesToNil(pass.TypesInfo, cmp, recvName) || suppress.At(pass, cmp.Pos()) {
 			return true
 		}
 

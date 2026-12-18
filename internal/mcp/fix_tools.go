@@ -329,6 +329,30 @@ func generatedFiles(ws *types.Workspace) map[string]bool {
 	return generated
 }
 
+// generatedFilesIn returns the generated files of the package pkgFilter names,
+// or of all packages, relative to the workspace root.
+func generatedFilesIn(ws *types.Workspace, pkgFilter string) []string {
+	files := []string{}
+
+	for path, pkg := range ws.Packages {
+		if pkgFilter != "" && path != types.ResolvePackagePath(ws, pkgFilter) {
+			continue
+		}
+
+		for _, group := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
+			for _, f := range group {
+				if f.Generated {
+					files = append(files, relativeTo(ws.RootPath, f.Path))
+				}
+			}
+		}
+	}
+
+	slices.Sort(files)
+
+	return files
+}
+
 // fixSelection picks, in analyzer order, the first suggested fix of each
 // diagnostic, dropping fixes in generated files and fixes that overlap one
 // already accepted.

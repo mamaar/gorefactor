@@ -17,6 +17,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Severity controls which violations are reported.
@@ -95,7 +96,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		RunDespiteErrors: true,
 		Doc:              "detects improper error wrapping: bare returns, %v instead of %w, and no descriptive context",
 		Run:              makeRun(cfg),
-		Requires:         []*analysis.Analyzer{filedata.Analyzer},
+		Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 		ResultType:       reflect.TypeFor[[]*Result](),
 	}
 }
@@ -144,7 +145,7 @@ func analyzeFile(pass *analysis.Pass, cfg *config, file *ast.File, content []byt
 				return false
 			}
 		case *ast.ReturnStmt:
-			if !funcReturnsError {
+			if !funcReturnsError || suppress.At(pass, node.Pos()) {
 				return true
 			}
 

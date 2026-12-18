@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -30,7 +31,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:              "detects functions that should accept ctx context.Context but create context internally",
 	ResultType:       reflect.TypeFor[[]*Result](),
 	Run:              run,
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
+	Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -89,7 +90,7 @@ func analyzeFile(pass *analysis.Pass, file *ast.File, content []byte) []*Result 
 		}
 
 		calls := detectContextCreation(funcDecl.Body)
-		if len(calls) == 0 {
+		if len(calls) == 0 || suppress.At(pass, funcDecl.Pos()) {
 			return false
 		}
 

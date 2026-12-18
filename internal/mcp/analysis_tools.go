@@ -617,14 +617,15 @@ type EarlyReturnViolationItem struct {
 // derived from whether a finding actually carried a rewrite, so the counts
 // describe the changes made rather than the violations seen.
 type EarlyReturnFixResult struct {
-	Applied       bool                       `json:"applied"`
-	ChangesCount  int                        `json:"changes_count"`
-	FilesModified []string                   `json:"files_modified,omitempty"`
-	Fixed         []EarlyReturnViolationItem `json:"fixed"`
-	Unfixable     []EarlyReturnViolationItem `json:"unfixable,omitempty"`
-	Diffs         []FileDiff                 `json:"diffs,omitempty"`
-	BlockingIssue string                     `json:"blocking_issue,omitempty"`
-	Message       string                     `json:"message,omitempty"`
+	Applied        bool                       `json:"applied"`
+	ChangesCount   int                        `json:"changes_count"`
+	FilesModified  []string                   `json:"files_modified,omitempty"`
+	Fixed          []EarlyReturnViolationItem `json:"fixed"`
+	Unfixable      []EarlyReturnViolationItem `json:"unfixable,omitempty"`
+	GeneratedFiles []string                   `json:"generated_files"`
+	Diffs          []FileDiff                 `json:"diffs,omitempty"`
+	BlockingIssue  string                     `json:"blocking_issue,omitempty"`
+	Message        string                     `json:"message,omitempty"`
 }
 
 // --- detect_redundant_negations / fix_redundant_negations ---
@@ -1263,7 +1264,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "fix_if_init_assignments",
-		Description: "Split if/switch/type-switch init assignments into a separate assignment and check statement. Else-if inits are de-sugared into a nested block, and a `:=` is downgraded to `=` only when every declared name already exists in the same scope with an identical type, either introduced by an earlier split or an original variable whose overwritten value nothing can observe (no later read before its next write, no closure, pointer, named result or goto). A split is skipped when it would redeclare a name later in the scope, capture a later use of an outer name, or overwrite an original variable whose value is still observable. A split whose statement directly follows another starts a new paragraph, as wsl expects. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run. Sites the analyzer judges unsafe to rewrite are left unmodified and reported in `skipped` rather than silently dropped; for loops and range statements are never touched.",
+		Description: "Split if/switch/type-switch init assignments into a separate assignment and check statement. Else-if inits are de-sugared into a nested block, and a `:=` is downgraded to `=` only when every declared name already exists in the same scope with an identical type, either introduced by an earlier split or an original variable whose overwritten value nothing can observe (no later read before its next write, no closure, pointer, named result or goto). A split is skipped when it would redeclare a name later in the scope, capture a later use of an outer name, or overwrite an original variable whose value is still observable. A split whose statement directly follows another starts a new paragraph, as wsl expects. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run. Sites the analyzer judges unsafe to rewrite are left unmodified and reported in `skipped` rather than silently dropped; for loops and range statements are never touched. Generated files are left out and listed in `generated_files`.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixIfInitInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 
@@ -1280,6 +1281,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 			return errResult(err), nil, nil
 		}
+
+		generated := generatedFilesIn(ws, in.Package)
 
 		var skipped []IfInitSkippedItem
 
@@ -1310,11 +1313,12 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}
 
 			return textResult(map[string]any{
-				"files_modified": []string{},
-				"changes_count":  0,
-				"skipped":        skipped,
-				"skipped_count":  len(skipped),
-				"message":        message,
+				"generated_files": generated,
+				"files_modified":  []string{},
+				"changes_count":   0,
+				"skipped":         skipped,
+				"skipped_count":   len(skipped),
+				"message":         message,
 			}), nil, nil
 		}
 
@@ -1340,10 +1344,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		out := map[string]any{
-			"files_modified": result.ModifiedFiles,
-			"changes_count":  result.ChangeCount,
-			"skipped":        skipped,
-			"skipped_count":  len(skipped),
+			"generated_files": generated,
+			"files_modified":  result.ModifiedFiles,
+			"changes_count":   result.ChangeCount,
+			"skipped":         skipped,
+			"skipped_count":   len(skipped),
 		}
 
 		return textResult(withDryRun(out, result)), nil, nil
@@ -1416,7 +1421,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "detect_nil_nil_returns",
-		Description: "Detect returns of nil for every result of a function whose last result is error, such as `return nil, nil`, which leave callers with neither a value nor an error; a sentinel error is usually clearer. Func literals are judged by their own signature (in_closure). result_types lists the non-error result types as written, so nil slices and maps, which often mean an empty result, can be filtered out. Bare returns of named results, `return f()` and generated files are not checked.",
+		Description: "Detect returns of nil for every result of a function whose last result is error, such as `return nil, nil`, which leave callers with neither a value nor an error; a sentinel error is usually clearer. Func literals are judged by their own signature (in_closure). result_types lists the non-error result types as written, so nil slices and maps, which often mean an empty result, can be filtered out. Bare returns of named results, `return f()`, generated files and lines with `//nolint:nilnil` are not checked.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in DetectNilNilReturnsInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -1515,11 +1520,14 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
+		generated := generatedFilesIn(ws, in.Package)
+
 		changes := analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics)
 		if len(changes) == 0 {
 			state.RUnlock()
 
 			return textResult(map[string]any{
+				"generated_files":  generated,
 				"files_modified":   []string{},
 				"changes_count":    0,
 				"booleans_removed": []string{},
@@ -1548,6 +1556,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		out := map[string]any{
+			"generated_files":  generated,
 			"files_modified":   result.ModifiedFiles,
 			"changes_count":    result.ChangeCount,
 			"booleans_removed": allBooleansRemoved,
@@ -1658,6 +1667,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
+		generated := generatedFilesIn(ws, in.Package)
+
 		// Only chains that actually carried a rewrite count as fixed. The
 		// detector fires on any chain past the depth threshold, but the
 		// rewriter handles a narrower shape, so the two sets differ.
@@ -1702,6 +1713,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}
 
 			return textResult(map[string]any{
+				"generated_files": generated,
 				"files_modified":  []string{},
 				"changes_count":   0,
 				"functions_fixed": []string{},
@@ -1740,6 +1752,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 
 			return textResult(map[string]any{
+				"generated_files": generated,
 				"files_modified":  []string{},
 				"changes_count":   0,
 				"functions_fixed": []string{},
@@ -1789,6 +1802,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 
 			return textResult(map[string]any{
+				"generated_files": generated,
 				"files_modified":  []string{},
 				"changes_count":   0,
 				"functions_fixed": []string{},
@@ -1831,6 +1845,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		out := map[string]any{
+			"generated_files": generated,
 			"files_modified":  result.ModifiedFiles,
 			"changes_count":   result.ChangeCount,
 			"functions_fixed": functionsFixed,
@@ -1939,6 +1954,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
+		generated := generatedFilesIn(ws, in.Package)
+
 		// Only chains that actually carried a rewrite count as fixed. The
 		// detector fires on any chain that maps onto one of the requested
 		// switch forms, but the rewriter handles a narrower shape (a pure
@@ -1986,6 +2003,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}
 
 			return textResult(map[string]any{
+				"generated_files":  generated,
 				"files_modified":   []string{},
 				"changes_count":    0,
 				"functions_fixed":  []string{},
@@ -2024,6 +2042,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 
 			return textResult(map[string]any{
+				"generated_files":  generated,
 				"files_modified":   []string{},
 				"changes_count":    0,
 				"functions_fixed":  []string{},
@@ -2073,6 +2092,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 
 			return textResult(map[string]any{
+				"generated_files":  generated,
 				"files_modified":   []string{},
 				"changes_count":    0,
 				"functions_fixed":  []string{},
@@ -2098,6 +2118,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		out := map[string]any{
+			"generated_files":  generated,
 			"files_modified":   result.ModifiedFiles,
 			"changes_count":    result.ChangeCount,
 			"functions_fixed":  functionsFixed,
@@ -2178,6 +2199,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
+		generated := generatedFilesIn(ws, in.Package)
+
 		var fixed, unfixable []EarlyReturnViolationItem
 
 		for _, item := range earlyReturnItems(rr.Result) {
@@ -2194,10 +2217,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 
 			return textResult(&EarlyReturnFixResult{
-				Applied:   !in.DryRun,
-				Fixed:     []EarlyReturnViolationItem{},
-				Unfixable: unfixable,
-				Message:   "No rewritable early-return opportunities found",
+				GeneratedFiles: generated,
+				Applied:        !in.DryRun,
+				Fixed:          []EarlyReturnViolationItem{},
+				Unfixable:      unfixable,
+				Message:        "No rewritable early-return opportunities found",
 			}), nil, nil
 		}
 
@@ -2209,14 +2233,15 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		return textResult(&EarlyReturnFixResult{
-			Applied:       !in.DryRun,
-			ChangesCount:  result.ChangeCount,
-			FilesModified: result.ModifiedFiles,
-			Fixed:         fixed,
-			Unfixable:     unfixable,
-			Diffs:         result.Diffs,
-			BlockingIssue: result.BlockingIssue,
-			Message:       result.Description,
+			GeneratedFiles: generated,
+			Applied:        !in.DryRun,
+			ChangesCount:   result.ChangeCount,
+			FilesModified:  result.ModifiedFiles,
+			Fixed:          fixed,
+			Unfixable:      unfixable,
+			Diffs:          result.Diffs,
+			BlockingIssue:  result.BlockingIssue,
+			Message:        result.Description,
 		}), nil, nil
 	})
 
@@ -2275,6 +2300,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
+		generated := generatedFilesIn(ws, in.Package)
+
 		items := redundantNegationItems(rr.Result)
 
 		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
@@ -2282,10 +2309,11 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 
 			return textResult(map[string]any{
-				"files_modified": []string{},
-				"changes_count":  0,
-				"fixed":          []RedundantNegationViolationItem{},
-				"message":        "No redundant negations found",
+				"generated_files": generated,
+				"files_modified":  []string{},
+				"changes_count":   0,
+				"fixed":           []RedundantNegationViolationItem{},
+				"message":         "No redundant negations found",
 			}), nil, nil
 		}
 
@@ -2297,9 +2325,10 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		out := map[string]any{
-			"files_modified": result.ModifiedFiles,
-			"changes_count":  result.ChangeCount,
-			"fixed":          items,
+			"generated_files": generated,
+			"files_modified":  result.ModifiedFiles,
+			"changes_count":   result.ChangeCount,
+			"fixed":           items,
 		}
 
 		return textResult(withDryRun(out, result)), nil, nil
@@ -2356,7 +2385,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "fix_error_wrapping",
-		Description: "Automatically fix improper error wrapping. Wraps a bare `return err` with `fmt.Errorf` only where err is provably non-nil (inside an `if err != nil` branch, not reassigned before the return; adding the fmt import when the file lacks it), replaces `%v` with `%w`, and replaces generic error messages with descriptive context derived from the function name. Context-adding sites in `exclude_functions` (not `%v`→`%w`, which keeps the message), and sites in a file where another package is named fmt, are left unmodified and reported in `skipped`. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run.",
+		Description: "Automatically fix improper error wrapping. Wraps a bare `return err` with `fmt.Errorf` only where err is provably non-nil (inside an `if err != nil` branch, not reassigned before the return; adding the fmt import when the file lacks it), replaces `%v` with `%w`, and replaces generic error messages with descriptive context derived from the function name. Context-adding sites in `exclude_functions` (not `%v`→`%w`, which keeps the message), and sites in a file where another package is named fmt, are left unmodified and reported in `skipped`. Generated files are left out and listed in `generated_files`. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixErrorWrappingInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 
@@ -2380,6 +2409,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			state.RUnlock()
 			return errResult(err), nil, nil
 		}
+
+		generated := generatedFilesIn(ws, in.Package)
 
 		results, _ := rr.Result.([]*errorwrap.Result)
 		var skipped []ErrorWrappingSkippedItem
@@ -2414,6 +2445,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}
 
 			return textResult(map[string]any{
+				"generated_files":    generated,
 				"files_modified":     []string{},
 				"changes_count":      0,
 				"errors_wrapped":     0,
@@ -2465,6 +2497,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		}
 
 		out := map[string]any{
+			"generated_files":    generated,
 			"files_modified":     result.ModifiedFiles,
 			"changes_count":      result.ChangeCount,
 			"errors_wrapped":     errorsWrapped,

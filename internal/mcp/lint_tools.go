@@ -32,7 +32,7 @@ func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "lint",
 		Description: "Run every gorefactor analyzer with its default options, or the subset named in `analyzers`, and list the findings by file and line with a count per analyzer. " +
-			"Reports the same findings as the gorefactor-lint command. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options.",
+			"Reports the same findings as the gorefactor-lint command. A `//nolint` or `//nolint:<analyzer>` comment suppresses findings as in golangci-lint: on its own line, or in the whole declaration or statement below it; the detect_* and fix_* tools honour it too. Generated files are left out and counted in generated_files_skipped. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in LintInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -59,6 +59,12 @@ func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 			"total_count": len(findings),
 			"counts":      counts,
 		}
+
+		generated := len(generatedFilesIn(ws, in.Package))
+		if generated > 0 {
+			out["generated_files_skipped"] = generated
+		}
+
 		if len(skipped) > 0 {
 			out["skipped_packages"] = skipped
 		}

@@ -36,6 +36,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -94,7 +95,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Doc:              doc,
 		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
-		Requires:         []*analysis.Analyzer{filedata.Analyzer},
+		Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 	}
 }
 
@@ -172,7 +173,7 @@ func (w *walker) trySimplify(unary *ast.UnaryExpr, stack []ast.Node, fnName stri
 	before := srctext.CountNegations(unary)
 
 	text, after, prec, ok := srctext.PushNeg(w.pass.Fset, w.content, w.pass.TypesInfo, unary.X)
-	if !ok || before-after < w.cfg.minReduction {
+	if !ok || before-after < w.cfg.minReduction || suppress.At(w.pass, unary.Pos()) {
 		return false
 	}
 

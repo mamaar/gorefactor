@@ -49,6 +49,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -112,7 +113,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Doc:              "detects nested if-else chains that should use early returns (guard clauses)",
 		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
-		Requires:         []*analysis.Analyzer{filedata.Analyzer},
+		Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 	}
 }
 
@@ -307,8 +308,9 @@ func assignedNames(stmt ast.Stmt) map[string]bool {
 }
 
 // tryChain reports a chain past the thresholds and attaches whatever rewrite
-// could be built for it. It returns whether the chain was reported, which is
-// also whether the caller should stop descending into it.
+// could be built for it. It returns whether the chain was reported, or kept out
+// of the report by the source, which is also whether the caller should stop
+// descending into it.
 func (w *walker) tryChain(ifStmt *ast.IfStmt, fnName string, d dest) bool {
 	depth := measureIfElseDepth(ifStmt, 1)
 	if depth <= w.cfg.maxNesting {
@@ -321,6 +323,11 @@ func (w *walker) tryChain(ifStmt *ast.IfStmt, fnName string, d dest) bool {
 
 	if w.alreadyReported(ifStmt) {
 		return false
+	}
+
+	if suppress.At(w.pass, ifStmt.Pos()) {
+		w.reported = append(w.reported, span{ifStmt.Pos(), ifStmt.End()})
+		return true
 	}
 
 	res := w.flattenChain(ifStmt, d)

@@ -10,6 +10,8 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -66,7 +68,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Doc:              "analyzes cyclomatic and cognitive complexity of functions",
 		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
-		Requires:         []*analysis.Analyzer{inspect.Analyzer},
+		Requires:         []*analysis.Analyzer{inspect.Analyzer, suppress.Analyzer},
 	}
 }
 
@@ -82,7 +84,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 			}
 
 			metrics := calculateMetrics(pass.Fset, funcDecl)
-			if metrics.CyclomaticComplexity < cfg.minComplexity {
+			if metrics.CyclomaticComplexity < cfg.minComplexity || suppress.At(pass, funcDecl.Pos()) {
 				continue
 			}
 

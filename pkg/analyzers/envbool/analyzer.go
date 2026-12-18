@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -51,6 +53,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Doc:              "detects environment boolean parameters passed down call stacks",
 		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
+		Requires:         []*analysis.Analyzer{suppress.Analyzer},
 	}
 }
 
@@ -101,7 +104,7 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, maxDepth int) []*Res
 			}
 
 			chain, depth := tracePropagation(fn, name.Name)
-			if depth < maxDepth {
+			if depth < maxDepth || suppress.At(pass, name.Pos()) {
 				continue
 			}
 

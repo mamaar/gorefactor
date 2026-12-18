@@ -11,6 +11,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -77,7 +78,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		RunDespiteErrors: true,
 		Doc:              "detects intermediate boolean variables used for branching that should be switch statements instead",
 		ResultType:       reflect.TypeFor[[]*Result](),
-		Requires:         []*analysis.Analyzer{filedata.Analyzer},
+		Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
 			return run(pass, cfg)
 		},
@@ -99,8 +100,7 @@ func run(pass *analysis.Pass, cfg *config) ([]*Result, error) {
 type boolAssign struct {
 	varName    string
 	sourceExpr string // text of the LHS of == or !=
-	line       int
-	column     int
+	pos        token.Pos
 }
 
 // boolAssignDetail stores full detail needed for fix generation.
@@ -158,11 +158,11 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, content []byte, cfg 
 			varSet[ba.varName] = true
 		}
 
-		if !usedInBranching(fn.Body, varSet) {
+		if !usedInBranching(fn.Body, varSet) || suppress.At(pass, fn.Pos()) || suppress.At(pass, group[0].pos) {
 			continue
 		}
 
-		pos := pass.Fset.Position(fn.Pos())
+		pos := pass.Fset.Position(group[0].pos)
 		suggestion := fmt.Sprintf("Replace boolean variables with switch %s { ... }", sourceExpr)
 
 		diag := analysis.Diagnostic{
@@ -203,8 +203,8 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, content []byte, cfg 
 
 		results = append(results, &Result{
 			File:             pos.Filename,
-			Line:             group[0].line,
-			Column:           group[0].column,
+			Line:             pos.Line,
+			Column:           pos.Column,
 			Function:         fn.Name.Name,
 			SourceVariable:   sourceExpr,
 			BooleanVariables: varNames,
@@ -252,12 +252,10 @@ func collectBoolAssigns(fset *token.FileSet, body *ast.BlockStmt, content []byte
 		}
 
 		src := exprText(fset, content, binExpr.X)
-		pos := fset.Position(assign.Pos())
 		results = append(results, boolAssign{
 			varName:    ident.Name,
 			sourceExpr: src,
-			line:       pos.Line,
-			column:     pos.Column,
+			pos:        assign.Pos(),
 		})
 
 		return true

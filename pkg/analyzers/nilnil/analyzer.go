@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is one return of all-nil values with a nil error.
@@ -25,13 +26,13 @@ type Result struct {
 	Code        string   `json:"code"`
 }
 
-// Analyzer reports nil, nil returns outside generated files.
+// Analyzer reports nil, nil returns.
 var Analyzer = &analysis.Analyzer{
 	Name:             "nilnil",
 	RunDespiteErrors: true,
 	Doc:              "detects returns of nil values together with a nil error",
 	ResultType:       reflect.TypeFor[[]*Result](),
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
+	Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 	Run: func(pass *analysis.Pass) (any, error) {
 		return run(pass), nil
 	},
@@ -42,10 +43,6 @@ func run(pass *analysis.Pass) []*Result {
 	var results []*Result
 
 	for _, file := range pass.Files {
-		if ast.IsGenerated(file) {
-			continue
-		}
-
 		content := fd.Content[file]
 		for _, decl := range file.Decls {
 			name := ""
@@ -95,7 +92,7 @@ func checkFunc(pass *analysis.Pass, ft *ast.FuncType, body *ast.BlockStmt, name 
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			if len(n.Results) != len(resultTypes)+1 || !allNil(pass.TypesInfo, n.Results) {
+			if len(n.Results) != len(resultTypes)+1 || !allNil(pass.TypesInfo, n.Results) || suppress.At(pass, n.Pos()) {
 				return true
 			}
 

@@ -27,6 +27,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Pattern names the shape of conditional a finding describes.
@@ -132,7 +133,7 @@ func NewAnalyzer(opts ...Option) *analysis.Analyzer {
 		Doc:              "detects conditionals that should be inverted into early-return guard clauses",
 		ResultType:       reflect.TypeFor[[]*Result](),
 		Run:              makeRun(cfg),
-		Requires:         []*analysis.Analyzer{filedata.Analyzer},
+		Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 	}
 }
 
@@ -296,6 +297,10 @@ func assignedNames(stmt ast.Stmt) map[string]bool {
 // A finding recorded without a fix returns false so the walk still descends
 // into it — an unfixable finding emits no text edit, so nothing can overlap.
 func (w *walker) tryMatch(ifStmt *ast.IfStmt, kind blockKind, fnName string, fnType *ast.FuncType, enc enclosing) bool {
+	if suppress.At(w.pass, ifStmt.Pos()) {
+		return false
+	}
+
 	if ifStmt.Else != nil {
 		return w.tryElseAfterReturn(ifStmt, fnName, enc)
 	}

@@ -60,6 +60,10 @@ configuration, or that of the file asked from if the host's leaves it out.
 server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the suggested fixes. The `lint`
 tool reports the same findings inside the server, except in cgo files, where `nilnil` and `nilreceiver` report only there.
 
+`//nolint` or `//nolint:errorwrap,nilnil` keeps findings out, by the rules of golangci-lint: on the line of the finding,
+or above a statement, declaration or package clause for everything in it. `//nolint:gorefactor` names all analyzers. The
+MCP tools honour it as well, the `fix_*` ones included. Generated files are never reported on.
+
 The same analyzers are a golangci-lint module plugin. `golangci-lint custom` (v2.15.0, run with Go 1.27 or later) reads
 `.custom-gcl.yml` and builds `bin/custom-gcl`, which runs them once the configuration enables them:
 
@@ -230,7 +234,7 @@ A file watcher keeps the workspace state current as files change on disk.
 
 A plan is written all or nothing. Every file's new content is computed before anything is written, and if a file then fails to write or delete, the files already written are restored and directories created for new files are removed. A moved file that is not Go keeps its bytes and its file mode, including when it is restored.
 
-GoRefactor does not edit a file that carries the Go generated-code header (`// Code generated ... DO NOT EDIT.` before the package clause). An operation whose plan edits one is refused before anything is written, the allow-breaking setting cannot override it, and `dry_run` returns `success: false` with a `blocking_issue` naming the files, diffs still shown. Change the generator's input and regenerate. `move_package`, `move_dir`, `move_packages` and `rename_package` still relocate generated files and rewrite their package clause and import paths, keeping the header. `touch` and `run_go_fix` skip generated files and report them as `skipped` with a reason.
+GoRefactor does not edit a file that carries the Go generated-code header (`// Code generated ... DO NOT EDIT.` before the package clause). An operation whose plan edits one is refused before anything is written, the allow-breaking setting cannot override it, and `dry_run` returns `success: false` with a `blocking_issue` naming the files, diffs still shown. Change the generator's input and regenerate. `move_package`, `move_dir`, `move_packages` and `rename_package` still relocate generated files and rewrite their package clause and import paths, keeping the header. `touch` and `run_go_fix` skip generated files and report them as `skipped` with a reason. The analyzers report nothing in generated files, so the `fix_*` tools work on the rest and list those files in `generated_files`, and `lint` counts them in `generated_files_skipped`.
 
 `fix_early_returns` covers three shapes that `fix_deep_if_else_chains` does not, since that one only fires when an `else` is present and nesting already exceeds a depth threshold. `guard_clause` is `if cond { body }` as the last statement of a function, rewritten to `if !cond { return }` followed by the body. `loop_continue` is the same shape as the last statement of a `for` or `range` body, rewritten with `continue`. `else_after_return` is `if cond { …; return } else { body }`, rewritten by dropping the `else` and dedenting its body. A single call rewrites control flow across every matching function in the workspace at once, so preview it with `dry_run` before applying.
 

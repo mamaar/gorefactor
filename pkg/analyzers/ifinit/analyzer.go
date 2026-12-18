@@ -14,6 +14,7 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // Result is the typed result returned for MCP consumption.
@@ -37,7 +38,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:              "detects if/switch-init assignments that should be split into separate assignment and if/switch-check",
 	ResultType:       reflect.TypeFor[[]*Result](),
 	Run:              run,
-	Requires:         []*analysis.Analyzer{filedata.Analyzer},
+	Requires:         []*analysis.Analyzer{filedata.Analyzer, suppress.Analyzer},
 }
 
 // fixMessage MUST stay byte-identical: it flows into types.Change.Description,
@@ -261,7 +262,7 @@ func (w *walker) handleIfChain(node *ast.IfStmt, declared scope, isElseIf, guard
 	w.processFuncLitsIn(node.Init)
 	w.processFuncLitsIn(node.Cond)
 
-	if !guarded {
+	if !guarded && !suppress.At(w.pass, node.Pos()) {
 		assign, ok := matchInitAssign(node.Init)
 		if ok {
 			w.emitIfFix(node, assign, declared, isElseIf, list, idx, cascaded)
@@ -286,7 +287,7 @@ func (w *walker) handleSwitch(node *ast.SwitchStmt, declared scope, guarded bool
 	w.processFuncLitsIn(node.Init)
 	w.processFuncLitsIn(node.Tag)
 
-	if !guarded {
+	if !guarded && !suppress.At(w.pass, node.Pos()) {
 		assign, ok := matchInitAssign(node.Init)
 		if ok {
 			w.emitSwitchFix(node, assign, declared, list, idx, cascaded)
@@ -315,7 +316,7 @@ func (w *walker) handleTypeSwitch(node *ast.TypeSwitchStmt, declared scope, guar
 	w.processFuncLitsIn(node.Init)
 	w.processFuncLitsIn(node.Assign)
 
-	if !guarded && node.Init != nil {
+	if !guarded && node.Init != nil && !suppress.At(w.pass, node.Pos()) {
 		w.emitTypeSwitchFix(node, declared, list, idx, cascaded)
 	}
 
