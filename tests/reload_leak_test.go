@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -109,27 +110,57 @@ func TestLoadWorkspace_ReloadDoesNotLeakDescriptorsOrGoroutines(t *testing.T) {
 	assertNoGrowth(t, fdsBefore, goroutinesBefore)
 }
 
-func TestLoadWorkspace_FailedLoadLeavesNoWatcher(t *testing.T) {
+func TestLoadWorkspace_FailedLoadKeepsTheWatcherWithoutLeaking(t *testing.T) {
 	dir := reloadFixture(t)
 	s := mcp.NewMCPServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	fdsBefore := openFDs(t)
+	fdsBefore, goroutinesBefore := openFDs(t), runtime.NumGoroutine()
 
 	_, err := s.LoadWorkspace(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = s.LoadWorkspace(context.Background(), dir+"/does-not-exist")
-	if err == nil {
-		t.Fatal("expected load of a missing path to fail")
+	for range reloadCount {
+		_, err = s.LoadWorkspace(context.Background(), dir+"/does-not-exist")
+		if err == nil {
+			t.Fatal("expected load of a missing path to fail")
+		}
 	}
 
-	got := openFDs(t)
-	if got > fdsBefore+8 {
-		t.Errorf("fds after failed load = %d, want about the %d held before any load", got, fdsBefore)
+	added := filepath.Join(dir, "p0", "added.go")
+	mustWrite(t, added, "package p0\n\nfunc Added() {}\n")
+
+	// Called without the MCP middleware, so only the watcher can notice the file.
+	if !eventuallyLoaded(t, s, added) {
+		t.Error("file created after a failed load was not picked up by the watcher")
 	}
 
 	s.Close()
+	assertNoGrowth(t, fdsBefore, goroutinesBefore)
+}
+
+func eventuallyLoaded(t *testing.T, s *mcp.MCPServer, path string) bool {
+	t.Helper()
+
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		s.RLock()
+
+		ws, err := s.GetWorkspace()
+		if err != nil {
+			s.RUnlock()
+			t.Fatal(err)
+		}
+
+		_, _, err = ws.FindFile(path)
+
+		s.RUnlock()
+
+		if err == nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 func TestLoadWorkspaceTool_ReloadWithOperationsDoesNotLeak(t *testing.T) {

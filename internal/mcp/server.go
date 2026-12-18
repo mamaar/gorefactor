@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,28 +50,19 @@ func NewMCPServer(logger *slog.Logger) *MCPServer {
 
 // LoadWorkspace loads (or reloads) a workspace at the given path.
 // It builds the reference index upfront and starts a background watcher for incremental updates.
+// On failure the previous workspace and its watcher stay.
 // Returns (indexBuilt, error) where indexBuilt indicates if the reference index was successfully built.
 func (s *MCPServer) LoadWorkspace(ctx context.Context, path string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	// Stop any existing watcher.
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
-	}
-
-	if s.watcher != nil {
-		_ = s.watcher.Close()
-		s.watcher = nil
-	}
 
 	indexBuilt, err := s.loadSetLocked(path)
 	if err != nil {
 		return false, err
 	}
 
-	// Start watcher.
+	s.stopWatcherLocked()
+
 	w, err := watch.NewWatcher(path, 200*time.Millisecond, s.logger)
 	if err != nil {
 		s.logger.Warn("watcher unavailable, workspace will not auto-update", "err", err)
@@ -84,9 +76,20 @@ func (s *MCPServer) LoadWorkspace(ctx context.Context, path string) (bool, error
 
 	ch := make(chan []watch.ChangeEvent, 4)
 	go s.runWatcher(watchCtx, w, ch)
-	go s.applyWatchedChanges(ch)
+	go s.applyWatchedChanges(w, ch)
 
 	return indexBuilt, nil
+}
+
+// stopWatcherLocked stops the watcher, if any. s.mu must be held.
+func (s *MCPServer) stopWatcherLocked() {
+	if s.watcher == nil {
+		return
+	}
+
+	s.cancel()
+	_ = s.watcher.Close()
+	s.cancel, s.watcher = nil, nil
 }
 
 // loadSetLocked loads the workspace at path with its reference index and
@@ -166,11 +169,14 @@ func (s *MCPServer) runWatcher(ctx context.Context, w *watch.Watcher, ch chan<- 
 	}
 }
 
-// applyWatchedChanges applies each batch received on ch to the workspace.
-func (s *MCPServer) applyWatchedChanges(ch <-chan []watch.ChangeEvent) {
+// applyWatchedChanges applies each batch w sent on ch to the workspace. Those
+// left once w is replaced are dropped: they may be of another workspace.
+func (s *MCPServer) applyWatchedChanges(w *watch.Watcher, ch <-chan []watch.ChangeEvent) {
 	for events := range ch {
 		s.mu.Lock()
-		s.updater.HandleChanges(events)
+		if s.watcher == w {
+			s.updater.HandleChanges(events)
+		}
 		s.mu.Unlock()
 	}
 }
@@ -263,10 +269,20 @@ func (s *MCPServer) RefreshStaleFiles() {
 		s.logger.Error("reload after a module file change failed", "err", err)
 	}
 
+	// Directories on disk include new ones, recorded ones include removed ones.
+	tree := s.set.Sources()
+
+	dirs, err := analysis.SourceDirs(s.set.Primary().Workspace.RootPath)
+	if err != nil {
+		s.logger.Error("looking for new directories failed", "err", err)
+	}
+
+	dirs = append(dirs, tree.Dirs()...)
+	slices.Sort(dirs)
+
 	var events []watch.ChangeEvent
 
-	tree := s.set.Sources()
-	for _, dir := range tree.Dirs() {
+	for _, dir := range slices.Compact(dirs) {
 		events = append(events, staleEvents(tree, dir)...)
 	}
 
@@ -326,13 +342,5 @@ func (s *MCPServer) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
-	}
-
-	if s.watcher != nil {
-		_ = s.watcher.Close()
-		s.watcher = nil
-	}
+	s.stopWatcherLocked()
 }

@@ -279,6 +279,19 @@ func (t *SourceTree) load(w *treeWalker) error {
 	return l.err
 }
 
+// SourceDirs lists the directories Load reads for root as they are on disk now.
+// On an error it returns those found before it.
+func SourceDirs(root string) ([]string, error) {
+	w := &treeWalker{root: absDir(root)}
+
+	err := filepath.WalkDir(w.root, w.visit)
+	if err != nil {
+		return w.dirs, fmt.Errorf("source dirs: %w", err)
+	}
+
+	return w.dirs, nil
+}
+
 type treeWalker struct {
 	root string
 	dirs []string

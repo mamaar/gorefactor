@@ -268,3 +268,25 @@ func TestRefreshStaleFiles_RemovedConstraintAddsSymbols(t *testing.T) {
 		t.Fatal("symbols of a file that lost its constraint are not visible")
 	}
 }
+
+func TestRefreshStaleFiles_SeesPackagesCreatedAfterLoad(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{"lib/base.go": constrainBase})
+
+	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	mustWrite(t, filepath.Join(dir, "fresh", "fresh.go"), "package fresh\n\nfunc Fresh() {}\n")
+	mustWrite(t, filepath.Join(dir, "a", "b", "deep.go"), "package b\n\nfunc Deep() {}\n")
+	mustWrite(t, filepath.Join(dir, "testdata", "skipped.go"), "package skipped\n\nfunc Skipped() {}\n")
+
+	for symbol, want := range map[string]bool{"Fresh": true, "Deep": true, "Skipped": false} {
+		res, err := sess.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: "analyze_symbol", Arguments: map[string]any{"symbol": symbol}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res.IsError == want {
+			t.Errorf("%s visible = %v, want %v: %s", symbol, !res.IsError, want, errText(res))
+		}
+	}
+}

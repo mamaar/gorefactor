@@ -9,8 +9,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/fsnotify/fsnotify"
+
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
+	"github.com/mamaar/gorefactor/pkg/watch"
 )
 
 func TestSyncWorkspaceChanges_ReachesBuiltSecondaryViews(t *testing.T) {
@@ -105,4 +108,49 @@ func (s *MCPServer) viewOf(ws *types.Workspace) *analysis.View {
 	}
 
 	return s.set.Primary()
+}
+
+func TestApplyWatchedChanges_DropsBatchesOfAReplacedWatcher(t *testing.T) {
+	s := NewMCPServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer s.Close()
+
+	roots := []string{t.TempDir(), t.TempDir()}
+	for _, root := range roots {
+		for name, content := range map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n", "a.go": "package m\n"} {
+			err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	_, err := s.LoadWorkspace(t.Context(), roots[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	replaced := s.watcher
+
+	_, err = s.LoadWorkspace(t.Context(), roots[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ch := make(chan []watch.ChangeEvent, 1)
+	ch <- []watch.ChangeEvent{{Path: filepath.Join(roots[0], "a.go"), Op: fsnotify.Write}}
+
+	close(ch)
+	s.applyWatchedChanges(replaced, ch)
+
+	s.RLock()
+	defer s.RUnlock()
+
+	ws, err := s.GetWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(ws.Packages) != 1 {
+		t.Errorf("workspace has %d packages, want only its own", len(ws.Packages))
+	}
 }
