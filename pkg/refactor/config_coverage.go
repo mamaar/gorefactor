@@ -435,6 +435,26 @@ func unresolvedMentions(v *analysis.View, names map[string]bool) []unresolvedMen
 	return out
 }
 
+// unresolvedUsesOf returns a blocker for each unresolved mention in v that could
+// be a use of symbol.
+func unresolvedUsesOf(v *analysis.View, symbol *types.Symbol) []types.Blocker {
+	key, ok := symbolKeyOf(symbol)
+	if !ok {
+		return nil
+	}
+
+	var out []types.Blocker
+	reach := analysis.NewImportReach(v)
+
+	for _, m := range unresolvedMentions(v, map[string]bool{symbol.Name: true}) {
+		if mayUse(reach, filepath.Dir(m.File), m.file.AST, key, filepath.Dir(symbol.File)) {
+			out = append(out, m.blocker())
+		}
+	}
+
+	return out
+}
+
 // blocker returns m as a use known by name only.
 func (m unresolvedMention) blocker() types.Blocker {
 	return types.Blocker{Reference: m.Reference, Unverified: "the file has a type error: " + m.err.Error()}

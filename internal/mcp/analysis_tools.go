@@ -67,6 +67,9 @@ type SymbolInfo struct {
 	Signature string          `json:"signature,omitempty"`
 	RefCount  int             `json:"reference_count"`
 	Refs      []ReferenceInfo `json:"references,omitempty"`
+	// UnverifiedRefs are places that name the symbol where a type error, such as
+	// an import cycle, keeps them from being resolved.
+	UnverifiedRefs []PossibleUseItem `json:"unverified_references,omitempty"`
 	// Declarations is set when build configurations declare the symbol in
 	// more than one place; File, Line and Column are the default configuration's, else the first that declares it.
 	Declarations []DeclarationInfo `json:"declarations,omitempty"`
@@ -723,7 +726,7 @@ type AnalyzeDependenciesInput struct {
 func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "analyze_symbol",
-		Description: "Analyze a symbol: find its definition, properties, and all references across the workspace under every build configuration, so declarations and callers in files excluded by build constraints are found. When configurations declare it in more than one place, `declarations` lists each with the configurations that declare it; `build_configs` and `uncovered_files` appear as for the planning tools. Only package-level symbols are addressable; function-local constants, types and variables are not. The name of methods of several types is refused: use Type.Method.",
+		Description: "Analyze a symbol: find its definition, properties, and all references across the workspace under every build configuration, so declarations and callers in files excluded by build constraints are found. When configurations declare it in more than one place, `declarations` lists each with the configurations that declare it; `build_configs` and `uncovered_files` appear as for the planning tools. Only package-level symbols are addressable; function-local constants, types and variables are not. The name of methods of several types is refused: use Type.Method. Places that name the symbol but that a type error, such as an import cycle, leaves unresolved are listed in `unverified_references` and not counted.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in AnalyzeSymbolInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -759,6 +762,10 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		for _, ref := range report.References {
 			info.Refs = append(info.Refs, ReferenceInfo{File: ref.File, Line: ref.Line, Column: ref.Column})
+		}
+
+		for _, use := range report.Unverified {
+			info.UnverifiedRefs = append(info.UnverifiedRefs, PossibleUseItem{File: use.File, Line: use.Line, Reason: use.Unverified})
 		}
 
 		if len(report.Configs) > 1 {

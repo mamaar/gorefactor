@@ -29,6 +29,9 @@ type SymbolReport struct {
 	Declarations []SymbolDeclaration
 	// References are deduplicated by position.
 	References []*types.Reference
+	// Unverified holds the identifiers that could be uses but that a type error
+	// left unresolved in every configuration.
+	Unverified []types.Blocker
 	// Unchecked holds files of the declaring and referencing directories that
 	// no configuration type-checks: references in them are missing.
 	Unchecked []analysis.UncheckedFile
@@ -44,6 +47,7 @@ func (e *DefaultEngine) AnalyzeSymbolAcrossConfigs(name, pkg string) (*SymbolRep
 		pkg:   pkg,
 		decls: make(map[declSite]*SymbolDeclaration),
 		refs:  make(map[symbolRefSite]*types.Reference),
+		maybe: make(map[symbolRefSite]types.Blocker),
 		dirs:  make(map[string]bool),
 	}
 
@@ -82,6 +86,16 @@ func (e *DefaultEngine) AnalyzeSymbolAcrossConfigs(name, pkg string) (*SymbolRep
 	slices.SortFunc(out.References, func(a, b *types.Reference) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 	})
+
+	for site, b := range run.maybe {
+		if run.refs[site] == nil {
+			out.Unverified = append(out.Unverified, b)
+		}
+	}
+
+	slices.SortFunc(out.Unverified, func(a, b types.Blocker) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Offset, b.Offset))
+	})
 	out.Unchecked = analysis.UncheckedFiles(views, slices.Sorted(maps.Keys(run.dirs)))
 
 	return out, nil
@@ -98,6 +112,7 @@ type symbolRun struct {
 	pkgPath   string // directory of the package the first declaring view found
 	decls     map[declSite]*SymbolDeclaration
 	refs      map[symbolRefSite]*types.Reference
+	maybe     map[symbolRefSite]types.Blocker
 	dirs      map[string]bool
 }
 
@@ -134,6 +149,10 @@ func (r *symbolRun) visit(e *DefaultEngine, v *analysis.View, out *SymbolReport)
 	for _, ref := range refs {
 		r.refs[symbolRefSite{ref.File, ref.Line, ref.Column}] = ref
 		r.dirs[filepath.Dir(ref.File)] = true
+	}
+
+	for _, b := range unresolvedUsesOf(v, symbol) {
+		r.maybe[symbolRefSite{b.File, b.Line, b.Column}] = b
 	}
 
 	return nil

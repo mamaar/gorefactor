@@ -1738,162 +1738,50 @@ func (sr *SymbolResolver) InvalidateCacheForFile(filePath string) {
 
 // Helper methods for advanced resolution
 
-func (sr *SymbolResolver) getInterfaceMethods(iface *types.Symbol) ([]*types.Symbol, error) {
-	// DEBUG: Early logging
-	sr.logger.Debug("getInterfaceMethods called",
-		"interface", iface.Name,
-		"package", iface.Package,
-		"file", iface.File)
-
-	// Find the interface definition and extract method signatures
+// interfaceMethods returns the methods of iface and of the workspace interfaces
+// it embeds. The interfaces in seen are left out.
+func (sr *SymbolResolver) interfaceMethods(iface *types.Symbol, seen map[*types.Symbol]bool) []*types.Symbol {
 	file := sr.findFileContainingSymbol(iface)
-	if file == nil {
-		// DEBUG: File not found
-		sr.logger.Debug("findFileContainingSymbol returned nil",
-			"interface", iface.Name)
+	if file == nil || file.AST == nil || seen[iface] {
+		return nil
+	}
 
-		// If this is a test file that can't be found, return empty methods instead of error
-		// This allows change-signature operations to proceed when there are duplicate interfaces in test files
-		if strings.HasSuffix(iface.File, "_test.go") {
-			return []*types.Symbol{}, nil
-		}
+	seen[iface] = true
+	methods := slices.Clone(file.Package.Symbols.Methods[iface.Name])
 
-		return nil, &types.RefactorError{
-			Type:    types.SymbolNotFound,
-			Message: "could not find file containing interface",
-			File:    iface.File,
+	for _, expr := range embeddedInterfaces(file.AST, iface.Name) {
+		embedded := sr.scopeAnalyzer.resolveTypeExpression(expr, file)
+		if embedded != nil && embedded.Kind == types.InterfaceSymbol {
+			methods = append(methods, sr.interfaceMethods(embedded, seen)...)
 		}
 	}
 
-	var methods []*types.Symbol
+	return methods
+}
 
-	sr.logger.Debug("getInterfaceMethods called for interface",
-		"interface", iface.Name,
-		"package", iface.Package)
+// embeddedInterfaces returns the elements the interface type name of file embeds.
+func embeddedInterfaces(file *ast.File, name string) []ast.Expr {
+	var embedded []ast.Expr
 
-	// Find the interface declaration
-	ast.Inspect(file.AST, func(n ast.Node) bool {
-		typeSpec, ok := n.(*ast.TypeSpec)
-		if ok && typeSpec.Name.Name == iface.Name {
-			sr.logger.Debug("Found TypeSpec", "name", iface.Name)
-
-			interfaceType, ok := typeSpec.Type.(*ast.InterfaceType)
-			if ok {
-				sr.logger.Debug("Found InterfaceType", "method_count", len(interfaceType.Methods.List))
-
-				for i, method := range interfaceType.Methods.List {
-					sr.logger.Debug("Processing method/field",
-						"index", i,
-						"names", method.Names,
-						"type", fmt.Sprintf("%T", method.Type))
-
-					if len(method.Names) > 0 {
-						// Named method
-						sr.logger.Debug("Named method", "name_count", len(method.Names))
-
-						for _, name := range method.Names {
-							pos := sr.workspace.FileSet.Position(name.Pos())
-							methodSymbol := &types.Symbol{
-								Name:     name.Name,
-								Kind:     types.MethodSymbol,
-								Package:  iface.Package,
-								File:     iface.File,
-								Position: name.Pos(),
-								End:      name.End(),
-								Line:     pos.Line,
-								Column:   pos.Column,
-								Exported: sr.isExported(name.Name),
-								Parent:   iface,
-							}
-							methods = append(methods, methodSymbol)
-
-							sr.logger.Debug("Added method", "name", name.Name)
-						}
-					} else {
-						// Embedded interface - recursively get its methods
-						sr.logger.Debug("Embedded field (no names)")
-
-						ident, ok := method.Type.(*ast.Ident)
-						if ok {
-							sr.logger.Debug("Type is *ast.Ident", "name", ident.Name)
-							// Look up the embedded interface in the same package
-							pkg := sr.workspace.Packages[iface.Package]
-							if pkg == nil {
-								// Try to convert module-relative import path to absolute path
-								if sr.workspace.Module != nil && strings.HasPrefix(iface.Package, sr.workspace.Module.Path+"/") {
-									relativePath := strings.TrimPrefix(iface.Package, sr.workspace.Module.Path+"/")
-									absPath := sr.workspace.RootPath + "/" + relativePath
-
-									p, exists := sr.workspace.Packages[absPath]
-									if exists {
-										pkg = p
-
-										sr.logger.Debug("Found package by converting module path to absolute",
-											"iface.Package", iface.Package,
-											"absPath", absPath)
-									}
-								}
-							}
-
-							if pkg == nil {
-								sr.logger.Debug("Package not found for embedded interface",
-									"iface.Package", iface.Package,
-									"embedded", ident.Name)
-							}
-
-							if pkg != nil && pkg.Symbols != nil {
-								sr.logger.Debug("Looking up in package symbols",
-									"name", ident.Name,
-									"package", pkg.Path,
-									"types_count", len(pkg.Symbols.Types))
-
-								// Debug: list all available types
-								var typeNames []string
-								for typeName := range pkg.Symbols.Types {
-									typeNames = append(typeNames, typeName)
-								}
-
-								sr.logger.Debug("Available types in package", "types", typeNames)
-
-								// Check if it's a type (interface)
-								embeddedIface, exists := pkg.Symbols.Types[ident.Name]
-								if exists {
-									sr.logger.Debug("Found type", "name", ident.Name, "kind", embeddedIface.Kind)
-
-									if embeddedIface.Kind == types.InterfaceSymbol {
-										// Recursively get methods from embedded interface
-										sr.logger.Debug("Recursively getting methods", "interface", ident.Name)
-
-										embeddedMethods, err := sr.getInterfaceMethods(embeddedIface)
-										if err == nil {
-											sr.logger.Debug("Got methods from interface",
-												"count", len(embeddedMethods),
-												"interface", ident.Name)
-											methods = append(methods, embeddedMethods...)
-										} else {
-											sr.logger.Debug("Error getting methods", "error", err)
-										}
-									}
-								} else {
-									sr.logger.Debug("Type not found in package symbols", "name", ident.Name)
-								}
-							} else {
-								sr.logger.Debug("Package or symbols is nil")
-							}
-						} else {
-							sr.logger.Debug("Type is NOT *ast.Ident", "type", fmt.Sprintf("%T", method.Type))
-						}
-					}
-				}
-			}
-
-			return false
+	for spec := range ast.Preorder(file) {
+		ts, ok := spec.(*ast.TypeSpec)
+		if !ok || ts.Name.Name != name {
+			continue
 		}
 
-		return true
-	})
+		iface, ok := ts.Type.(*ast.InterfaceType)
+		if !ok {
+			continue
+		}
 
-	return methods, nil
+		for _, field := range iface.Methods.List {
+			if len(field.Names) == 0 {
+				embedded = append(embedded, field.Type)
+			}
+		}
+	}
+
+	return embedded
 }
 
 func (sr *SymbolResolver) findPromotedMethods(symbol *types.Symbol) ([]*types.Symbol, error) {
@@ -2120,36 +2008,17 @@ func (sr *SymbolResolver) methodBelongsToType(methodSym *types.Symbol, typeSym *
 }
 
 func (sr *SymbolResolver) typeMethods(methodReceiverType *types.Symbol, typeSym *types.Symbol) ([]*types.Symbol, error) {
-	var methods []*types.Symbol
-	var err error
-
 	sr.logger.Debug("Interface matching",
 		"method_receiver", methodReceiverType.Name,
 		"method_receiver_kind", methodReceiverType.Kind,
 		"type", typeSym.Name,
 		"type_kind", typeSym.Kind)
 
-	// Use appropriate method to get methods based on type kind
 	if typeSym.Kind == types.InterfaceSymbol {
-		// Both are interfaces - check if typeSym embeds methodReceiverType
-		sr.logger.Debug("Both are interfaces, calling getInterfaceMethods", "type", typeSym.Name)
-		methods, err = sr.getInterfaceMethods(typeSym)
-		sr.logger.Debug("getInterfaceMethods returned",
-			"method_count", len(methods),
-			"error", err)
-
-		for i, m := range methods {
-			sr.logger.Debug("Method",
-				"index", i,
-				"name", m.Name,
-				"package", m.Package)
-		}
-	} else {
-		// typeSym is a concrete type - get its method set
-		methods, err = sr.ResolveMethodSet(typeSym)
+		return sr.interfaceMethods(typeSym, make(map[*types.Symbol]bool)), nil
 	}
 
-	return methods, err
+	return sr.ResolveMethodSet(typeSym)
 }
 
 // resolveTypesObject resolves a Symbol to its go/types.Object by looking up
