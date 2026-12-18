@@ -65,3 +65,21 @@ func TestCleanAliases_LeavesWhatItCannotCheckAndWhatMayBeConfused(t *testing.T) 
 	assertFileUnchanged(t, dir, "a/a.go", broken)
 	assertFileUnchanged(t, dir, "b/b.go", confused)
 }
+
+func TestCleanAliases_CleansTestFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := writeInlineWorkspace(t, map[string]string{
+		"a/a.go":      "package a\n",
+		"a/a_test.go": "package a\n\nimport os \"os\"\n\nvar _ = os.Args\n",
+		"a/x_test.go": "package a_test\n\nimport os \"os\"\n\nvar _ = os.Args\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	callJSON(t, sess, "clean_aliases", map[string]any{})
+	assertFileContains(t, dir, "a/a_test.go", "\t\"os\"\n")
+	assertFileContains(t, dir, "a/x_test.go", "\t\"os\"\n")
+	mustBuild(t, dir)
+}

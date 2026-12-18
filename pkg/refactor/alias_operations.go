@@ -42,7 +42,7 @@ func (op *CleanAliasesOperation) Execute(ws *types.Workspace) (*types.Refactorin
 	}
 
 	for _, pkg := range ws.Packages {
-		for _, file := range pkg.Files {
+		for _, file := range packageAllFiles(pkg) {
 			changes := op.cleanFileAliases(ws, pkg, file, plan)
 
 			plan.Changes = append(plan.Changes, changes...)
