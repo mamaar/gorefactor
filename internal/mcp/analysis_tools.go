@@ -238,7 +238,7 @@ func unusedItems(findings []refactor.UnusedFinding) []UnusedSymbolItem {
 
 		use := f.PossibleUse
 		if use != nil {
-			items[i].PossibleUse = &PossibleUseItem{File: use.File, Line: use.Line, Configs: use.Configs, Reason: cmp.Or(use.Unverified, use.RuntimeValue)}
+			items[i].PossibleUse = &PossibleUseItem{File: use.File, Line: use.Line, Configs: use.Configs, Reason: cmp.Or(use.Unverified, use.Implicit)}
 		}
 	}
 

@@ -235,9 +235,10 @@ type Blocker struct {
 	// type-checks the file, or the identifier sits in an erroring expression.
 	// It is empty for a resolved reference.
 	Unverified string
-	// RuntimeValue is set when the site does not name the symbol, a constant,
-	// but may give its type an equal value at run time. It says how.
-	RuntimeValue string
+	// Implicit is set when the site uses the symbol without naming it: it may
+	// give a constant's type an equal value at run time, or converts a method's
+	// type to an interface. It says how.
+	Implicit string
 }
 
 // Note returns what sets the blocker apart from a reference every
@@ -252,8 +253,8 @@ func (b Blocker) Note() string {
 		note += " (unverified: " + b.Unverified + ")"
 	}
 
-	if b.RuntimeValue != "" {
-		note += " (" + b.RuntimeValue + ")"
+	if b.Implicit != "" {
+		note += " (" + b.Implicit + ")"
 	}
 
 	return note

@@ -2,6 +2,7 @@ package refactor
 
 import (
 	"fmt"
+	"go/ast"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -129,6 +130,17 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	res.blockers = append(res.blockers, unresolvedUses(v, targets)...)
 	res.blockers = append(res.blockers, runtimeValueUses(ws, targets)...)
 
+	for _, b := range interfaceUses(ws, targets) {
+		res.blockers = append(res.blockers, b)
+
+		if op.Force {
+			plan.SkippedSites = append(plan.SkippedSites, types.SkippedSite{
+				File: b.File, Line: b.Line, Snippet: b.Context,
+				Reason: fmt.Sprintf("%s was force-deleted; %s", op.SymbolName, b.Implicit),
+			})
+		}
+	}
+
 	op.dropAnalysis()
 	p.planned(v, plan)
 
@@ -148,7 +160,7 @@ func runtimeValueUses(ws *types.Workspace, targets []deletionTarget) []types.Blo
 
 	for _, t := range targets {
 		for _, site := range values.Sites(t.symbol.Position) {
-			b := runtimeValueBlocker(ws, t.symbol, site)
+			b := implicitUseBlocker(ws, t.symbol, site)
 			if !insideTargets(ws, targets, &b.Reference) {
 				out = append(out, b)
 				break
@@ -159,18 +171,44 @@ func runtimeValueUses(ws *types.Workspace, targets []deletionTarget) []types.Blo
 	return out
 }
 
-func runtimeValueBlocker(ws *types.Workspace, constant *types.Symbol, site analysis.RuntimeValueSite) types.Blocker {
+// interfaceUses returns, for each method deleted without its type, a blocker at
+// the first conversion outside targets to an interface that uses it.
+func interfaceUses(ws *types.Workspace, targets []deletionTarget) []types.Blocker {
+	isMethod := func(t deletionTarget) bool { return t.symbol.Kind == types.MethodSymbol && t.symbol == t.root }
+	if !slices.ContainsFunc(targets, isMethod) {
+		return nil
+	}
+
+	deleted := make(map[ast.Node]bool, len(targets))
+	for _, t := range targets {
+		deleted[t.node] = true
+	}
+
+	var out []types.Blocker
+	uses := analysis.InterfaceUses(ws, deleted)
+
+	for _, t := range targets {
+		use, ok := uses[t.symbol.Position]
+		if ok && isMethod(t) {
+			out = append(out, implicitUseBlocker(ws, t.symbol, use))
+		}
+	}
+
+	return out
+}
+
+func implicitUseBlocker(ws *types.Workspace, symbol *types.Symbol, site analysis.ImplicitUse) types.Blocker {
 	at := ws.FileSet.Position(site.Pos)
 
 	return types.Blocker{
-		Symbol:       constant,
-		Position:     site.Pos,
-		File:         site.File.Path,
-		Offset:       at.Offset,
-		Line:         at.Line,
-		Column:       at.Column,
-		Context:      lineAt(site.File.OriginalContent, at.Offset),
-		RuntimeValue: site.Reason,
+		Symbol:   symbol,
+		Position: site.Pos,
+		File:     site.File.Path,
+		Offset:   at.Offset,
+		Line:     at.Line,
+		Column:   at.Column,
+		Context:  lineAt(site.File.OriginalContent, at.Offset),
+		Implicit: site.Reason,
 	}
 }
 

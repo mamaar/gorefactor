@@ -12,8 +12,10 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-// RuntimeValueSite is where a value known only at run time may enter a type.
-type RuntimeValueSite struct {
+// ImplicitUse is a place that uses a declaration without naming it: a value
+// known only at run time enters a constant's type, or a conversion to an
+// interface needs a method.
+type ImplicitUse struct {
 	Pos    token.Pos
 	File   *types.File
 	Reason string
@@ -22,13 +24,13 @@ type RuntimeValueSite struct {
 // RuntimeValues records where non-test code gives the defined basic types of a
 // workspace values known only at run time, which may equal a constant no code names.
 type RuntimeValues struct {
-	sites     map[token.Pos][]RuntimeValueSite // by position of the type's name
-	constType map[token.Pos]token.Pos          // a constant's name to its type's
+	sites     map[token.Pos][]ImplicitUse // by position of the type's name
+	constType map[token.Pos]token.Pos     // a constant's name to its type's
 }
 
 // Sites returns where a run-time value may equal the constant declared at pos.
 // It is empty for anything but a constant of a defined type of the workspace.
-func (r *RuntimeValues) Sites(pos token.Pos) []RuntimeValueSite {
+func (r *RuntimeValues) Sites(pos token.Pos) []ImplicitUse {
 	typ, ok := r.constType[pos]
 	if !ok {
 		return nil
@@ -44,13 +46,13 @@ func (r *RuntimeValues) Sites(pos token.Pos) []RuntimeValueSite {
 //
 // Ceiling: any such pointer counts, whether the callee decodes or only reads.
 func CollectRuntimeValues(ws *types.Workspace) *RuntimeValues {
-	return collectConversions(ws).runtimeValues()
+	return collectConversions(ws, nil).runtimeValues()
 }
 
 // typeEntry is a type that run-time values enter at a site.
 type typeEntry struct {
 	typ  gotypes.Type
-	site RuntimeValueSite
+	site ImplicitUse
 }
 
 // typeArgument is a type argument given for a type parameter.
@@ -60,7 +62,7 @@ type typeArgument struct {
 }
 
 func (b *conversionCollector) enter(t gotypes.Type, reason string) {
-	b.entries = append(b.entries, typeEntry{t, RuntimeValueSite{Pos: b.at, File: b.file, Reason: reason}})
+	b.entries = append(b.entries, typeEntry{t, ImplicitUse{Pos: b.at, File: b.file, Reason: reason}})
 }
 
 const (
@@ -154,7 +156,7 @@ func (b *conversionCollector) runtimeValues() *RuntimeValues {
 	for _, c := range b.convs {
 		ptr, ok := underlying(c.src).(*gotypes.Pointer)
 		if ok && c.dst.Underlying().(*gotypes.Interface).NumMethods() == 0 {
-			work = append(work, typeEntry{ptr.Elem(), RuntimeValueSite{Pos: c.at, File: c.file, Reason: decodedReason}})
+			work = append(work, typeEntry{ptr.Elem(), ImplicitUse{Pos: c.at, File: c.file, Reason: decodedReason}})
 		}
 	}
 
@@ -168,7 +170,7 @@ func (b *conversionCollector) runtimeValues() *RuntimeValues {
 		at     token.Pos
 	}
 
-	r := &RuntimeValues{sites: make(map[token.Pos][]RuntimeValueSite), constType: b.constantTypes()}
+	r := &RuntimeValues{sites: make(map[token.Pos][]ImplicitUse), constType: b.constantTypes()}
 	seen := make(map[entered]bool)
 	holds := make(map[gotypes.Type]*heldTypes)
 
@@ -219,11 +221,11 @@ func (b *conversionCollector) runtimeValues() *RuntimeValues {
 
 // compareSites orders sites the same way in every run, conversions before the
 // less certain decodings.
-func compareSites(a, b RuntimeValueSite) int {
+func compareSites(a, b ImplicitUse) int {
 	return cmp.Or(cmp.Compare(certainty(b), certainty(a)), cmp.Compare(a.File.Path, b.File.Path), cmp.Compare(a.Pos, b.Pos))
 }
 
-func certainty(s RuntimeValueSite) int {
+func certainty(s ImplicitUse) int {
 	if s.Reason == convertedReason {
 		return 1
 	}

@@ -1,9 +1,11 @@
 package analysis
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -12,12 +14,42 @@ import (
 // interface value: those a concrete type gets converted to an interface that
 // declares them.
 type InterfaceConversions struct {
-	used map[token.Pos]bool
+	used map[token.Pos]conversion
 }
 
 // KeepsMethod reports whether the method declared at pos is reachable through
 // an interface.
-func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool { return c.used[pos] }
+func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool {
+	_, ok := c.used[pos]
+	return ok
+}
+
+// InterfaceUses returns, by the position of a method's name, a conversion to an
+// interface that uses the method: those of CollectInterfaceConversions and, in
+// test code, those to an interface that declares it. Code in the deleted nodes
+// does not count.
+func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos]ImplicitUse {
+	uses := make(map[token.Pos]ImplicitUse)
+	for pos, c := range collectConversions(ws, deleted).used {
+		uses[pos] = c.useOf(pos)
+	}
+
+	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted)}
+	for _, c := range tests.convs {
+		if !gotypes.IsInterface(c.src) {
+			tests.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
+		}
+	}
+
+	for pos, c := range tests.used {
+		_, ok := uses[pos]
+		if !ok {
+			uses[pos] = c.useOf(pos)
+		}
+	}
+
+	return uses
+}
 
 // CollectInterfaceConversions finds every place a type-checked, non-test
 // expression of a concrete type becomes an interface value: assignments, call
@@ -31,16 +63,18 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool { return c.used[p
 // element, keeps what was converted to it the same way. A converted type also
 // keeps the methods of every interface the workspace asserts to that it implements.
 func CollectInterfaceConversions(ws *types.Workspace) *InterfaceConversions {
-	return &InterfaceConversions{used: collectConversions(ws).used}
+	return &InterfaceConversions{used: collectConversions(ws, nil).used}
 }
 
-// collectConversions walks the type-checked, non-test code of ws.
-func collectConversions(ws *types.Workspace) *conversionCollector {
+// collectConversions walks the type-checked, non-test code of ws outside the
+// deleted nodes.
+func collectConversions(ws *types.Workspace, deleted map[ast.Node]bool) *conversionCollector {
 	b := &conversionCollector{
 		ws:          ws,
+		deleted:     deleted,
 		names:       interfaceMethodNames(ws),
 		inWorkspace: make(map[string]bool),
-		used:        make(map[token.Pos]bool),
+		used:        make(map[token.Pos]conversion),
 		recvParams:  make(map[*gotypes.TypeParam]*gotypes.TypeParam),
 	}
 	for _, pkg := range ws.Packages {
@@ -66,6 +100,25 @@ type conversion struct {
 	file     *types.File
 }
 
+// compareConversions orders conversions the same way in every run.
+func compareConversions(a, b conversion) int {
+	return cmp.Or(cmp.Compare(a.file.Path, b.file.Path), cmp.Compare(a.at, b.at))
+}
+
+// useOf describes c as a use of the method whose name is at pos.
+func (c conversion) useOf(pos token.Pos) ImplicitUse {
+	name := gotypes.TypeString(c.dst, (*gotypes.Package).Name)
+	reason := "the value converted to the interface " + name + " here may be used through the method"
+
+	for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface)) {
+		if f.Origin().Pos() == pos {
+			reason = "a value is converted to the interface " + name + " here, which needs the method"
+		}
+	}
+
+	return ImplicitUse{Pos: c.at, File: c.file, Reason: reason}
+}
+
 type conversionCollector struct {
 	ws          *types.Workspace
 	names       map[string]bool
@@ -74,7 +127,8 @@ type conversionCollector struct {
 	convs       []conversion
 	asserted    []*gotypes.Interface
 	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
-	used        map[token.Pos]bool
+	used        map[token.Pos]conversion
+	deleted     map[ast.Node]bool // not walked
 
 	file *types.File // being walked
 	at   token.Pos   // of the node being visited
@@ -99,6 +153,10 @@ func (b *conversionCollector) collectFile(file *types.File) {
 	b.file = file
 
 	for _, decl := range file.AST.Decls {
+		if b.deleted[decl] {
+			continue
+		}
+
 		fn, ok := decl.(*ast.FuncDecl)
 		if ok {
 			b.linkReceiver(fn)
@@ -117,7 +175,24 @@ func (b *conversionCollector) collectFile(file *types.File) {
 // to an interface, a use of the non-test methods the interface declares: the
 // tests do not compile without them.
 func (g *usageGraph) addTestConversions(ws *types.Workspace) {
-	b := &conversionCollector{ws: ws, recvParams: make(map[*gotypes.TypeParam]*gotypes.TypeParam)}
+	for _, c := range testConversions(ws, nil) {
+		if gotypes.IsInterface(c.src) {
+			continue
+		}
+
+		for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface)) {
+			method := g.nodes[f.Origin().Pos()]
+			if method != nil && !method.test {
+				g.addUseAt(c.at, method)
+			}
+		}
+	}
+}
+
+// testConversions returns the conversions in the test files of ws outside the
+// deleted nodes.
+func testConversions(ws *types.Workspace, deleted map[ast.Node]bool) []conversion {
+	b := &conversionCollector{ws: ws, deleted: deleted, recvParams: make(map[*gotypes.TypeParam]*gotypes.TypeParam)}
 
 	for _, pkg := range ws.Packages {
 		if pkg.TypesInfo == nil {
@@ -134,18 +209,9 @@ func (g *usageGraph) addTestConversions(ws *types.Workspace) {
 		}
 	}
 
-	for _, c := range b.convs {
-		if gotypes.IsInterface(c.src) {
-			continue
-		}
+	slices.SortStableFunc(b.convs, compareConversions)
 
-		for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface)) {
-			method := g.nodes[f.Origin().Pos()]
-			if method != nil && !method.test {
-				g.addUseAt(c.at, method)
-			}
-		}
-	}
+	return b.convs
 }
 
 // declaredMethods returns the methods of src that iface declares, embedded
@@ -181,6 +247,10 @@ func resultsOf(t gotypes.Type) *gotypes.Tuple {
 // walk records the conversions under root; results are those of the enclosing function.
 func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 	ast.Inspect(root, func(n ast.Node) bool {
+		if b.deleted[n] {
+			return false
+		}
+
 		if n != nil {
 			b.at = n.Pos()
 		}
@@ -469,6 +539,8 @@ func (b *conversionCollector) broad(dst gotypes.Type) bool {
 
 // resolve turns the collected conversions into used methods.
 func (b *conversionCollector) resolve() {
+	slices.SortStableFunc(b.convs, compareConversions)
+
 	for _, c := range b.convs {
 		if gotypes.IsInterface(c.src) && b.broad(c.dst) {
 			b.escape(c.src)
@@ -482,16 +554,16 @@ func (b *conversionCollector) resolve() {
 			continue
 		}
 
-		b.keepDeclared(c.src, c.dst.Underlying().(*gotypes.Interface))
+		b.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
 
 		for _, iface := range b.asserted {
 			if gotypes.Implements(c.src, iface) {
-				b.keepDeclared(c.src, iface)
+				b.keepDeclared(c, iface)
 			}
 		}
 
 		if b.broad(c.dst) {
-			b.keepKnown(c.src, seen)
+			b.keepKnown(c, c.src, seen)
 		}
 	}
 
@@ -502,7 +574,7 @@ func (b *conversionCollector) resolve() {
 
 		for _, c := range b.convs {
 			if !gotypes.IsInterface(c.src) && gotypes.Identical(c.dst, iface) {
-				b.keepKnown(c.src, seen)
+				b.keepKnown(c, c.src, seen)
 			}
 		}
 	}
@@ -518,16 +590,17 @@ func (b *conversionCollector) escape(iface gotypes.Type) {
 	b.escaped = append(b.escaped, iface)
 }
 
-// keepDeclared keeps the methods of src that iface declares.
-func (b *conversionCollector) keepDeclared(src gotypes.Type, iface *gotypes.Interface) {
-	for _, f := range declaredMethods(src, iface) {
-		b.keep(f)
+// keepDeclared keeps the methods of the type c converts that iface declares.
+func (b *conversionCollector) keepDeclared(c conversion, iface *gotypes.Interface) {
+	for _, f := range declaredMethods(c.src, iface) {
+		b.keep(c, f)
 	}
 }
 
-// keepKnown keeps the methods of t, and of the types it holds, whose name a
-// known interface declares, and escapes the interfaces it holds.
-func (b *conversionCollector) keepKnown(t gotypes.Type, seen map[gotypes.Type]bool) {
+// keepKnown keeps the methods of t, which c converts or holds, and of the types
+// it holds, whose name a known interface declares, and escapes the interfaces
+// it holds.
+func (b *conversionCollector) keepKnown(c conversion, t gotypes.Type, seen map[gotypes.Type]bool) {
 	if seen[t] {
 		return
 	}
@@ -544,32 +617,40 @@ func (b *conversionCollector) keepKnown(t gotypes.Type, seen map[gotypes.Type]bo
 
 	for method := range ms.Methods() {
 		if b.names[method.Obj().Name()] {
-			b.keep(method.Obj())
+			b.keep(c, method.Obj())
 		}
 	}
 
 	switch u := t.Underlying().(type) {
 	case *gotypes.Pointer:
-		b.keepKnown(u.Elem(), seen)
+		b.keepKnown(c, u.Elem(), seen)
 	case *gotypes.Slice:
-		b.keepKnown(u.Elem(), seen)
+		b.keepKnown(c, u.Elem(), seen)
 	case *gotypes.Array:
-		b.keepKnown(u.Elem(), seen)
+		b.keepKnown(c, u.Elem(), seen)
 	case *gotypes.Chan:
-		b.keepKnown(u.Elem(), seen)
+		b.keepKnown(c, u.Elem(), seen)
 	case *gotypes.Map:
-		b.keepKnown(u.Key(), seen)
-		b.keepKnown(u.Elem(), seen)
+		b.keepKnown(c, u.Key(), seen)
+		b.keepKnown(c, u.Elem(), seen)
 	case *gotypes.Struct:
 		for f := range u.Fields() {
-			b.keepKnown(f.Type(), seen)
+			b.keepKnown(c, f.Type(), seen)
 		}
 	}
 }
 
-func (b *conversionCollector) keep(obj gotypes.Object) {
+// keep records c as a use of the method obj, unless an earlier one is known.
+func (b *conversionCollector) keep(c conversion, obj gotypes.Object) {
 	f, ok := obj.(*gotypes.Func)
-	if ok {
-		b.used[f.Origin().Pos()] = true
+	if !ok {
+		return
+	}
+
+	pos := f.Origin().Pos()
+
+	_, seen := b.used[pos]
+	if !seen {
+		b.used[pos] = c
 	}
 }

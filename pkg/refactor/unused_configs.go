@@ -161,7 +161,7 @@ func (r *unusedRun) visit(v *analysis.View) {
 		}
 
 		if d.arrives == nil && u.RuntimeValue != nil {
-			arrives := runtimeValueBlocker(v.Workspace, u.Symbol, *u.RuntimeValue)
+			arrives := implicitUseBlocker(v.Workspace, u.Symbol, *u.RuntimeValue)
 			d.arrives = &arrives
 		}
 

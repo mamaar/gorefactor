@@ -49,7 +49,7 @@ type UnusedSymbol struct {
 	UnusedCallers []*types.Symbol
 	// RuntimeValue is set on a constant that a value known only at run time may
 	// equal, to a site in live code where such values enter its type.
-	RuntimeValue *RuntimeValueSite
+	RuntimeValue *ImplicitUse
 	// Generated is set when the symbol is declared in a generated file, which
 	// only its generator can change.
 	Generated bool
@@ -153,7 +153,7 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 	g := buildUsageGraph(ua.workspace, ua.resolver, idx)
 	g.addTestConversions(ua.workspace)
 
-	conversions := collectConversions(ua.workspace)
+	conversions := collectConversions(ua.workspace, nil)
 	m := &marker{
 		ua:               ua,
 		followed:         make(map[*usageNode]bool),
@@ -518,7 +518,7 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 
 // runtimeValueOf returns the first site in live code where a run-time value may
 // equal the constant s, or nil.
-func (r *unusedReport) runtimeValueOf(s *types.Symbol) *RuntimeValueSite {
+func (r *unusedReport) runtimeValueOf(s *types.Symbol) *ImplicitUse {
 	for _, site := range r.runtime.Sites(s.Position) {
 		for _, owner := range r.graph.enclosing(site.Pos) {
 			if r.live[owner] {
