@@ -11,7 +11,6 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
-	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -148,24 +147,9 @@ func (n *Navigator) load(dir string) (*module, error) {
 // moduleDirs returns the folders at and below root that hold a go.mod,
 // longest path first. When none does it is the closest one above, or else root.
 func moduleDirs(root string) ([]string, error) {
-	var dirs []string
-
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case !d.IsDir():
-			return nil
-		case analysis.InSkippedDir(root, path):
-			return filepath.SkipDir
-		case analysis.HasGoMod(path):
-			dirs = append(dirs, path)
-		}
-
-		return nil
-	})
+	dirs, err := analysis.ModuleDirs(root)
 	if err != nil {
-		return nil, fmt.Errorf("find modules: %w", err)
+		return nil, fmt.Errorf("module dirs: %w", err)
 	}
 
 	if len(dirs) > 0 {

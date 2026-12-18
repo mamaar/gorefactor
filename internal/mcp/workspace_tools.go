@@ -127,7 +127,7 @@ type WorkspaceStatusOutput struct {
 func registerWorkspaceTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "load_workspace",
-		Description: "Load a Go workspace into memory for refactoring. Must be called before any other tool. Reports the build configurations covering the workspace as build_configs and the files none of them includes as uncovered_files, and any configuration checked against the default one's third-party packages as approximate_configs.",
+		Description: "Load a Go workspace into memory for refactoring. Must be called before any other tool. The path must hold a go.mod; the error for one that does not names the modules near it. Reports the build configurations covering the workspace as build_configs and the files none of them includes as uncovered_files, and any configuration checked against the default one's third-party packages as approximate_configs.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in LoadWorkspaceInput) (*mcpsdk.CallToolResult, any, error) {
 		indexBuilt, err := state.LoadWorkspace(ctx, in.Path)
 		if err != nil {

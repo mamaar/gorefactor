@@ -3,8 +3,6 @@ package tests_test
 import (
 	"encoding/json"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -376,14 +374,6 @@ func TestDependencyUsageMCP_Errors(t *testing.T) {
 	_, msg = dependencyUsageAt(t, bad, map[string]any{})
 	if msg == "" {
 		t.Error("unparsable go.mod returned no error")
-	}
-
-	none := writeInlineWorkspace(t, map[string]string{"x.go": "package x\n"})
-	_ = os.Remove(filepath.Join(none, "go.mod"))
-
-	_, msg = dependencyUsageAt(t, none, map[string]any{})
-	if !strings.Contains(msg, "no go.mod") {
-		t.Errorf("workspace without go.mod error = %q", msg)
 	}
 }
 

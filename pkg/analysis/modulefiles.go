@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -35,6 +37,32 @@ func readModuleFiles(root string) map[string]string {
 func HasGoMod(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "go.mod"))
 	return err == nil
+}
+
+// ModuleDirs returns the folders at and below root that hold a go.mod, outside
+// those the go tool ignores, in path order.
+func ModuleDirs(root string) ([]string, error) {
+	var dirs []string
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case !d.IsDir():
+			return nil
+		case InSkippedDir(root, path):
+			return filepath.SkipDir
+		case HasGoMod(path):
+			dirs = append(dirs, path)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("find modules: %w", err)
+	}
+
+	return dirs, nil
 }
 
 // GoModFile returns the go.mod file in dir or its closest parent holding one,

@@ -94,7 +94,12 @@ func (s *MCPServer) LoadWorkspace(ctx context.Context, path string) (bool, error
 func (s *MCPServer) loadSetLocked(path string) (bool, error) {
 	s.logger.Info("loading workspace", "path", path)
 
-	_, err := s.engine.LoadWorkspace(path)
+	err := checkModuleRoot(path)
+	if err != nil {
+		return false, fmt.Errorf("load workspace: %w", err)
+	}
+
+	_, err = s.engine.LoadWorkspace(path)
 	if err != nil {
 		return false, fmt.Errorf("load workspace: %w", err)
 	}
@@ -119,6 +124,35 @@ func (s *MCPServer) loadSetLocked(path string) (bool, error) {
 	s.updater = watch.NewUpdater(s.set, s.logger)
 
 	return indexBuilt, nil
+}
+
+// maxModulesNamed caps the modules the error of checkModuleRoot lists.
+const maxModulesNamed = 10
+
+// checkModuleRoot returns an error naming the modules to load instead when path
+// has no go.mod: no import would resolve, so code in use would look unused.
+func checkModuleRoot(path string) error {
+	if analysis.HasGoMod(path) {
+		return nil
+	}
+
+	dirs, err := analysis.ModuleDirs(path)
+	if err != nil {
+		return fmt.Errorf("%s has no go.mod: %w", path, err)
+	}
+
+	above := analysis.GoModFile(path)
+
+	switch {
+	case len(dirs) > maxModulesNamed:
+		return fmt.Errorf("%s has no go.mod; load one of the %d modules below it instead, such as %s", path, len(dirs), strings.Join(dirs[:maxModulesNamed], ", "))
+	case len(dirs) > 0:
+		return fmt.Errorf("%s has no go.mod; load a module below it instead: %s", path, strings.Join(dirs, ", "))
+	case above != "":
+		return fmt.Errorf("%s has no go.mod; it is inside the module at %s, load that instead", path, filepath.Dir(above))
+	}
+
+	return fmt.Errorf("%s has no go.mod, and there is none below or above it", path)
 }
 
 // runWatcher feeds w's batches into ch until ctx is cancelled, then closes ch

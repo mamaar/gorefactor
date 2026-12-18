@@ -110,7 +110,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 
 | Tool | Description |
 |------|-------------|
-| `load_workspace` | Load a Go workspace for analysis and refactoring |
+| `load_workspace` | Load a Go workspace for analysis and refactoring. The path must hold a `go.mod`; the error for one that does not names the modules near it |
 | `workspace_status` | Show current workspace state |
 
 ### Refactoring
