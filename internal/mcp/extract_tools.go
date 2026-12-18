@@ -47,7 +47,7 @@ type ExtractVariableInput struct {
 	StartLine    int    `json:"start_line" jsonschema:"line of the expression to extract"`
 	EndLine      int    `json:"end_line" jsonschema:"end line of the expression"`
 	VariableName string `json:"variable_name" jsonschema:"name for the new variable"`
-	Expression   string `json:"expression,omitempty" jsonschema:"the expression text to extract (helps disambiguation)"`
+	Expression   string `json:"expression" jsonschema:"the expression as written in the source; the first one on the lines is extracted"`
 	DryRun       bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
@@ -171,7 +171,7 @@ func registerExtractTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "extract_variable",
-		Description: "Extract an expression into a named variable. The variable is declared just before its first usage.",
+		Description: "Extract an expression into a named variable, declared just before the statement that holds the expression. Only that occurrence is replaced. Refused when evaluating it there could give something else: in a loop condition, an else if or the right side of && or || unless its operands never change, or after a call in the same statement.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractVariableInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 

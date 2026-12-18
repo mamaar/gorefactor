@@ -739,6 +739,7 @@ func (e *DefaultEngine) ExtractVariable(ws *types.Workspace, req types.ExtractVa
 		EndLine:      req.EndLine,
 		VariableName: req.VariableName,
 		Expression:   req.Expression,
+		Parser:       e.parserFor(ws),
 	}
 
 	// Validate the operation
@@ -831,8 +832,8 @@ func (e *DefaultEngine) InlineVariable(ws *types.Workspace, req types.InlineVari
 	operation := &InlineVariableOperation{
 		VariableName: req.VariableName,
 		SourceFile:   req.SourceFile,
-		StartLine:    1,    // Default - could be enhanced to specify line
-		EndLine:      1000, // Default - means all occurrences (large number)
+		Line:         req.Line,
+		Parser:       e.parserFor(ws),
 	}
 
 	// Validate the operation

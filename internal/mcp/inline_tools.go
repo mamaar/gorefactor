@@ -23,6 +23,7 @@ type InlineMethodInput struct {
 type InlineVariableInput struct {
 	VariableName string `json:"variable_name" jsonschema:"name of the variable to inline"`
 	SourceFile   string `json:"source_file" jsonschema:"file containing the variable declaration"`
+	Line         int    `json:"line,omitempty" jsonschema:"1-based line of the declaration, needed when the file declares several variables of that name"`
 	DryRun       bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
@@ -95,8 +96,10 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "inline_variable",
-		Description: "Inline a variable: replace all occurrences in its source file with its assigned value and remove the declaration. " +
-			"Only that file is read and rewritten, and it must be part of the default build configuration.",
+		Description: "Inline a local variable: replace its uses with its value, parenthesized or converted where needed, and remove the declaration. " +
+			"Refused when the result could differ: the variable is written again or has its address taken, a call or new slice, map or pointer is used more than once, " +
+			"or a call, or a value other code may change, is used after the next statement or in another order. " +
+			"The file must be part of the default build configuration.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineVariableInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 
@@ -109,6 +112,7 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 		plan, err := state.GetEngine().InlineVariable(ws, types.InlineVariableRequest{
 			VariableName: in.VariableName,
 			SourceFile:   resolveFile(ws, in.SourceFile),
+			Line:         in.Line,
 		})
 		if err != nil {
 			state.RUnlock()

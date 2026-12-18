@@ -197,7 +197,7 @@ func (b *derefBody) useOfParam(id *ast.Ident, stack []ast.Node) {
 		return
 	}
 
-	why := derefWriteOrAlias(stack[:len(stack)-2], star, b.info)
+	why := writeOrAlias(stack[:len(stack)-2], star, b.info)
 	if why != "" {
 		b.refuse(star, why)
 		return
@@ -463,16 +463,15 @@ func (b *derefBody) drop(from, to token.Pos) {
 	})
 }
 
-// derefWriteOrAlias explains why star, whose ancestors are outer, cannot become
-// a read of a by-value copy: it is written through, has its address taken, or
-// reaches a pointer-receiver method or an array slice. When the pointee is a
-// slice or map, uses that go through an element of it are fine: the copy shares
-// that storage with the caller.
-func derefWriteOrAlias(outer []ast.Node, star *ast.StarExpr, info *gotypes.Info) string {
-	var top ast.Expr = star
-	var direct, shared bool // top is star itself (pointee a slice or map) / top is reached through an element of one
+// writeOrAlias explains why e, whose ancestors are outer, cannot become a read
+// of a by-value copy: it is written through, has its address taken, or reaches a
+// pointer-receiver method or an array slice. When e is a slice or map, uses that
+// go through an element of it are fine: the copy shares that storage.
+func writeOrAlias(outer []ast.Node, e ast.Expr, info *gotypes.Info) string {
+	top := e
+	var direct, shared bool // top is e itself (a slice or map) / top is reached through an element of one
 
-	switch info.TypeOf(star).Underlying().(type) {
+	switch info.TypeOf(e).Underlying().(type) {
 	case *gotypes.Slice, *gotypes.Map:
 		direct = true
 	}
@@ -515,7 +514,7 @@ func derefWriteOrAlias(outer []ast.Node, star *ast.StarExpr, info *gotypes.Info)
 				return ""
 			}
 
-			_, arr := info.TypeOf(star).Underlying().(*gotypes.Array)
+			_, arr := info.TypeOf(e).Underlying().(*gotypes.Array)
 			if arr {
 				return "slices an array it points to"
 			}

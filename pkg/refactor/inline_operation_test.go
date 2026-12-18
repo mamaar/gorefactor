@@ -95,8 +95,6 @@ func TestInlineVariableOperation_Type(t *testing.T) {
 	op := &InlineVariableOperation{
 		VariableName: "tempVar",
 		SourceFile:   "test.go",
-		StartLine:    10,
-		EndLine:      15,
 	}
 
 	if op.Type() != types.InlineOperation {
@@ -115,8 +113,6 @@ func TestInlineVariableOperation_Validate(t *testing.T) {
 			op: &InlineVariableOperation{
 				VariableName: "tempVar",
 				SourceFile:   "test.go",
-				StartLine:    10,
-				EndLine:      15,
 			},
 			wantErr: false,
 		},
@@ -125,8 +121,6 @@ func TestInlineVariableOperation_Validate(t *testing.T) {
 			op: &InlineVariableOperation{
 				VariableName: "",
 				SourceFile:   "test.go",
-				StartLine:    10,
-				EndLine:      15,
 			},
 			wantErr: true,
 		},
@@ -135,18 +129,6 @@ func TestInlineVariableOperation_Validate(t *testing.T) {
 			op: &InlineVariableOperation{
 				VariableName: "tempVar",
 				SourceFile:   "",
-				StartLine:    10,
-				EndLine:      15,
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid - start line after end line",
-			op: &InlineVariableOperation{
-				VariableName: "tempVar",
-				SourceFile:   "test.go",
-				StartLine:    15,
-				EndLine:      10,
 			},
 			wantErr: true,
 		},
@@ -168,13 +150,11 @@ func TestInlineVariableOperation_Description(t *testing.T) {
 	op := &InlineVariableOperation{
 		VariableName: "tempVar",
 		SourceFile:   "test.go",
-		StartLine:    10,
-		EndLine:      15,
 	}
 
 	desc := op.Description()
 
-	expectedDesc := "Inline variable 'tempVar' from lines 10-15 in test.go"
+	expectedDesc := "Inline variable 'tempVar' in test.go"
 	if desc != expectedDesc {
 		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
 	}

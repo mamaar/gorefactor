@@ -197,7 +197,7 @@ type InlineMethodRequest struct {
 type InlineVariableRequest struct {
 	VariableName string
 	SourceFile   string
-	TargetFiles  []string // Files where to inline the variable
+	Line         int // of the declaration, 0 when the file has only one
 }
 
 // InlineFunctionRequest represents inlining a function call with its implementation

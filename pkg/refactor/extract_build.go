@@ -566,24 +566,33 @@ func buildVerifiedExtractPlan(
 		Reversible: true,
 	}
 
+	err = requireCompiles(ws, plan, importer, fmt.Sprintf("extracting %s %s", kind, name))
+	if err != nil {
+		return nil, err
+	}
+
+	return plan, nil
+}
+
+// requireCompiles returns an error when plan, described by what, adds type
+// errors or cannot be checked.
+func requireCompiles(ws *types.Workspace, plan *types.RefactoringPlan, importer gotypes.Importer, what string) error {
 	verification := VerifyPlanTypesWithImporter(ws, plan, importer)
 	if !verification.OK() {
-		return nil, &types.RefactorError{
-			Type: types.CompilationError,
-			Message: fmt.Sprintf("extracting %s %s would not compile:\n  %s",
-				kind, name, strings.Join(verification.NewErrors, "\n  ")),
+		return &types.RefactorError{
+			Type:    types.CompilationError,
+			Message: fmt.Sprintf("%s would not compile:\n  %s", what, strings.Join(verification.NewErrors, "\n  ")),
 		}
 	}
 
 	if verification.Skipped != "" {
-		return nil, &types.RefactorError{
-			Type: types.CompilationError,
-			Message: fmt.Sprintf("extracting %s %s could not be verified, so it is not applied: %s",
-				kind, name, verification.Skipped),
+		return &types.RefactorError{
+			Type:    types.CompilationError,
+			Message: fmt.Sprintf("%s could not be verified, so it is not applied: %s", what, verification.Skipped),
 		}
 	}
 
-	return plan, nil
+	return nil
 }
 
 // refuseExtraction converts an extractsig failure into the error the MCP
