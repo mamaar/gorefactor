@@ -2,37 +2,17 @@ package mutation
 
 import (
 	"bytes"
-	_ "embed"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
-	"path"
 	"path/filepath"
 	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
-
-const switchName = "gorefactormut"
-
-//go:embed gorefactormut/mut.go
-var switchSource []byte
-
-// switchPath is the import path the switches have in the module under test.
-func switchPath(ws *types.Workspace) string { return path.Join(ws.Module.Path, "internal", switchName) }
-
-// runtimeFiles returns the package the switches call, by the path it would
-// have in the module of ws.
-func runtimeFiles(ws *types.Workspace) (map[string][]byte, error) {
-	if ws.Module == nil {
-		return nil, fmt.Errorf("%s has no go.mod", ws.RootPath)
-	}
-
-	return map[string][]byte{filepath.Join(ws.RootPath, "internal", switchName, "mut.go"): switchSource}, nil
-}
 
 // switched is a package with every mutant in it, each behind a switch.
 type switched struct {
@@ -90,7 +70,12 @@ func newSwitched(ws *types.Workspace, pkg *types.Package, mutants []Mutant, firs
 func checkSwitched(ws *types.Workspace, pkg *types.Package, files map[string][]byte, spans []*span) ([]int, error) {
 	fset := token.NewFileSet()
 
-	runtime, err := parser.ParseFile(fset, "mut.go", switchSource, parser.SkipObjectResolution)
+	source, err := runtimeSource.ReadFile(switchName + "/mut.go")
+	if err != nil {
+		return nil, fmt.Errorf("read the embedded runtime: %w", err)
+	}
+
+	runtime, err := parser.ParseFile(fset, "", source, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, fmt.Errorf("parse the switch package: %w", err)
 	}
@@ -287,7 +272,9 @@ func (w *switchWriter) site(s *site) {
 	}
 
 	written := &span{file: filepath.Base(w.path), start: from, end: w.buf.Len(), line: 1 + bytes.Count(w.buf.Bytes()[:from], []byte("\n"))}
+
 	written.inferred = first.operator > 0 && first.basic == ""
+
 	for _, c := range s.choices {
 		written.mutants = append(written.mutants, c.index)
 	}
