@@ -286,3 +286,23 @@ func TestRun_TestsThatDoNotBuildAreSkipped(t *testing.T) {
 		t.Errorf("%v, skipped %q, %s", report.Err, report.Skipped, report.Results[0].Status)
 	}
 }
+
+func TestPlan_PackageThatUsesTheNameOfTheSwitches(t *testing.T) {
+	t.Parallel()
+
+	_, root := runModule(t)
+
+	err := os.WriteFile(filepath.Join(root, "use", "name.go"), []byte("package use\n\nfunc gorefactormut(a int) bool { return a > 1 }\n\nvar _ = gorefactormut\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := NewPlan(loadModule(t, root), Scope{Package: "use"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(plan.Mutants) == 0 || len(plan.Skipped) > 0 {
+		t.Errorf("%d mutants, skipped %q", len(plan.Mutants), plan.Skipped)
+	}
+}

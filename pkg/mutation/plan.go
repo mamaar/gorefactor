@@ -211,7 +211,12 @@ func importPathOf(ws *types.Workspace, dir string) string {
 //go:embed gorefactormut/mut.go gorefactormut/plan.go gorefactormut/drive/drive.go
 var runtimeSource embed.FS
 
-const switchName = "gorefactormut"
+const (
+	switchName = "gorefactormut"
+	// switchIdent is the name mutated files import the switches by, one that
+	// their own code will not have.
+	switchIdent = "gorefactormut_switch_"
+)
 
 // switchPath is the import path the switches have in the module under test.
 func switchPath(ws *types.Workspace) string { return path.Join(ws.Module.Path, "internal", switchName) }

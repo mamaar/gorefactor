@@ -29,6 +29,9 @@ func Run(t *testing.T) {
 		t.Skip("no mutation plan")
 	}
 
+	// The plan is not for the processes that tests start.
+	_ = os.Unsetenv(gorefactormut.PlanEnv)
+
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
