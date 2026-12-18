@@ -44,6 +44,7 @@ type Plan struct {
 	flags       []string // of the go command
 	files       map[string][]byte
 	unsupported map[int]bool // indices of mutants without a working switch
+	ignored     map[string]string
 	suites      []*suite
 }
 
@@ -72,7 +73,12 @@ func NewPlan(v *analysis.View, scope Scope) (*Plan, error) {
 		return nil, err
 	}
 
-	p := &Plan{Skipped: make(map[string]string), root: ws.RootPath, files: files, unsupported: make(map[int]bool)}
+	ignored, err := Ignored(ws.RootPath)
+	if err != nil {
+		return nil, err
+	}
+
+	p := &Plan{Skipped: make(map[string]string), root: ws.RootPath, files: files, unsupported: make(map[int]bool), ignored: ignored}
 
 	if len(v.Config.Tags) > 0 {
 		p.flags = []string{"-tags=" + strings.Join(v.Config.Tags, ",")}

@@ -184,7 +184,7 @@ func (r *Run) process(ctx context.Context, p *prepared, plan gorefactormut.Plan,
 
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "GOMAXPROCS=2",
 		gorefactormut.PlanEnv+"="+planFile, fmt.Sprintf("%s=%d", gorefactormut.Env, mutant))
-	_ = cmd.Run()
+	runGroup(cmd)
 
 	if ctx.Err() != nil {
 		return nil, "", context.Cause(ctx)
@@ -487,6 +487,10 @@ func (r *Run) settle(p *prepared, j job, status Status, test string) {
 	defer r.mu.Unlock()
 
 	result := &r.report.Results[j.index]
+	if result.Status == Equivalent {
+		return // ignored since the run started
+	}
+
 	result.Status = status
 
 	if test != "" {

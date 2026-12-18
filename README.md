@@ -170,6 +170,20 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 | `organize_by_layers` | Organize packages into architectural layers |
 | `detect_cycles` | Report import cycles, including those through in-package test files |
 
+### Mutation testing
+
+| Tool | Description |
+|------|-------------|
+| `mutation_run` | Change the code in scope in small ways and check that a test fails for each change. Takes a `package` (`./...` for all), `file`, `function` or `changed_since` (a git revision). Returns a score per package and a job ID; a long job goes on in the background, and `job` waits for it |
+| `mutation_report` | List mutants of a job by status (`survived` by default) with file, line, original and mutated code and the tests that reach them, one at a time unless `limit` says otherwise |
+| `mutation_ignore` | Mark a mutant that behaves like the original code, with a reason. Saved in `.gorefactor/mutation-ignore.json`, which belongs in version control |
+
+The score is the share of mutants that made a test fail or run on (`killed`, `timeout`) among those and the ones that were `survived` or `uncovered`. The operators flip comparisons, swap `&&` and `||`, negate conditions, swap `+` and `-`, drop error checks, return zero values and delete statements. Generated files are left out.
+
+All mutants of a run are built into the test binaries at once and switched on one at a time, through `go test -overlay`, so source files stay as they are. The tests themselves run in their real folders with the permissions of the server, and on code that is wrong on purpose: **do not run this on code that deletes files or talks to real services.** A package's own tests come first, and what they miss is tried with the tests of packages that import it, unless `own_tests_only` is set. Mutants share processes; `isolate` gives each its own, for tests that depend on global state, and `parallel: 1` keeps tests that share files or ports apart. Only `TestXxx` functions count. Those that fail without any mutant are listed in `unusable_tests`, which includes tests that rely on `t.Name()`, as they run as subtests.
+
+A mutant marked `leaves_unused` only differs from code that compiles by a variable or import that is no longer used, so making the edit by hand takes removing that too.
+
 ## Build configurations
 
 Files are selected with the Go toolchain's own rules: `//go:build` and `// +build` lines, `_GOOS` and `_GOARCH` file name suffixes, and cgo. A single configuration never contains every file of a repository, so GoRefactor computes a covering set of build configurations when the workspace loads: the host's default configuration plus the fewest additional combinations of tags, GOOS and GOARCH such that every file is included in at least one. The set is derived from the files themselves; there is nothing to configure. Files with `import "C"` are type-checked, and `C.*` expressions are never edited.
