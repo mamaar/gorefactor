@@ -214,6 +214,12 @@ func TestComplexity_Metrics(t *testing.T) {
 		{"returned closure", "a bool", "_ = func() func() { return func() { if a { } } }", 2, 3, 3},
 		{"go and defer", "a bool", "go func() { if a { } }(); defer println(a)", 2, 2, 2},
 		{"labeled jump", "", "l: for { for { continue l }; break }", 3, 4, 2},
+		{"structures in a closure", "n []int, v any, c chan int", "_ = func() { for range n { }; switch { }; switch v.(type) { }; select { } }", 2, 8, 2},
+		{"operators in headers", "a, b bool, n []int, v any", "for range n[f2(a || b)] { }; for x := a && b; x; x = a || b { }; switch x := a && b; x || b { }; " +
+			"switch x := a && b; y := any(x || b).(type) { }", 10, 11, 1},
+		{"closure in a condition", "a, b bool", "_ = a && func() bool { if b { }; return b }()", 3, 3, 2},
+		{"case expressions", "a, b bool, c chan bool", "switch { case a && b: }; select { case c <- a || b: }", 5, 4, 1},
+		{"plain jump", "", "for { break }", 2, 1, 1},
 		{"init statement", "a, b bool", "if c := a && b; c { }", 3, 2, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -23,7 +23,8 @@ import (
 
 func A() { fmt.Println(str.ToUpper("a")); odd.F() }
 `,
-		"b/b.go": "package b\n\nimport os \"os\"\n\nvar B = os.Args\n",
+		"a/even.go": "package a\n\nimport even \"example.com/threadmcp/odd\"\n\nvar _ = even.F\n",
+		"b/b.go":    "package b\n\nimport os \"os\"\n\nvar B = os.Args\n",
 	})
 
 	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
@@ -37,5 +38,30 @@ func A() { fmt.Println(str.ToUpper("a")); odd.F() }
 	assertFileContains(t, dir, "a/a.go", "\t\"fmt\"\n\tstr \"strings\"\n")
 	assertFileContains(t, dir, "a/a.go", "\todd \"example.com/threadmcp/odd\"\n")
 	assertFileContains(t, dir, "b/b.go", "\t\"os\"\n")
+	assertFileContains(t, dir, "a/even.go", "import even \"example.com/threadmcp/odd\"\n")
 	mustBuild(t, dir)
+}
+
+func TestCleanAliases_LeavesWhatItCannotCheckAndWhatMayBeConfused(t *testing.T) {
+	t.Parallel()
+
+	const (
+		broken   = "package a\n\nimport fmt \"fmt\"\n\nvar A = fmt.Sprint(missing)\n"
+		confused = "package b\n\nimport (\n\t\"example.com/threadmcp/rand\"\n\trand \"math/rand\"\n)\n\nvar B = rand.Int() + dice.N\n"
+	)
+
+	dir := writeInlineWorkspace(t, map[string]string{"rand/rand.go": "package dice\n\nvar N int\n", "a/a.go": broken, "b/b.go": confused})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	out := callJSON(t, sess, "clean_aliases", map[string]any{"preserve_conflicts": true})
+
+	skipped, _ := out["skipped_sites"].([]any)
+	if len(skipped) != 1 || out["change_count"] != 0.0 {
+		t.Errorf("%v changes, skipped %v; want none and the import in a.go", out["change_count"], skipped)
+	}
+
+	assertFileUnchanged(t, dir, "a/a.go", broken)
+	assertFileUnchanged(t, dir, "b/b.go", confused)
 }
