@@ -2,10 +2,12 @@ package analysis
 
 import (
 	"errors"
+	gotypes "go/types"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,5 +161,142 @@ func TestExternalSet_LookupOfAnUnlistedPathIsNotListed(t *testing.T) {
 		if pkg != nil || !errors.Is(err, errNotListed) {
 			t.Errorf("%s: lookup = %v, %v; want nil, errNotListed", name, pkg, err)
 		}
+	}
+}
+
+// rewritingLoader loads for real and lets edit change each listed package.
+func rewritingLoader(edit func(p *packages.Package)) func(*packages.Config, ...string) ([]*packages.Package, error) {
+	return func(cfg *packages.Config, patterns ...string) ([]*packages.Package, error) {
+		roots, err := packages.Load(cfg, patterns...)
+		packages.Visit(roots, nil, edit)
+
+		return roots, err
+	}
+}
+
+func hostSet(t *testing.T, files map[string]string) (*View, string) {
+	t.Helper()
+
+	root := writeWorkspace(t, files)
+
+	set, err := LoadWorkspaceSet(root, DefaultBuildConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return set.Primary(), root
+}
+
+const usesHTTP = "package p\n\nimport (\n\t\"context\"\n\t\"net/http\"\n)\n\nfunc F(ctx context.Context) (*http.Request, error) { return http.NewRequestWithContext(ctx, \"GET\", \"/\", nil) }\n"
+
+func TestExternal_HostDependenciesComeFromExportData(t *testing.T) {
+	v, root := hostSet(t, map[string]string{"p/p.go": usesHTTP})
+	v.Parser.loadPackages = rewritingLoader(func(p *packages.Package) { p.CompiledGoFiles = nil })
+
+	checkedPackage(t, v, filepath.Join(root, "p"))
+}
+
+func TestExternal_UnreadableExportDataFallsBackToSourceInOneTypeUniverse(t *testing.T) {
+	v, root := hostSet(t, map[string]string{"p/p.go": usesHTTP})
+	garbage := filepath.Join(root, "garbage.a")
+
+	err := os.WriteFile(garbage, []byte("not export data"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v.Parser.loadPackages = rewritingLoader(func(p *packages.Package) {
+		if p.PkgPath == "context" {
+			p.ExportFile = garbage
+		}
+	})
+
+	checkedPackage(t, v, filepath.Join(root, "p"))
+}
+
+// Searches for interfaces walk Imports, which export data lists only in part.
+func TestExternal_ImportsAreTheDirectOnesAndComplete(t *testing.T) {
+	v, _ := hostSet(t, map[string]string{"p/p.go": usesHTTP})
+
+	var got []string
+
+	for _, imp := range v.TypesPackage("net/http").Imports() {
+		if !imp.Complete() {
+			t.Errorf("%s is incomplete", imp.Path())
+		}
+
+		got = append(got, imp.Path())
+	}
+
+	var want []string
+	for _, dep := range v.Dependency("net/http").pkg.imports {
+		want = append(want, dep.meta.PkgPath)
+	}
+
+	slices.Sort(got)
+	slices.Sort(want)
+
+	if len(got) == 0 || !slices.Equal(got, want) {
+		t.Errorf("imports = %v, want %v", got, want)
+	}
+}
+
+func TestExternal_ExportDataIsAskedForOnlyWhereTheHostBuildsIt(t *testing.T) {
+	root := writeWorkspace(t, map[string]string{"p/p.go": "package p\n\nimport \"example.org/ext\"\n\nvar _ = ext.F\n"})
+	host := DefaultBuildConfig()
+	foreign := NewBuildConfig("plan9", "386", false)
+
+	for _, tc := range []struct {
+		name string
+		load func(string, BuildConfig, *slog.Logger) (*WorkspaceSet, error)
+		cfg  BuildConfig
+		want bool
+	}{
+		{"host", LoadWorkspaceSet, host, true},
+		{"other port", LoadWorkspaceSet, foreign, false},
+		{"navigation", func(root string, cfg BuildConfig, logger *slog.Logger) (*WorkspaceSet, error) {
+			return LoadNavigationSet(root, cfg, nil, logger)
+		}, host, false},
+	} {
+		set, err := tc.load(root, tc.cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		loader := &recordingLoader{pkgs: fakeExternal()}
+		set.Primary().Parser.loadPackages = loader.load
+		set.Primary().WarmExternals()
+
+		if got := loader.cfgs[0].Mode&packages.NeedExportFile != 0; got != tc.want {
+			t.Errorf("%s: export data asked for = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// net/http asserts its hijacked connections to the unexported closeWriter.
+func TestExternal_MethodOfAnUnexportedDependencyInterfaceIsLive(t *testing.T) {
+	v, _ := hostSet(t, map[string]string{
+		"p/p.go": "package main\n\nimport (\n\t\"net\"\n\t\"net/http\"\n)\n\ntype conn struct{ net.Conn }\n\nfunc (conn) CloseWrite() error { return nil }\n\nfunc (conn) orphan() {}\n\nfunc main() {\n\tvar c net.Conn = conn{}\n\t_, _ = c, http.ErrHijacked\n}\n",
+	})
+	for _, pkg := range v.Workspace.Packages {
+		v.Parser.EnsureTypeChecked(v.Workspace, pkg)
+	}
+
+	a := NewUnusedAnalyzer(v.Workspace, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a.SetIncludeExported(true)
+
+	facts := unusedFacts(a.FindUnusedSymbols())
+	assertNotReported(t, facts, "p.go:CloseWrite")
+	assertReported(t, facts, "p.go:orphan", "")
+}
+
+// Export data gives the fields of image.Point, declared on one line, one position.
+func TestExternal_DependencyNamesOnOneLineAreDifferentObjects(t *testing.T) {
+	v, root := hostSet(t, map[string]string{"p/p.go": "package p\n\nimport \"image\"\n\nvar _ = image.Point{}.X\n"})
+	checkedPackage(t, v, filepath.Join(root, "p"))
+
+	point := v.TypesPackage("image").Scope().Lookup("Point").Type().Underlying().(*gotypes.Struct)
+	if sameObject(point.Field(0), point.Field(1)) {
+		t.Errorf("%v and %v count as one object", point.Field(0), point.Field(1))
 	}
 }

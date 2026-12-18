@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,9 +33,24 @@ func (f *SourceFile) namesPackage() bool {
 	return f.AST != nil && f.AST.Name != nil && f.AST.Name.Name != "" && f.AST.Name.Name != "_"
 }
 
+// Overlay holds the text of files, by absolute path, that takes the place of
+// what is on disk. It must not change while a set that reads through it is in use.
+type Overlay map[string][]byte
+
+// ReadFile returns the content of the file at path.
+func (o Overlay) ReadFile(path string) ([]byte, error) {
+	content, ok := o[path]
+	if ok {
+		return content, nil
+	}
+
+	return os.ReadFile(path)
+}
+
 // SourceTree records every .go file under a root, parsed into one FileSet.
 type SourceTree struct {
-	fset *token.FileSet
+	fset    *token.FileSet
+	overlay Overlay
 
 	mu     sync.RWMutex
 	byDir  map[string][]*SourceFile // sorted by name
@@ -105,14 +121,23 @@ func (t *SourceTree) AddDir(dir string) error {
 		return fmt.Errorf("add dir: %w", err)
 	}
 
-	var files []*SourceFile
+	names := make(map[string]bool)
 
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-			continue
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") {
+			names[entry.Name()] = true
 		}
+	}
 
-		files = append(files, t.readFile(dir, entry.Name()))
+	for path := range t.overlay {
+		if filepath.Dir(path) == dir && strings.HasSuffix(path, ".go") {
+			names[filepath.Base(path)] = true
+		}
+	}
+
+	files := make([]*SourceFile, 0, len(names))
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		files = append(files, t.readFile(dir, name))
 	}
 
 	t.mu.Lock()
@@ -131,7 +156,7 @@ func (t *SourceTree) AddDir(dir string) error {
 	return nil
 }
 
-// Replace re-reads a recorded file from disk and returns the new record.
+// Replace re-reads a recorded file and returns the new record.
 func (t *SourceTree) Replace(path string) (*SourceFile, error) {
 	path = absDir(path)
 	dir, name := filepath.Split(path)
@@ -208,7 +233,7 @@ func compareFileName(f *SourceFile, name string) int { return strings.Compare(f.
 func (t *SourceTree) readFile(dir, name string) *SourceFile {
 	f := &SourceFile{Path: filepath.Join(dir, name), Dir: dir, Name: name}
 
-	f.Content, f.Err = os.ReadFile(f.Path)
+	f.Content, f.Err = t.overlay.ReadFile(f.Path)
 	if f.Err != nil {
 		return f
 	}

@@ -106,3 +106,28 @@ func TestUpdater_ARemovedPackageIsNotFoundAmongTheDependencies(t *testing.T) {
 		t.Errorf("imported %v", pkg)
 	}
 }
+
+func TestUpdater_AddingAnImportLeavesUnrelatedPackagesChecked(t *testing.T) {
+	u, set, root := setupViews(t, map[string]string{
+		"a/a.go": "package a\n\nimport \"errors\"\n\nvar A = errors.New(\"a\")\n",
+		"b/b.go": "package b\n\nimport \"context\"\n\nvar B context.Context\n",
+		"c/c.go": "package c\n\nimport \"example.com/test/b\"\n\nvar C = b.B\n",
+	})
+
+	v := builtViews(t, set, 1)[0]
+	for _, dir := range []string{"a", "b", "c"} {
+		typedPackage(t, v, filepath.Join(root, dir))
+	}
+
+	kept := v.Workspace.Packages[filepath.Join(root, "b")].TypesPkg
+
+	path := filepath.Join(root, "a", "a.go")
+	// net/http takes a context.Context, which must be the one package b holds.
+	writeFile(t, path, "package a\n\nimport (\n\t\"net/http\"\n\n\t\"example.com/test/b\"\n)\n\nvar A, _ = http.NewRequestWithContext(b.B, \"\", \"\", nil)\n")
+	u.HandleChanges([]ChangeEvent{{Path: path, Op: fsnotify.Write}})
+	typedPackage(t, v, filepath.Join(root, "a"))
+
+	if v.Workspace.Packages[filepath.Join(root, "b")].TypesPkg != kept || !v.Workspace.Packages[filepath.Join(root, "c")].TypesChecked {
+		t.Error("a new import in package a dropped the type information of packages that do not import a")
+	}
+}

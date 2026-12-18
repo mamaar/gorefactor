@@ -57,7 +57,7 @@ func (p *project) write(t *testing.T, name, content string) {
 func (p *project) show(t *testing.T, l Location) string {
 	t.Helper()
 
-	content, err := os.ReadFile(l.Path)
+	content, err := p.nav.ReadFile(l.Path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -182,7 +182,7 @@ func interfaceMethodNames(ws *types.Workspace) map[string]bool {
 		}
 	}
 
-	for name := range externalMethodNames(importedPackages(ws)) {
+	for name := range externalMethodNames(ws, importedPackages(ws)) {
 		names[name] = true
 	}
 

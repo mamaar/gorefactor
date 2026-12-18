@@ -44,9 +44,14 @@ func (n *Navigator) packageFiles(src *source, path string) ([]Location, error) {
 	var out []Location
 
 	for _, name := range files {
+		content, err := n.ReadFile(name)
+		if err != nil {
+			continue
+		}
+
 		fset := token.NewFileSet()
 
-		f, err := parser.ParseFile(fset, name, nil, parser.PackageClauseOnly)
+		f, err := parser.ParseFile(fset, name, content, parser.PackageClauseOnly)
 		if err != nil {
 			continue
 		}

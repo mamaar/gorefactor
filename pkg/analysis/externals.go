@@ -7,22 +7,30 @@ import (
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
+	"maps"
+	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
+	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 )
 
-// externalSet holds the packages a load listed for one build configuration.
-// Each is type-checked from source, without function bodies, when first imported.
+// externalSet holds the packages the loads of one build configuration listed.
+// Each gets its types when first imported: from the export data in the build
+// cache if it was listed with any, else from source without function bodies.
 type externalSet struct {
-	fset  *token.FileSet
-	sizes gotypes.Sizes // of the configuration's architecture, as go/packages checks with
+	fset    *token.FileSet
+	overlay Overlay
+	sizes   gotypes.Sizes // of the configuration's architecture, as go/packages checks with
 
 	// mu serializes type-checking; views that fell back to another view's set
 	// import from it concurrently.
 	mu     sync.Mutex
+	byID   map[string]*externalPackage
 	byPath map[string]*externalPackage
+	types  map[string]*gotypes.Package // by package path, shared by everything read from export data
 
 	inspected *inspected // the last package Inspect was called on, or nil
 }
@@ -30,34 +38,46 @@ type externalSet struct {
 // externalPackage is one listed package and, once checked, its types.
 type externalPackage struct {
 	meta    *packages.Package
+	export  string   // path of the export data, empty without any that can be read
 	sources []string // paths of the files to check
 	imports map[string]*externalPackage
-	files   []*ast.File // parsed and not yet checked
+	files   []*ast.File     // parsed and not yet checked
+	methods func() []string // set by interfaceMethods
 
 	types    *gotypes.Package
 	checking bool
 	checked  bool
 }
 
-// newExternalSet indexes roots and everything they import by import path. Of
-// several listed variants of one path, the one compiled for no test is kept.
-func newExternalSet(fset *token.FileSet, goarch string, roots []*packages.Package) *externalSet {
-	s := &externalSet{fset: fset, sizes: gotypes.SizesFor("gc", goarch), byPath: make(map[string]*externalPackage)}
-
-	byID := make(map[string]*externalPackage)
-	for _, root := range roots {
-		s.add(byID, root)
+func newExternalSet(tree *SourceTree, goarch string) *externalSet {
+	return &externalSet{
+		fset:    tree.fset,
+		overlay: tree.overlay,
+		sizes:   gotypes.SizesFor("gc", goarch),
+		byID:    make(map[string]*externalPackage),
+		byPath:  make(map[string]*externalPackage),
+		types:   make(map[string]*gotypes.Package),
 	}
-
-	return s
 }
 
-func (s *externalSet) add(byID map[string]*externalPackage, meta *packages.Package) *externalPackage {
+// addAll indexes roots and everything they import by import path. A package
+// listed before keeps its types. Of several listed variants of one path, the
+// one compiled for no test is kept.
+func (s *externalSet) addAll(roots []*packages.Package) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, root := range roots {
+		s.add(root)
+	}
+}
+
+func (s *externalSet) add(meta *packages.Package) *externalPackage {
 	if meta == nil {
 		return nil
 	}
 
-	n := byID[meta.ID]
+	n := s.byID[meta.ID]
 	if n != nil {
 		return n
 	}
@@ -68,8 +88,8 @@ func (s *externalSet) add(byID map[string]*externalPackage, meta *packages.Packa
 		sources = meta.GoFiles
 	}
 
-	n = &externalPackage{meta: meta, sources: sources, imports: make(map[string]*externalPackage, len(meta.Imports))}
-	byID[meta.ID] = n
+	n = &externalPackage{meta: meta, export: meta.ExportFile, sources: sources, imports: make(map[string]*externalPackage, len(meta.Imports))}
+	s.byID[meta.ID] = n
 
 	prev := s.byPath[meta.PkgPath]
 	if prev == nil || meta.ID == meta.PkgPath {
@@ -77,7 +97,7 @@ func (s *externalSet) add(byID map[string]*externalPackage, meta *packages.Packa
 	}
 
 	for path, dep := range meta.Imports {
-		n.imports[path] = s.add(byID, dep)
+		n.imports[path] = s.add(dep)
 	}
 
 	return n
@@ -154,9 +174,10 @@ func (n *externalPackage) listingError() error {
 	return fmt.Errorf("the package listing has no name and no files for %s", n.meta.PkgPath)
 }
 
-// parse parses the files of n and of every unchecked package it reaches.
+// parse parses the files of n and of every unchecked package it reaches that
+// has no export data.
 func (s *externalSet) parse(n *externalPackage) {
-	p := &externalParser{fset: s.fset, seen: make(map[*externalPackage]bool)}
+	p := &externalParser{fset: s.fset, overlay: s.overlay, seen: make(map[*externalPackage]bool)}
 	p.collect(n)
 
 	next := make(chan parseJob, len(p.jobs))
@@ -182,9 +203,10 @@ type parseJob struct {
 }
 
 type externalParser struct {
-	fset *token.FileSet
-	seen map[*externalPackage]bool
-	jobs []parseJob
+	fset    *token.FileSet
+	overlay Overlay
+	seen    map[*externalPackage]bool
+	jobs    []parseJob
 }
 
 func (p *externalParser) collect(n *externalPackage) {
@@ -193,7 +215,7 @@ func (p *externalParser) collect(n *externalPackage) {
 	}
 
 	p.seen[n] = true
-	if n.meta.Types == nil && n.files == nil {
+	if n.meta.Types == nil && n.export == "" && n.files == nil {
 		n.files = make([]*ast.File, len(n.sources))
 		for i := range n.files {
 			p.jobs = append(p.jobs, parseJob{pkg: n, slot: i})
@@ -209,10 +231,21 @@ func (p *externalParser) work(next chan parseJob, wg *sync.WaitGroup) {
 	defer wg.Done()
 
 	for job := range next {
-		name := job.pkg.sources[job.slot]
-		// A file with errors still yields the declarations that parsed.
-		job.pkg.files[job.slot], _ = parser.ParseFile(p.fset, name, nil, parser.AllErrors|parser.SkipObjectResolution)
+		job.pkg.files[job.slot] = p.overlay.parse(p.fset, job.pkg.sources[job.slot])
 	}
+}
+
+// parse returns what could be parsed of the file at path, or nil when it cannot be read.
+func (o Overlay) parse(fset *token.FileSet, path string) *ast.File {
+	content, err := o.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+
+	// A file with errors still yields the declarations that parsed.
+	f, _ := parser.ParseFile(fset, path, content, parser.AllErrors|parser.SkipObjectResolution)
+
+	return f
 }
 
 // check type-checks n after the packages it imports. s.mu must be held and n
@@ -236,6 +269,14 @@ func (s *externalSet) check(n *externalPackage) {
 	case n.meta.PkgPath == "unsafe":
 		n.types = gotypes.Unsafe
 		return
+	case n.export != "":
+		err := s.readExport(n)
+		if err == nil {
+			return
+		}
+
+		n.export = ""
+		s.parse(n)
 	}
 
 	var files []*ast.File
@@ -246,6 +287,7 @@ func (s *externalSet) check(n *externalPackage) {
 	}
 
 	n.types = gotypes.NewPackage(n.meta.PkgPath, n.meta.Name)
+	s.types[n.meta.PkgPath] = n.types
 	conf := gotypes.Config{
 		Importer:         &externalImporter{set: s, pkg: n},
 		IgnoreFuncBodies: true,
@@ -254,6 +296,104 @@ func (s *externalSet) check(n *externalPackage) {
 		Sizes:            s.sizes,
 	}
 	_ = gotypes.NewChecker(&conf, s.fset, n.types, nil).Files(files)
+}
+
+// readExport takes the types of n from its export data, after those of the
+// packages it imports: n's data holds only the parts of them it refers to.
+func (s *externalSet) readExport(n *externalPackage) error {
+	var imports []*gotypes.Package
+
+	for _, dep := range n.imports {
+		if dep == nil {
+			continue
+		}
+
+		s.check(dep)
+
+		if dep.types != nil {
+			imports = append(imports, dep.types)
+		}
+	}
+
+	f, err := os.Open(n.export)
+	if err != nil {
+		return fmt.Errorf("open export data: %w", err)
+	}
+
+	defer func() { _ = f.Close() }()
+
+	// Go before 1.28 lists compiler archives, which only NewReader unpacks.
+	r, err := gcexportdata.NewReader(f) //nolint:staticcheck
+	if err != nil {
+		return fmt.Errorf("find export data: %w", err)
+	}
+
+	pkg, err := gcexportdata.Read(r, s.fset, s.types, n.meta.PkgPath)
+	if err != nil {
+		return fmt.Errorf("read export data: %w", err)
+	}
+
+	// Export data names as imports every package it refers to, and no others.
+	pkg.SetImports(imports)
+	n.types = pkg
+
+	return nil
+}
+
+// interfaceMethods returns the names of the methods that the package-level
+// interfaces of the packages at paths declare, read from their source.
+func (s *externalSet) interfaceMethods(paths []string) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var wg sync.WaitGroup
+
+	found := make([][]string, len(paths))
+
+	for i, path := range paths {
+		n := s.byPath[path]
+		if n == nil {
+			continue
+		}
+
+		if n.methods == nil {
+			n.methods = sync.OnceValue(func() []string { return declaredInterfaceMethods(n.sources) })
+		}
+
+		wg.Go(func() { found[i] = n.methods() })
+	}
+
+	wg.Wait()
+
+	names := make(map[string]bool)
+
+	for _, methods := range found {
+		for _, name := range methods {
+			names[name] = true
+		}
+	}
+
+	return names
+}
+
+func declaredInterfaceMethods(sources []string) []string {
+	c := &interfaceMethodCollector{names: make(map[string]bool)}
+
+	for _, path := range sources {
+		f, _ := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if f == nil {
+			continue
+		}
+
+		for _, decl := range f.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if ok && gen.Tok == token.TYPE {
+				ast.Walk(c, gen)
+			}
+		}
+	}
+
+	return slices.Collect(maps.Keys(c.names))
 }
 
 func (s *externalSet) finish(n *externalPackage) {

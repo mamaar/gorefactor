@@ -4,6 +4,7 @@
 package navigation
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -49,6 +50,9 @@ type Navigator struct {
 	stale   bool      // modules must be loaded again before they are used
 	modules []*module // a nested module before the one around it
 	goroot  string    // set on first use
+
+	open   analysis.Overlay // unsaved text of files
+	edited []string         // files whose text in open the modules lack
 }
 
 type module struct {
@@ -61,12 +65,54 @@ type module struct {
 // or of the module around it when there are none. They are loaded by the first
 // call that needs them, and by the next one if that fails.
 func New(root string, logger *slog.Logger) *Navigator {
-	return &Navigator{root: filepath.Clean(root), logger: logger, stale: true}
+	return &Navigator{root: filepath.Clean(root), logger: logger, stale: true, open: make(analysis.Overlay)}
 }
 
+// Edit makes content, which may not be saved, the text of the .go file at path
+// until Close. The next lookup takes it in.
+func (n *Navigator) Edit(path string, content []byte) {
+	if !strings.HasSuffix(path, ".go") {
+		return
+	}
+
+	before, err := n.ReadFile(path)
+	n.open[path] = content
+
+	if err != nil || !bytes.Equal(before, content) {
+		n.edited = append(n.edited, path)
+	}
+}
+
+// Close makes the text of the file at path what is on disk again.
+func (n *Navigator) Close(path string) {
+	text, ok := n.open[path]
+	if !ok {
+		return
+	}
+
+	delete(n.open, path)
+
+	saved, err := n.ReadFile(path)
+	if err != nil || !bytes.Equal(saved, text) {
+		n.edited = append(n.edited, path)
+	}
+}
+
+// ReadFile returns the text of the file at path that lookups answer for.
+func (n *Navigator) ReadFile(path string) ([]byte, error) { return n.open.ReadFile(path) }
+
+// refresh brings the modules up to date with disk, if they are stale, and with
+// the edited files.
 func (n *Navigator) refresh() error {
-	if !n.stale {
+	edited := slices.Compact(slices.Sorted(slices.Values(n.edited)))
+	n.edited = nil
+
+	if !n.stale && len(edited) == 0 {
 		return nil
+	}
+
+	if !n.stale {
+		return n.Changed(edited)
 	}
 
 	dirs, err := moduleDirs(n.root)
@@ -91,7 +137,7 @@ func (n *Navigator) refresh() error {
 }
 
 func (n *Navigator) load(dir string) (*module, error) {
-	set, err := analysis.LoadNavigationSet(dir, analysis.DefaultBuildConfig(), n.logger)
+	set, err := analysis.LoadNavigationSet(dir, analysis.DefaultBuildConfig(), n.open, n.logger)
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", dir, err)
 	}
@@ -410,7 +456,7 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 		return nil, err
 	}
 
-	obj, declared, err := src.declared(offset)
+	obj, name, declared, err := src.declared(offset)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +477,7 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 		}
 	}
 
-	searched := []analysis.Declaration{{Path: declared.Path, Offset: declared.Offset, PkgPath: target}}
+	searched := []analysis.Declaration{{Name: name, Path: declared.Path, Offset: declared.Offset, PkgPath: target}}
 
 	var outside []analysis.Declaration // methods of interfaces no module declares
 
@@ -477,41 +523,46 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 	return refs, nil
 }
 
-// declared returns what References searches for at offset and where it is
-// declared. The object is nil for an import and a type switch variable, which
-// are known by their place alone.
-func (s *source) declared(offset int) (gotypes.Object, Location, error) {
+// declared returns what References searches for at offset, its name and where
+// it is declared. The object is nil for an import and a type switch variable.
+func (s *source) declared(offset int) (obj gotypes.Object, name string, at Location, err error) {
 	spec := s.importAt(offset)
 	if spec != nil && spec.Name != nil {
-		return nil, s.span(spec.Name), nil
+		return nil, spec.Name.Name, s.span(spec.Name), nil
 	}
 
 	if spec != nil {
-		return nil, s.span(spec.Path), nil
+		// Without an object, as in a dependency, nothing in a workspace uses it.
+		imported := s.info.Implicits[spec]
+		if imported != nil {
+			name = imported.Name()
+		}
+
+		return nil, name, s.span(spec.Path), nil
 	}
 
 	id, err := s.identAt(offset)
 	if err != nil {
-		return nil, Location{}, err
+		return nil, "", Location{}, err
 	}
 
-	obj := s.info.Defs[id]
+	obj = s.info.Defs[id]
 	if obj == nil {
 		obj = s.info.Uses[id]
 	}
 
 	if obj == nil {
-		at, err := s.typeSwitchVar(id)
-		return nil, at, err
+		at, err = s.typeSwitchVar(id)
+		return nil, id.Name, at, err
 	}
 
 	if isBuiltin(obj) {
-		return nil, Location{}, fmt.Errorf("references to the builtin %s are not supported", obj.Name())
+		return nil, "", Location{}, fmt.Errorf("references to the builtin %s are not supported", obj.Name())
 	}
 
-	at, err := s.locate(obj)
+	at, err = s.locate(obj)
 
-	return obj, at, err
+	return obj, obj.Name(), at, err
 }
 
 // declares reports whether one of the modules holds the package pkgPath.
@@ -553,7 +604,7 @@ func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath st
 		}
 
 		f := v.Workspace.FileSet.File(m.Pos())
-		out = append(out, analysis.Declaration{Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
+		out = append(out, analysis.Declaration{Name: m.Name(), Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
 	}
 
 	return out

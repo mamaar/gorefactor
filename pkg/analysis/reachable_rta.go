@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -77,7 +78,7 @@ func (ua *UnusedAnalyzer) buildLiveness(entry *types.Package, includeTests bool)
 
 	roots := entryRoots(mainFn, ua, entry, includeTests, ssaPkgs, testPkgs)
 
-	names := externalMethodNames(external)
+	names := externalMethodNames(ua.workspace, external)
 
 	rootSet := make(map[*ssa.Function]bool)
 	for _, r := range roots {
@@ -228,8 +229,18 @@ func createImports(prog *ssa.Program, created map[*gotypes.Package]bool) []*goty
 // externalMethodNames returns the names of the methods that interfaces
 // declared outside the workspace require, error included. Code outside the
 // workspace has no SSA bodies, so it may call any method by such a name.
-func externalMethodNames(external []*gotypes.Package) map[string]bool {
+func externalMethodNames(ws *types.Workspace, external []*gotypes.Package) map[string]bool {
 	names := map[string]bool{"Error": true, "Is": true, "As": true, "Unwrap": true}
+
+	// The types read from export data lack unexported interfaces.
+	if ws.DependencyInterfaceMethods != nil {
+		paths := make([]string, len(external))
+		for i, p := range external {
+			paths[i] = p.Path()
+		}
+
+		maps.Copy(names, ws.DependencyInterfaceMethods(paths))
+	}
 
 	for _, p := range external {
 		for _, name := range p.Scope().Names() {

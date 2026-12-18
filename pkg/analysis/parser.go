@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -337,6 +338,7 @@ func (p *GoParser) projectWorkspace(absRoot string, module *types.Module) *types
 	// One importer per workspace keeps stdlib type identities consistent across
 	// all TypeCheckPackage calls.
 	p.importer = &workspaceImporter{ws: workspace, fset: workspace.FileSet, parser: p}
+	workspace.DependencyInterfaceMethods = p.importer.interfaceMethods
 
 	return workspace
 }
@@ -968,18 +970,14 @@ type workspaceImporter struct {
 	parser *GoParser
 	std    gotypes.Importer
 
-	// extOnce guards the one-time, workspace-wide load of external
-	// (non-workspace-local) packages via go/packages. It runs lazily, on the
-	// first Import call that misses ws.ImportToPath, rather than eagerly in
-	// projectWorkspace: most callers only ever need a handful of stdlib/module
-	// packages, and eagerly loading the whole dependency graph for every
-	// workspace (including the many synthetic, no-dependency workspaces the
-	// test suite builds in t.TempDir()) would be pure waste.
+	// extOnce guards the first listing of external (non-workspace-local)
+	// packages via go/packages, run by the first Import call that misses
+	// ws.ImportToPath.
 	extOnce sync.Once
-	// ext holds every package the go/packages load of the workspace listed.
-	// Set once by extOnce; nil when nothing was loaded.
+	// ext holds the listed packages; nil when nothing was listed. Set by
+	// extOnce, added to by RefreshExternals.
 	ext *externalSet
-	// listedFor holds externalImports as of the load. Set once by extOnce.
+	// listedFor holds the external import paths listed so far, or asked for in vain.
 	listedFor map[string]bool
 	// extErr records why the load produced no (or a partial) result, purely
 	// for the Debug log below — a failure here is not fatal, it just means
@@ -1007,80 +1005,20 @@ type workspaceImporter struct {
 	prodCycles atomic.Pointer[prodCycles]
 }
 
-// loadExternal populates imp.ext by listing the whole workspace module with
-// go/packages; the packages it resolves are type-checked when Import first
-// asks for them (workspace-local ones are handled by the ws.ImportToPath
-// branch and the recursive type-check instead). This is what lets third-party
-// module dependencies (golang.org/x/..., etc.) resolve instead of falling
-// through to the GOPATH-only importer.Default(), which cannot see anything
-// in the module cache.
-//
-// Runs at most once per workspaceImporter (guarded by extOnce), triggered
-// lazily from Import. Must not be called while holding any lock: it does
-// its own network-free package load, which can take seconds on a large
-// workspace, and it takes none of GoParser's locks itself.
+// loadExternal populates imp.ext with the packages the workspace's files
+// import from outside it. This is what lets third-party modules resolve:
+// importer.Default() cannot see the module cache. Guarded by extOnce. It can
+// take seconds and must not be called with parser.mu held.
 func (imp *workspaceImporter) loadExternal() {
-	imp.listedFor = imp.externalImports()
+	paths := imp.externalImports()
+	imp.listedFor = paths
 
-	if imp.ws.Module == nil || imp.ws.RootPath == "" {
-		// No go.mod (or no root) means go/packages has nothing to resolve
-		// against; skip straight to the importer.Default() fallback.
+	// Without a go.mod (or root) go/packages has nothing to resolve against.
+	if imp.ws.Module == nil || imp.ws.RootPath == "" || len(paths) == 0 {
 		return
 	}
 
-	// importer.Default() positions lack columns, which navigation needs.
-	if !imp.parser.partial && imp.parser.buildConfig.isPort(runtime.GOOS, runtime.GOARCH) && !imp.hasExternalImports() {
-		// Nothing in this workspace imports a third-party module, so the whole
-		// point of the load — resolving module-cache packages that
-		// importer.Default() cannot see — does not apply. Skipping matters
-		// because packages.Load shells out to the go tool: paying that on a
-		// workspace whose imports are entirely stdlib and local is pure
-		// overhead, and the test suite builds dozens of exactly such synthetic
-		// workspaces. Any other port needs the load even for the stdlib:
-		// importer.Default() only serves the host's.
-		return
-	}
-
-	env, flags := externalLoadSettings(imp.parser.buildConfig, runtime.GOOS, runtime.GOARCH)
-	if outsideGoWork(imp.ws.RootPath) {
-		env = append(env, "GOWORK=off")
-	}
-
-	// Positions in what cgo generates are of no use to navigation.
-	files := packages.NeedCompiledGoFiles
-	if imp.parser.partial {
-		files = packages.NeedFiles
-	}
-
-	cfg := &packages.Config{
-		// No NeedTypes: go/packages would type-check every listed package from
-		// source, function bodies and the workspace's own packages included.
-		Mode: packages.NeedName | files | packages.NeedImports | packages.NeedDeps,
-		Dir:  imp.ws.RootPath,
-		Fset: imp.fset,
-		// Tests: true adds each package's test-binary variants (and their
-		// Imports) to the load, which is the only way a third-party module
-		// that is imported EXCLUSIVELY from _test.go files anywhere in the
-		// workspace ever reaches imp.ext. Without it, the listing never holds
-		// that import edge at all — not even the workspace-local package that
-		// carries it — because a bare `packages.Load(cfg, "./...")` only
-		// resolves each package's non-test Imports. TypeCheckPackage then
-		// fails to resolve that import and excludes the test files that carry
-		// it, which blinds CallSitesOf/NonCallUsesOf to their call sites.
-		Tests: true,
-		// GOPROXY=off is load-bearing, not a performance nicety: this runs
-		// inside an MCP request, potentially against a workspace whose module
-		// cache is cold. Without it, a missing module triggers a network
-		// fetch that can hang the request. GOPROXY=off makes resolution use
-		// only what's already in the local module cache and fail fast
-		// otherwise, which is exactly the "degrade gracefully" behavior this
-		// fallback needs — a failed load just leaves imp.ext empty and control
-		// falls through to importer.Default().
-		Env:        append(os.Environ(), env...),
-		BuildFlags: flags,
-	}
-
-	roots, err := imp.parser.loadPackages(cfg, "./...")
+	roots, err := imp.listExternal(paths)
 	if err != nil {
 		imp.parser.logger.Debug("external package load failed", "config", imp.parser.buildConfig.Key(), "err", err)
 		imp.failExternal(err)
@@ -1088,15 +1026,82 @@ func (imp *workspaceImporter) loadExternal() {
 		return
 	}
 
-	// Workspace packages are listed too, since their imports are what reaches
-	// the third-party ones; Import resolves them before it consults ext, so
-	// they are never type-checked here.
-	imp.ext = newExternalSet(imp.fset, imp.parser.buildConfig.GOARCH, roots)
+	imp.ext = newExternalSet(imp.parser.sources, imp.parser.buildConfig.GOARCH)
+	imp.addExternal(roots)
+}
 
-	// Listed copies of workspace packages would stand in for ones removed later.
+// addExternal records listed packages. Copies of workspace packages, which
+// external ones may import, are left out: they would stand in for ones removed later.
+func (imp *workspaceImporter) addExternal(roots []*packages.Package) {
+	imp.ext.addAll(roots)
+
 	for path := range imp.ws.ImportToPath {
 		delete(imp.ext.byPath, path)
 	}
+}
+
+// listExternal lists the packages at paths, with all they import, through go/packages.
+func (imp *workspaceImporter) listExternal(paths map[string]bool) ([]*packages.Package, error) {
+	var patterns []string
+
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		// Files with syntax errors can hold anything for a path.
+		if path != "C" && module.CheckImportPath(path) == nil {
+			patterns = append(patterns, path)
+		}
+	}
+
+	if len(patterns) == 0 {
+		return nil, nil // no patterns would mean the current directory
+	}
+
+	cfg := imp.parser.buildConfig
+
+	env, flags := externalLoadSettings(cfg, runtime.GOOS, runtime.GOARCH)
+	if outsideGoWork(imp.ws.RootPath) {
+		env = append(env, "GOWORK=off")
+	}
+
+	// No NeedTypes: externalSet types only what is imported, when it is.
+	mode := packages.NeedName | packages.NeedImports | packages.NeedDeps
+
+	switch {
+	case imp.parser.partial:
+		// Navigation goes to the files themselves, needs the columns export
+		// data lacks, and has no use for what cgo generates.
+		mode |= packages.NeedFiles
+	case cfg.isPort(runtime.GOOS, runtime.GOARCH):
+		mode |= packages.NeedCompiledGoFiles | packages.NeedExportFile
+	default:
+		// Export data of another port would have to be compiled first.
+		mode |= packages.NeedCompiledGoFiles
+	}
+
+	roots, err := imp.parser.loadPackages(&packages.Config{
+		Mode: mode,
+		Dir:  imp.ws.RootPath,
+		Fset: imp.fset,
+		// GOPROXY=off, from externalLoadSettings, keeps a cold module cache from
+		// turning an MCP request into a download.
+		Env:        append(os.Environ(), env...),
+		BuildFlags: flags,
+		Overlay:    imp.parser.sources.overlay,
+	}, patterns...)
+	if err != nil {
+		return nil, fmt.Errorf("list external packages: %w", err)
+	}
+
+	return roots, nil
+}
+
+func (imp *workspaceImporter) interfaceMethods(paths []string) map[string]bool {
+	imp.extOnce.Do(imp.loadExternal)
+
+	if imp.ext == nil {
+		return nil
+	}
+
+	return imp.ext.interfaceMethods(paths)
 }
 
 // warm loads the external packages and type-checks those a workspace file
@@ -1186,19 +1191,6 @@ func (p *GoParser) externalFallback() (bool, error) {
 	return true, p.importer.extErr
 }
 
-// hasExternalImports reports whether any file in the workspace imports a
-// package that is neither workspace-local nor stdlib — i.e. whether anything
-// here actually needs the module cache.
-func (imp *workspaceImporter) hasExternalImports() bool {
-	for path := range imp.externalImports() {
-		if !isStdlibImportPath(path) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // externalImports returns the import paths the workspace's files name that are
 // not workspace-local, stdlib ones included.
 //
@@ -1229,30 +1221,53 @@ func (imp *workspaceImporter) externalImports() map[string]bool {
 	return paths
 }
 
-// listingStale reports whether the workspace imports a package that the
-// external load neither listed nor was asked for. Nothing is stale before the load.
-func (imp *workspaceImporter) listingStale() bool {
+// unlisted returns the external paths the workspace imports that were neither
+// listed nor asked for. There are none before the first listing.
+func (imp *workspaceImporter) unlisted() map[string]bool {
 	if imp.listedFor == nil {
-		return false
+		return nil
 	}
 
-	for path := range imp.externalImports() {
-		if !imp.listedFor[path] && !imp.ext.lists(path) {
-			return true
-		}
-	}
+	paths := imp.externalImports()
+	maps.DeleteFunc(paths, func(path string, _ bool) bool { return imp.listedFor[path] || imp.ext.lists(path) })
 
-	return false
+	return paths
 }
 
-// RefreshExternals makes the next type-check list the third-party packages
-// again if the files of ws have come to import one the last listing lacks. Every
-// type-check is dropped with the listing, whose types they hold.
+// RefreshExternals lists the external packages that the files of ws have come
+// to import since the last listing. The packages listed before and the
+// type-checks that hold their types stay.
 func (p *GoParser) RefreshExternals(ws *types.Workspace) {
-	if !p.importer.listingStale() {
+	imp := p.importer
+
+	paths := imp.unlisted()
+	if len(paths) == 0 {
 		return
 	}
 
+	fellBack, _ := p.externalFallback()
+	if imp.ext == nil || fellBack {
+		p.resetExternals(ws)
+		return
+	}
+
+	p.checkMu.Lock()
+	defer p.checkMu.Unlock()
+
+	maps.Copy(imp.listedFor, paths)
+
+	roots, err := imp.listExternal(paths)
+	if err != nil {
+		p.logger.Warn("listing newly imported packages failed", "config", p.buildConfig.Key(), "err", err)
+		return
+	}
+
+	imp.addExternal(roots)
+}
+
+// resetExternals makes the next type-check list the external packages again,
+// and drops every type-check, which may hold types from elsewhere.
+func (p *GoParser) resetExternals(ws *types.Workspace) {
 	p.checkMu.Lock()
 	p.importer.extOnce = sync.Once{}
 	p.importer.ext = nil
@@ -1265,15 +1280,6 @@ func (p *GoParser) RefreshExternals(ws *types.Workspace) {
 	p.mu.Unlock()
 
 	p.releaseTypeChecks(ws)
-}
-
-// isStdlibImportPath reports whether path refers to a standard library
-// package, using the same rule the go tool does: the first path segment of
-// every non-stdlib module path contains a dot (a domain name), and no stdlib
-// path ever does.
-func isStdlibImportPath(path string) bool {
-	first, _, _ := strings.Cut(path, "/")
-	return !strings.Contains(first, ".")
 }
 
 func (imp *workspaceImporter) Import(path string) (*gotypes.Package, error) {

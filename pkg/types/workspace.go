@@ -24,6 +24,11 @@ type Workspace struct {
 	// BuildConfig is the Key() of the analysis.BuildConfig the packages were
 	// selected under.
 	BuildConfig string
+
+	// DependencyInterfaceMethods returns the names of the methods that the
+	// package-level interfaces of the dependencies at paths declare, unexported
+	// interfaces included. Nil in a workspace that was not loaded by a parser.
+	DependencyInterfaceMethods func(paths []string) map[string]bool
 }
 
 // Package represents a single Go package
