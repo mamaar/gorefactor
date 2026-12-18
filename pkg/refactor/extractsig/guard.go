@@ -2,11 +2,11 @@ package extractsig
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	gotypes "go/types"
 	"strconv"
 
+	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
 )
 
@@ -104,7 +104,7 @@ func (a *analyzer) checkGuardReturn(ret *ast.ReturnStmt, n int) error {
 	}
 
 	for _, e := range ret.Results[:n-1] {
-		if !a.isZeroExpr(e) {
+		if !srctext.IsZeroExpr(a.info, e) {
 			return refuse("an early return in the block returns %s, which is not a zero value; only `return zero..., err` can become a call-site guard", gotypes.ExprString(e))
 		}
 	}
@@ -186,68 +186,9 @@ func (a *analyzer) boundReturns() []*ast.ReturnStmt {
 	return out
 }
 
-func (a *analyzer) isZeroExpr(e ast.Expr) bool {
-	tv, ok := a.info.Types[e]
-	if !ok {
-		return false
-	}
-
-	if tv.IsNil() {
-		return true
-	}
-
-	if tv.Value != nil {
-		switch tv.Value.Kind() {
-		case constant.Bool:
-			return !constant.BoolVal(tv.Value)
-		case constant.String:
-			return constant.StringVal(tv.Value) == ""
-		case constant.Int, constant.Float, constant.Complex:
-			return constant.Sign(tv.Value) == 0
-		}
-
-		return false
-	}
-
-	lit, ok := e.(*ast.CompositeLit)
-	if !ok || len(lit.Elts) != 0 {
-		return false
-	}
-
-	switch deref(tv.Type).Underlying().(type) {
-	case *gotypes.Struct, *gotypes.Array:
-		return tv.Type == deref(tv.Type)
-	}
-
-	return false
-}
-
 // zeroExpr renders an expression for the zero value of t.
 func (a *analyzer) zeroExpr(t gotypes.Type) (string, error) {
-	_, ok := t.(*gotypes.TypeParam)
-	if ok {
-		s, err := a.renderType(t, "a zero value")
-		return "*new(" + s + ")", err
-	}
-
-	switch u := t.Underlying().(type) {
-	case *gotypes.Basic:
-		switch {
-		case u.Info()&gotypes.IsBoolean != 0:
-			return "false", nil
-		case u.Info()&gotypes.IsString != 0:
-			return `""`, nil
-		case u.Info()&gotypes.IsNumeric != 0:
-			return "0", nil
-		}
-
-		return "nil", nil
-	case *gotypes.Struct, *gotypes.Array:
-		s, err := a.renderType(t, "a zero value")
-		return s + "{}", err
-	}
-
-	return "nil", nil
+	return srctext.ZeroExpr(t, func(t gotypes.Type) (string, error) { return a.renderType(t, "a zero value") })
 }
 
 // guardErrName picks the variable that receives the extracted function's
