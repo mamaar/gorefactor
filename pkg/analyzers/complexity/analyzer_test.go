@@ -3,6 +3,7 @@ package complexity_test
 import (
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
@@ -187,5 +188,67 @@ func medium(a, b, c int) int {
 
 	if lowResults[0].Function != "medium" {
 		t.Errorf("Expected function 'medium', got %q", lowResults[0].Function)
+	}
+}
+
+func TestComplexity_Metrics(t *testing.T) {
+	for _, tt := range []struct {
+		name, params, body             string
+		cyclomatic, cognitive, nesting int
+	}{
+		{"nothing", "", "", 1, 0, 0},
+		{"if", "a bool", "if a { }", 2, 1, 1},
+		{"if else", "a bool", "if a { } else { }", 2, 2, 1},
+		{"else if", "a, b bool", "if a { } else if b { } else { }", 3, 3, 1},
+		{"nested if", "a, b bool", "if a { if b { } }", 3, 3, 2},
+		{"nested in else", "a, b bool", "if a { } else { if b { } }", 3, 4, 2},
+		{"like operators", "a, b, c bool", "_ = a && b && c", 3, 1, 0},
+		{"mixed operators", "a, b, c, d bool", "if a && b || c && d { }", 5, 4, 1},
+		{"operators in a call", "a, b bool", "println(a || b)", 2, 1, 0},
+		{"loops", "n []int", "for range n { for i := 0; i < 2 || i > 4; i++ { } }", 4, 4, 2},
+		{"switch", "n int", "switch n { case 1, 2: case 3: default: }", 3, 1, 1},
+		{"switch without default", "n int", "switch n { case 1: if n > 0 { } }", 3, 3, 2},
+		{"type switch", "v any", "switch v.(type) { case int: case string: }", 3, 1, 1},
+		{"select", "c chan int", "select { case <-c: default: }", 2, 1, 1},
+		{"closure", "a, b bool", "f := func() { if a { }; if b { } }; f()", 3, 4, 2},
+		{"returned closure", "a bool", "_ = func() func() { return func() { if a { } } }", 2, 3, 3},
+		{"go and defer", "a bool", "go func() { if a { } }(); defer println(a)", 2, 2, 2},
+		{"labeled jump", "", "l: for { for { continue l }; break }", 3, 4, 2},
+		{"init statement", "a, b bool", "if c := a && b; c { }", 3, 2, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package testpkg\n\nfunc f(" + tt.params + ") {\n" + tt.body + "\n}\n"
+
+			rr, err := analyzers.Run(createTestWorkspace(t, src), complexity.NewAnalyzer(complexity.WithMinComplexity(1)), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			r := rr.Result.([]*complexity.Result)[0]
+			if r.CyclomaticComplexity != tt.cyclomatic || r.CognitiveComplexity != tt.cognitive || r.MaxNestingDepth != tt.nesting {
+				t.Errorf("cyclomatic %d, cognitive %d, nesting %d; want %d, %d, %d",
+					r.CyclomaticComplexity, r.CognitiveComplexity, r.MaxNestingDepth, tt.cyclomatic, tt.cognitive, tt.nesting)
+			}
+		})
+	}
+}
+
+func TestComplexity_LevelsAndSize(t *testing.T) {
+	for ifs, want := range map[int]string{0: "low", 3: "low", 4: "moderate", 8: "moderate", 9: "high", 13: "high", 14: "very_high", 18: "very_high", 19: "extreme"} {
+		src := "package testpkg\n\nfunc f(a, b bool, _ int) {\n" + strings.Repeat("if a { }\n", ifs) + "}\n\nfunc g(int, string) {}\n"
+
+		rr, err := analyzers.Run(createTestWorkspace(t, src), complexity.NewAnalyzer(complexity.WithMinComplexity(0)), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, r := range rr.Result.([]*complexity.Result) {
+			switch {
+			case r.Function == "f" && (r.Level != want || r.LinesOfCode != ifs+2 || r.Parameters != 3):
+				t.Errorf("%d ifs: level %s, %d lines, %d parameters; want %s, %d, 3", ifs, r.Level, r.LinesOfCode, r.Parameters, want, ifs+2)
+			case r.Function == "g" && r.Parameters != 2:
+				t.Errorf("g has %d parameters, want 2", r.Parameters)
+			}
+		}
 	}
 }

@@ -27,13 +27,15 @@ type Result struct {
 
 // Metrics holds raw complexity numbers.
 type Metrics struct {
+	// CyclomaticComplexity is 1 plus the ifs, loops, cases other than default,
+	// && and || of the function.
 	CyclomaticComplexity int
-	CognitiveComplexity  int
-	LinesOfCode          int
-	Parameters           int
-	LocalVariables       int
-	NestedBlocks         int
-	MaxNestingDepth      int
+	// CognitiveComplexity follows the definition by SonarSource, except that
+	// recursion adds nothing.
+	CognitiveComplexity int
+	LinesOfCode         int
+	Parameters          int
+	MaxNestingDepth     int
 }
 
 type config struct {
@@ -115,221 +117,139 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 }
 
 func calculateMetrics(fset *token.FileSet, funcDecl *ast.FuncDecl) *Metrics {
-	m := &Metrics{CyclomaticComplexity: 1}
-
-	if funcDecl.Type.Params != nil {
-		for _, field := range funcDecl.Type.Params.List {
-			m.Parameters += len(field.Names)
-		}
+	m := &Metrics{
+		CyclomaticComplexity: 1,
+		LinesOfCode:          fset.Position(funcDecl.Body.Rbrace).Line - fset.Position(funcDecl.Body.Lbrace).Line + 1,
+		Parameters:           funcDecl.Type.Params.NumFields(),
 	}
 
-	if funcDecl.Body != nil {
-		startPos := fset.Position(funcDecl.Body.Lbrace)
-		endPos := fset.Position(funcDecl.Body.Rbrace)
-		m.LinesOfCode = endPos.Line - startPos.Line + 1
-		walkWithDepth(funcDecl.Body, m, 0)
-	}
+	m.add(funcDecl.Body, 0)
 
 	return m
 }
 
-func walkWithDepth(node ast.Node, m *Metrics, depth int) {
-	if node == nil {
+// add counts what is under n, if anything, which sits inside depth nested
+// structures. Closures count as part of the function they are in.
+func (m *Metrics) add(n ast.Node, depth int) {
+	if n == nil {
 		return
 	}
 
-	switch stmt := node.(type) {
-	case *ast.IfStmt:
-		m.CyclomaticComplexity++
-		m.CognitiveComplexity += cognitiveWeight(depth)
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.IfStmt:
+			m.CognitiveComplexity += 1 + depth
+			m.addIf(n, depth)
+		case *ast.ForStmt:
+			m.CyclomaticComplexity++
+			m.CognitiveComplexity += 1 + depth
+			m.add(n.Init, depth)
+			m.add(n.Cond, depth)
+			m.add(n.Post, depth)
+			m.nest(n.Body, depth)
+		case *ast.RangeStmt:
+			m.CyclomaticComplexity++
+			m.CognitiveComplexity += 1 + depth
+			m.add(n.X, depth)
+			m.nest(n.Body, depth)
+		case *ast.SwitchStmt:
+			m.CognitiveComplexity += 1 + depth
+			m.add(n.Init, depth)
+			m.add(n.Tag, depth)
+			m.nest(n.Body, depth)
+		case *ast.TypeSwitchStmt:
+			m.CognitiveComplexity += 1 + depth
+			m.add(n.Init, depth)
+			m.add(n.Assign, depth)
+			m.nest(n.Body, depth)
+		case *ast.SelectStmt:
+			m.CognitiveComplexity += 1 + depth
+			m.nest(n.Body, depth)
+		case *ast.FuncLit:
+			m.nest(n.Body, depth)
+		case *ast.BinaryExpr:
+			if n.Op != token.LAND && n.Op != token.LOR {
+				return true
+			}
 
-		if stmt.Else != nil {
-			_, ok := stmt.Else.(*ast.IfStmt)
-			if !ok {
+			m.addLogical(n, depth)
+		case *ast.CaseClause:
+			if n.List != nil {
 				m.CyclomaticComplexity++
 			}
-		}
 
-		if stmt.Init != nil {
-			walkWithDepth(stmt.Init, m, depth+1)
-		}
-
-		walkWithDepth(stmt.Body, m, depth+1)
-
-		if stmt.Else != nil {
-			_, ok := stmt.Else.(*ast.IfStmt)
-			if ok {
-				walkWithDepth(stmt.Else, m, depth)
-			} else {
-				walkWithDepth(stmt.Else, m, depth+1)
+			return true
+		case *ast.CommClause:
+			if n.Comm != nil {
+				m.CyclomaticComplexity++
 			}
-		}
 
-	case *ast.ForStmt:
-		m.CyclomaticComplexity++
-		m.CognitiveComplexity += cognitiveWeight(depth)
-		walkWithDepth(stmt.Body, m, depth+1)
-
-	case *ast.RangeStmt:
-		m.CyclomaticComplexity++
-		m.CognitiveComplexity += cognitiveWeight(depth)
-		walkWithDepth(stmt.Body, m, depth+1)
-
-	case *ast.SwitchStmt:
-		if stmt.Body != nil {
-			caseCount := countSwitchCases(stmt.Body)
-			m.CyclomaticComplexity += caseCount
-			m.CognitiveComplexity += cognitiveWeight(depth)
-
-			for _, s := range stmt.Body.List {
-				cc, ok := s.(*ast.CaseClause)
-				if !ok {
-					continue
-				}
-
-				for _, child := range cc.Body {
-					walkWithDepth(child, m, depth+1)
-				}
+			return true
+		case *ast.BranchStmt:
+			if n.Label != nil {
+				m.CognitiveComplexity++
 			}
+		default:
+			return true
 		}
 
-	case *ast.TypeSwitchStmt:
-		if stmt.Body != nil {
-			caseCount := countSwitchCases(stmt.Body)
-			m.CyclomaticComplexity += caseCount
-			m.CognitiveComplexity += cognitiveWeight(depth)
+		return false
+	})
+}
 
-			for _, s := range stmt.Body.List {
-				cc, ok := s.(*ast.CaseClause)
-				if !ok {
-					continue
-				}
+// nest counts the body of a nested structure.
+func (m *Metrics) nest(body *ast.BlockStmt, depth int) {
+	m.MaxNestingDepth = max(m.MaxNestingDepth, depth+1)
+	m.add(body, depth+1)
+}
 
-				for _, child := range cc.Body {
-					walkWithDepth(child, m, depth+1)
-				}
-			}
-		}
+// addIf counts an if apart from its own cognitive weight, which depends on
+// whether it follows an else.
+func (m *Metrics) addIf(n *ast.IfStmt, depth int) {
+	m.CyclomaticComplexity++
+	m.add(n.Init, depth)
+	m.add(n.Cond, depth)
+	m.nest(n.Body, depth)
 
-	case *ast.SelectStmt:
-		if stmt.Body != nil {
-			caseCount := countSelectCases(stmt.Body)
-			m.CyclomaticComplexity += caseCount
-			m.CognitiveComplexity += cognitiveWeight(depth)
+	if n.Else != nil {
+		m.CognitiveComplexity++
+	}
 
-			for _, s := range stmt.Body.List {
-				cc, ok := s.(*ast.CommClause)
-				if !ok {
-					continue
-				}
-
-				for _, child := range cc.Body {
-					walkWithDepth(child, m, depth+1)
-				}
-			}
-		}
-
-	case *ast.FuncLit:
-		m.CognitiveComplexity += cognitiveWeight(depth)
-
-	case *ast.GoStmt:
-		m.CognitiveComplexity += cognitiveWeight(depth)
-		walkWithDepth(stmt.Call, m, depth)
-
-	case *ast.DeferStmt:
-		m.CognitiveComplexity += cognitiveWeight(depth)
-		walkWithDepth(stmt.Call, m, depth)
-
+	switch other := n.Else.(type) {
+	case *ast.IfStmt:
+		m.addIf(other, depth)
 	case *ast.BlockStmt:
-		if depth > 0 {
-			m.NestedBlocks++
-		}
-
-		if depth > m.MaxNestingDepth {
-			m.MaxNestingDepth = depth
-		}
-
-		for _, child := range stmt.List {
-			walkWithDepth(child, m, depth)
-		}
-
-	case *ast.AssignStmt:
-		if stmt.Tok == token.DEFINE {
-			for _, expr := range stmt.Lhs {
-				ident, ok := expr.(*ast.Ident)
-				if ok && ident.Name != "_" {
-					m.LocalVariables++
-				}
-			}
-		}
-
-	case *ast.DeclStmt:
-		walkWithDepth(stmt.Decl, m, depth)
-
-	case *ast.GenDecl:
-		if stmt.Tok == token.VAR {
-			for _, spec := range stmt.Specs {
-				valueSpec, ok := spec.(*ast.ValueSpec)
-				if ok {
-					m.LocalVariables += len(valueSpec.Names)
-				}
-			}
-		}
-
-	case *ast.ExprStmt:
-		walkWithDepth(stmt.X, m, depth)
-
-	case *ast.ReturnStmt:
-		// nothing special
-
-	case *ast.LabeledStmt:
-		walkWithDepth(stmt.Stmt, m, depth)
+		m.nest(other, depth)
 	}
 }
 
-func cognitiveWeight(nestingLevel int) int {
-	if nestingLevel == 0 {
-		return 1
-	}
+// addLogical counts the operators of a condition. Each run of the same one
+// takes one effort to understand.
+func (m *Metrics) addLogical(n *ast.BinaryExpr, depth int) {
+	last := token.ILLEGAL
 
-	return 1 + nestingLevel
-}
+	var visit func(ast.Expr)
 
-func countSwitchCases(body *ast.BlockStmt) int {
-	count := 0
-	hasDefault := false
-
-	for _, stmt := range body.List {
-		caseClause, ok := stmt.(*ast.CaseClause)
-		if !ok {
-			continue
+	visit = func(e ast.Expr) {
+		b, ok := e.(*ast.BinaryExpr)
+		if !ok || b.Op != token.LAND && b.Op != token.LOR {
+			m.add(e, depth)
+			return
 		}
 
-		if caseClause.List == nil {
-			hasDefault = true
-		} else {
-			count++
+		visit(b.X)
+
+		m.CyclomaticComplexity++
+
+		if b.Op != last {
+			m.CognitiveComplexity++
+			last = b.Op
 		}
+
+		visit(b.Y)
 	}
 
-	if !hasDefault {
-		count++
-	}
-
-	return count
-}
-
-func countSelectCases(body *ast.BlockStmt) int {
-	count := 0
-
-	for _, stmt := range body.List {
-		_, ok := stmt.(*ast.CommClause)
-		if ok {
-			count++
-		}
-	}
-
-	return count
+	visit(n)
 }
 
 func classifyComplexity(complexity int) string {
