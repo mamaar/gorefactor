@@ -269,6 +269,9 @@ type RefactoringPlan struct {
 	// SkippedSites holds call sites that were too complex to rewrite automatically,
 	// or declarations left unmoved. The caller should inspect these; call sites need manual updates.
 	SkippedSites []SkippedSite
+	// Warnings are doubts about the quality of the result; none keeps the plan
+	// from being applied.
+	Warnings []string
 	// Coverage says which build configurations the plan was computed under.
 	// It is empty for a plan made in a single view.
 	Coverage Coverage

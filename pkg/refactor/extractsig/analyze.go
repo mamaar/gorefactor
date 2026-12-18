@@ -19,10 +19,12 @@
 package extractsig
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -664,22 +666,27 @@ func (a *analyzer) isCapturedVar(obj gotypes.Object) bool {
 	return true
 }
 
-// collectParams returns the captured variables in order of first appearance in
-// the block. Source order — not alphabetical order — is what makes the
-// generated call site line up with how a human would have written it.
+// collectParams returns the captured variables, contexts first as Go code
+// expects and the others in order of first appearance in the block. Source
+// order — not alphabetical order — is what makes the generated call site line
+// up with how a human would have written it.
 func (a *analyzer) collectParams() ([]Param, error) {
 	var params []Param
+	var captured []gotypes.Object
 	a.paramObjs = nil
-	seen := map[gotypes.Object]bool{}
 
 	for _, id := range a.collectIdents() {
 		obj := a.objectOf(id)
-		if !a.isCapturedVar(obj) || seen[obj] {
-			continue
+		if a.isCapturedVar(obj) && !slices.Contains(captured, obj) {
+			captured = append(captured, obj)
 		}
+	}
 
-		seen[obj] = true
+	slices.SortStableFunc(captured, func(x, y gotypes.Object) int {
+		return cmp.Compare(contextRank(x), contextRank(y))
+	})
 
+	for _, obj := range captured {
 		typeStr, err := a.renderType(obj.Type(), fmt.Sprintf("variable %s", obj.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("collect params: %w", err)
@@ -703,6 +710,15 @@ func (a *analyzer) collectParams() ([]Param, error) {
 	}
 
 	return params, nil
+}
+
+// contextRank orders a context.Context before everything else.
+func contextRank(obj gotypes.Object) int {
+	if gotypes.TypeString(obj.Type(), nil) == "context.Context" {
+		return 0
+	}
+
+	return 1
 }
 
 // ---------------------------------------------------------------------------

@@ -219,8 +219,15 @@ func (op *ExtractMethodOperation) Execute(ws *types.Workspace) (*types.Refactori
 		importer = op.Parser.Importer()
 	}
 
-	return buildVerifiedExtractPlan(ws, op, sourceFile, sourcePackage, an,
+	plan, err := buildVerifiedExtractPlan(ws, op, sourceFile, sourcePackage, an,
 		op.StartLine, op.EndLine, "method", op.NewMethodName, decl, call, importer)
+	if err != nil {
+		return nil, err
+	}
+
+	plan.Warnings = parameterWarnings(an, op.NewMethodName, recv)
+
+	return plan, nil
 }
 
 func (op *ExtractMethodOperation) Description() string {
@@ -348,8 +355,15 @@ func (op *ExtractFunctionOperation) Execute(ws *types.Workspace) (*types.Refacto
 		importer = op.Parser.Importer()
 	}
 
-	return buildVerifiedExtractPlan(ws, op, sourceFile, sourcePackage, an,
+	plan, err := buildVerifiedExtractPlan(ws, op, sourceFile, sourcePackage, an,
 		op.StartLine, op.EndLine, "function", op.NewFunctionName, decl, call, importer)
+	if err != nil {
+		return nil, err
+	}
+
+	plan.Warnings = parameterWarnings(an, op.NewFunctionName, nil)
+
+	return plan, nil
 }
 
 func (op *ExtractFunctionOperation) Description() string {

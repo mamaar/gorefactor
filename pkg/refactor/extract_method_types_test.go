@@ -1259,3 +1259,60 @@ func run(items []string) int {
 		extractAndVet(t, src, "func measure(n int, it string) int {", "n = measure(n, it)")
 	})
 }
+
+const contextSrc = `package main
+
+import "context"
+
+func fetch(ctx context.Context, id int) (int, error) { return id, ctx.Err() }
+
+func load(ctx context.Context, ids []int) (int, error) {
+	total := 0
+
+	for _, id := range ids { // start
+		n, err := fetch(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+
+		total += n
+	} // end
+
+	return total, nil
+}
+
+func main() { _, _ = load(context.Background(), nil) }
+`
+
+func TestExtractFunctionPutsContextFirstAndSeparatesTheReturn(t *testing.T) {
+	plan := extractAndVet(t, contextSrc, "(ctx context.Context, ids []int, total int) (int, error)", "var err error\ntotal, err = measure(ctx, ids, total)\nif err != nil {\n\treturn 0, err\n}")
+
+	if decl := declOf(t, plan); !strings.Contains(decl, "}\n\n\treturn total, nil\n}") {
+		t.Errorf("want a blank line before the last return:\n%s", decl)
+	}
+
+	if len(plan.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", plan.Warnings)
+	}
+}
+
+func TestExtractFunctionWarnsAboutManyParameters(t *testing.T) {
+	plan := extractAndVet(t, `package main
+
+func sum(a, b, c, d, e, f int) int {
+	total := a + b + c + d + e + f // start // end
+
+	return total
+}
+
+func main() { sum(1, 2, 3, 4, 5, 6) }
+`, "(a int, b int, c int, d int, e int, f int) int", "total := measure(a, b, c, d, e, f)")
+
+	if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "6 parameters") {
+		t.Errorf("warnings = %v, want one naming the 6 parameters", plan.Warnings)
+	}
+
+	if decl := declOf(t, plan); strings.Contains(decl, "\n\n") {
+		t.Errorf("want no blank line in a body of one line:\n%s", decl)
+	}
+}

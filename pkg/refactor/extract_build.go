@@ -35,6 +35,9 @@ var errDeferInSelection = errors.New(
 	"the selection contains a `defer`; moving it into an extracted function would change when it runs " +
 		"(at the extracted function's return instead of the original function's)")
 
+// maxPlainParams is how many values an extraction may take without a warning.
+const maxPlainParams = 5
+
 // extractReceiver describes how a generated method reaches its receiver. A
 // nil *extractReceiver means "generate a plain function".
 type extractReceiver struct {
@@ -102,7 +105,19 @@ func renderExtraction(an *extractsig.Analysis, name string, recv *extractReceive
 	}
 
 	b.WriteString(an.BodyText)
-	writeTrailingReturn(an, &b)
+
+	returned := trailingReturn(an)
+	if returned != "" {
+		b.WriteString("\n")
+
+		// wsl wants a return set apart once its block is longer than two lines.
+		if len(an.LocalDecls)+strings.Count(strings.TrimSpace(an.BodyText), "\n") > 0 {
+			b.WriteString("\n")
+		}
+
+		b.WriteString(returned)
+	}
+
 	b.WriteString("\n}\n")
 
 	decl, err = formatDeclaration(b.String())
@@ -133,32 +148,30 @@ func writeResultTypes(results []extractsig.Result, b *strings.Builder) {
 	}
 }
 
-func writeTrailingReturn(an *extractsig.Analysis, b *strings.Builder) {
-	if an.OkGuard {
-		names := make([]string, 0, len(an.Results)+1)
-		for _, r := range an.Results {
-			names = append(names, r.Name)
-		}
-
-		b.WriteString("\nreturn " + strings.Join(append(names, "true"), ", "))
-	} else if an.ErrGuard {
-		names := make([]string, 0, len(an.Results)+1)
-		for _, r := range an.Results {
-			names = append(names, r.Name)
-		}
-
-		b.WriteString("\nreturn " + strings.Join(append(names, "nil"), ", "))
-	} else if !an.TailReturns && len(an.Results) > 0 {
-		// TailReturns is false, so extractsig found no return bound to the
-		// enclosing function anywhere in the block — the body therefore cannot
-		// already end in one, and the results need an explicit return.
-		names := make([]string, 0, len(an.Results))
-		for _, r := range an.Results {
-			names = append(names, r.Name)
-		}
-
-		b.WriteString("\nreturn " + strings.Join(names, ", "))
+// trailingReturn returns the statement that hands back the results when the
+// block runs to its end, or "" when it has none or always returns itself.
+func trailingReturn(an *extractsig.Analysis) string {
+	if an.TailReturns {
+		return ""
 	}
+
+	names := make([]string, 0, len(an.Results)+1)
+	for _, r := range an.Results {
+		names = append(names, r.Name)
+	}
+
+	switch {
+	case an.OkGuard:
+		names = append(names, "true")
+	case an.ErrGuard:
+		names = append(names, "nil")
+	}
+
+	if len(names) == 0 {
+		return ""
+	}
+
+	return "return " + strings.Join(names, ", ")
 }
 
 // hoistedDecls renders the declarations of the no-copy variables the caller
@@ -269,6 +282,20 @@ func splitParamsAndArgs(an *extractsig.Analysis, recvIdx int) ([]string, []strin
 	}
 
 	return sigParams, args
+}
+
+// parameterWarnings says so when an extraction takes many parameters.
+func parameterWarnings(an *extractsig.Analysis, name string, recv *extractReceiver) []string {
+	n := len(an.Params)
+	if recv != nil && recv.paramIdx >= 0 {
+		n--
+	}
+
+	if n <= maxPlainParams {
+		return nil
+	}
+
+	return []string{fmt.Sprintf("%s needs %d parameters: another selection, or a struct that holds some of them, may read better", name, n)}
 }
 
 // formatDeclaration gofmts a single top-level declaration by wrapping it in a

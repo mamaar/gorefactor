@@ -25,6 +25,8 @@ type PlanResult struct {
 	// manually before the build will succeed; a skipped declaration stays put.
 	// A stop_at: entry marks where a context climb stopped and is not a build break.
 	SkippedSites []types.SkippedSite `json:"skipped_sites,omitempty"`
+	// Warnings are doubts about the quality of the result.
+	Warnings []string `json:"warnings,omitempty"`
 	// BuildConfigs names the build configurations the plan was computed under,
 	// primary first. Omitted when there is only one.
 	BuildConfigs []string `json:"build_configs,omitempty"`
@@ -166,6 +168,7 @@ func previewPlan(state *MCPServer, plan *types.RefactoringPlan, desc string) *Pl
 		Success:       true,
 		DryRun:        true,
 		SkippedSites:  plan.SkippedSites,
+		Warnings:      plan.Warnings,
 		BuildConfigs:  planBuildConfigs(plan),
 		Diffs:         buildDiffs(plan.Changes),
 	}
@@ -227,6 +230,7 @@ func executePlan(state *MCPServer, plan *types.RefactoringPlan, desc string, dry
 		ModifiedFiles:  plan.AffectedFiles,
 		Success:        true,
 		SkippedSites:   plan.SkippedSites,
+		Warnings:       plan.Warnings,
 		BuildConfigs:   planBuildConfigs(plan),
 		UncoveredFiles: planUncoveredFiles(state, plan),
 		TypeErrors:     planTypeErrors(plan),
