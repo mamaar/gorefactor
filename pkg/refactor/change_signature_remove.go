@@ -132,6 +132,8 @@ func (op *ChangeSignatureOperation) refuse(ws *pkgtypes.Workspace, pos token.Pos
 // subcommandName names the subcommand the operation performs, for messages.
 func (op *ChangeSignatureOperation) subcommandName() string {
 	switch {
+	case op.GroupParams:
+		return "group_params"
 	case op.RemoveParam:
 		return "remove_param"
 	case op.NewReturnPosition >= 0:
@@ -166,6 +168,26 @@ func (op *ChangeSignatureOperation) removeArg(callExpr *ast.CallExpr, args []str
 // dropArgRefusal reports why the argument for parameter idx, of n parameters,
 // cannot be dropped from call, or "" when it can.
 func dropArgRefusal(call *ast.CallExpr, info *gotypes.Info, idx, n int, variadic bool) string {
+	reason := misalignedArgs(call, info, n, variadic)
+	if reason != "" {
+		return reason
+	}
+
+	args := len(call.Args)
+	if variadic && idx == n-1 && args > n-1 {
+		return "passes variadic arguments to the parameter being removed"
+	}
+
+	if idx < args && stmtfacts.HasCallOrReceive(info, []ast.Node{call.Args[idx]}) {
+		return "the argument being dropped has side effects (a call or a receive)"
+	}
+
+	return ""
+}
+
+// misalignedArgs reports why the arguments of call do not line up one by one
+// with n parameters, or "" when they do.
+func misalignedArgs(call *ast.CallExpr, info *gotypes.Info, n int, variadic bool) string {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
 	if ok && info != nil {
 		s := info.Selections[sel]
@@ -184,14 +206,6 @@ func dropArgRefusal(call *ast.CallExpr, info *gotypes.Info, idx, n int, variadic
 
 	if variadic && args < n-1 || !variadic && args != n {
 		return "arguments do not match the parameters"
-	}
-
-	if variadic && idx == n-1 && args > n-1 {
-		return "passes variadic arguments to the parameter being removed"
-	}
-
-	if idx < args && stmtfacts.HasCallOrReceive(info, []ast.Node{call.Args[idx]}) {
-		return "the argument being dropped has side effects (a call or a receive)"
 	}
 
 	return ""

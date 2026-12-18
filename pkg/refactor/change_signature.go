@@ -37,8 +37,8 @@ type ChangeSignatureRequest struct {
 	NewParamPosition     int
 	CachedIndex          *analysis.ReferenceIndex
 
-	// Subcommand distinguishes the four operations: add_param, remove_param,
-	// add_return, remove_return. The engine uses it to:
+	// Subcommand distinguishes the operations: add_param, remove_param,
+	// add_return, remove_return, deref_param, group_params. The engine uses it to:
 	//   - preserve existing params when subcommand is add_return or remove_return
 	//   - set NewReturnPosition / RemovedReturnIndex / DefaultReturnValue automatically
 	Subcommand string
@@ -89,6 +89,7 @@ func (req ChangeSignatureRequest) operation(logger *slog.Logger) *ChangeSignatur
 		DefaultReturnValue:   defaultReturnValue,
 		DerefParam:           deref,
 		RemoveParam:          removeParam,
+		GroupParams:          req.Subcommand == "group_params",
 		CachedIndex:          req.CachedIndex,
 		Logger:               logger,
 	}
@@ -122,6 +123,10 @@ type ChangeSignatureOperation struct {
 	// RemoveParam drops the one parameter of the declaration that NewParams
 	// lacks, and the argument for it at every call.
 	RemoveParam bool
+
+	// GroupParams moves the parameters NewParams lacks into a new struct, the
+	// type of the one parameter that only NewParams has.
+	GroupParams bool
 
 	altered       []AlteredDecl
 	derefIdx      int
@@ -341,6 +346,23 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 
 	op.removedSpans = nil
 	op.keptImports = nil
+
+	if op.GroupParams {
+		if isIface || op.PropagateToInterface {
+			return nil, fmt.Errorf("group_params: interface methods and propagate are not supported")
+		}
+
+		funcs, err := op.changedFuncs(sourcePackage, sourceFile, typeName, methodName, isIface, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		if decl.Body == nil {
+			return nil, fmt.Errorf("group_params: %s has no body to rewrite", op.FunctionName)
+		}
+
+		return op.planGroup(ws, idx, &funcDecl{Decl: decl, Pkg: sourcePackage, File: sourceFile}, funcs[0])
+	}
 
 	if op.RemoveParam {
 		err := op.planRemoveParam(sourceFile, typeName, methodName, isIface)
