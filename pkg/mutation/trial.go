@@ -491,6 +491,10 @@ func (r *Run) settle(p *prepared, j job, status Status, test string) {
 		return // ignored since the run started
 	}
 
+	if status == Survived && result.Unrun > 0 {
+		status = Undecided
+	}
+
 	result.Status = status
 
 	if test != "" {

@@ -20,6 +20,7 @@ const (
 	Killed      Status = "killed"      // a test failed
 	TimedOut    Status = "timeout"     // the tests ran on, or took too much memory; counts as noticed
 	Survived    Status = "survived"    // every test that reaches it passed
+	Undecided   Status = "undecided"   // every test that was run passed, but Result.Unrun were left out
 	Uncovered   Status = "uncovered"   // no test reaches it
 	Unsupported Status = "unsupported" // it could not be built into a test binary
 	Equivalent  Status = "ignored"     // listed in the IgnoreFile
@@ -158,11 +159,11 @@ type Summary struct {
 }
 
 // Score returns the share of the mutants that tests noticed, in percent.
-// Uncovered ones count as missed, and false is returned if none count.
+// Undecided and uncovered ones count as missed, and false is returned if none count.
 func (s Summary) Score() (float64, bool) {
 	noticed := s.Counts[Killed] + s.Counts[TimedOut]
 
-	total := noticed + s.Counts[Survived] + s.Counts[Uncovered]
+	total := noticed + s.Counts[Survived] + s.Counts[Undecided] + s.Counts[Uncovered]
 	if total == 0 {
 		return 0, false
 	}
@@ -258,7 +259,7 @@ func (r *Run) open(of func(Mutant) bool) []int {
 	var found []int
 
 	for i, res := range r.report.Results {
-		if (res.Status == Pending || res.Status == Survived) && of(res.Mutant) {
+		if (res.Status == Pending || res.Status == Survived || res.Status == Undecided) && of(res.Mutant) {
 			found = append(found, i)
 		}
 	}
