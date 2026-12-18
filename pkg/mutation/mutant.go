@@ -41,11 +41,18 @@ type Mutant struct {
 	End      int
 	Original string
 	Mutated  string // empty for a deletion
+	// LeavesUnused is set when the change, applied on its own, does not compile
+	// because a variable, a label or an import has no use left.
+	LeavesUnused bool
+
+	operator int    // offset in Original of a + or - between two operands, or 0
+	basic    string // the type of those operands if it is a basic one
 }
 
 // Generate returns the mutants of the function bodies in pkg's non-test files,
-// by file and position, that type-check when applied on their own. Generated
-// files and constant expressions are left alone. pkg must be type-checked.
+// by file and position, that type-check when applied on their own but for what
+// LeavesUnused tells. Generated files and constant expressions are left alone.
+// pkg must be type-checked.
 func Generate(ws *types.Workspace, pkg *types.Package) ([]Mutant, error) {
 	if pkg.TypesPkg == nil || pkg.TypesInfo == nil || len(pkg.ProductionErrs) > 0 {
 		return nil, fmt.Errorf("%s does not type-check", pkg.ImportPath)

@@ -8,12 +8,13 @@ import (
 	"go/token"
 	gotypes "go/types"
 	"slices"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-// typeChecked returns the candidates that compile. It checks them all at once:
+// typeChecked returns the candidates that compile, and sets their LeavesUnused. It checks them all at once:
 // each is a copy of its function, named _, beside the package's declarations.
 func typeChecked(ws *types.Workspace, pkg *types.Package, found []*candidate) ([]*candidate, error) {
 	fset := token.NewFileSet()
@@ -65,8 +66,14 @@ func typeChecked(ws *types.Workspace, pkg *types.Package, found []*candidate) ([
 	}
 
 	conf := analysis.NewTypesConfig(importerOf(pkg.TypesPkg), analysis.PackageGoVersion(ws, pkg.Dir), func(err error) {
-		c := at(err.(gotypes.Error).Pos) //nolint:errorlint // the checker reports nothing else
-		if c != nil {
+		terr := err.(gotypes.Error) //nolint:errorlint // the checker reports nothing else
+
+		c := at(terr.Pos)
+		switch {
+		case c == nil:
+		case strings.Contains(terr.Msg, "declared and not used"):
+			c.LeavesUnused = true
+		default:
 			c.broken = true
 		}
 	})
@@ -90,9 +97,12 @@ func typeChecked(ws *types.Workspace, pkg *types.Package, found []*candidate) ([
 	var kept []*candidate
 
 	for _, c := range copies {
-		if !c.broken && !uses.orphanedBy(c) {
-			kept = append(kept, c.candidate)
+		if c.broken {
+			continue
 		}
+
+		c.LeavesUnused = c.LeavesUnused || uses.orphanedBy(c)
+		kept = append(kept, c.candidate)
 	}
 
 	return kept, nil

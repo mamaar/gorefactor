@@ -94,13 +94,20 @@ func oneLine(code string) string {
 
 // TestGenerate compares the mutants that start on each line of the fixture
 // with the patterns "operator: original => mutated" of its want comment.
+// After the operator, "(unused)" marks one that leaves something unused.
 func TestGenerate(t *testing.T) {
 	files := fixture(t)
 	got := make(map[string][]string)
 
 	for _, m := range generate(t, files) {
 		line := fmt.Sprintf("%s:%d", m.File, m.Line)
-		got[line] = append(got[line], fmt.Sprintf("%s: %s => %s", m.Operator, oneLine(m.Original), oneLine(m.Mutated)))
+
+		op := string(m.Operator)
+		if m.LeavesUnused {
+			op += " (unused)"
+		}
+
+		got[line] = append(got[line], fmt.Sprintf("%s: %s => %s", op, oneLine(m.Original), oneLine(m.Mutated)))
 	}
 
 	for name, content := range files {
@@ -141,8 +148,10 @@ func TestGenerate_EveryMutantTypeChecksOnItsOwn(t *testing.T) {
 		mutated[name] = content[:m.Start] + m.Mutated + content[m.End:]
 
 		_, pkg := load(t, mutated)
-		if pkg.TypesErr != nil {
-			t.Errorf("%s: %v", m.ID, pkg.TypesErr)
+
+		unused := pkg.TypesErr != nil && strings.Contains(pkg.TypesErr.Error(), "and not used")
+		if unused != m.LeavesUnused || pkg.TypesErr != nil && !unused {
+			t.Errorf("%s: leaves unused = %v, type error = %v", m.ID, m.LeavesUnused, pkg.TypesErr)
 		}
 	}
 }
