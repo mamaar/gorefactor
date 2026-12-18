@@ -3,3 +3,4 @@ bin/
 gorefactor
 gorefactor-mcp
 /gorefactor-lsp
+/gorefactor-lint

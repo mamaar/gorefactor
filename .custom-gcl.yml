@@ -1,0 +1,7 @@
+version: v2.15.0
+name: custom-gcl
+destination: ./bin
+plugins:
+  - module: github.com/mamaar/gorefactor
+    import: github.com/mamaar/gorefactor/pkg/golangciplugin
+    path: .

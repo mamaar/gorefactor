@@ -50,6 +50,28 @@ was removed: it takes no text of open documents, and does not ask the client to 
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
 
+## Linter
+
+`gorefactor-lint ./...` runs the analyzers behind the `detect_*` tools with their default options, outside the MCP
+server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the suggested fixes. The `lint`
+tool reports the same findings inside the server, except in cgo files, where `nilnil` and `nilreceiver` report only there.
+
+The same analyzers are a golangci-lint module plugin. `golangci-lint custom` (v2.15.0, run with Go 1.27 or later) reads
+`.custom-gcl.yml` and builds `bin/custom-gcl`, which runs them once the configuration enables them:
+
+```yaml
+version: "2"
+linters:
+  enable:
+    - gorefactor
+  settings:
+    custom:
+      gorefactor:
+        type: module
+```
+
+A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus its line in `pkg/analyzers/all`.
+
 ## Tools
 
 ### Workspace
@@ -101,6 +123,7 @@ configuration, or that of the file asked from if the host's leaves it out.
 
 | Tool | Description |
 |------|-------------|
+| `lint` | Run every analyzer with its default options, or the subset named in `analyzers`, and list the findings with a count per analyzer |
 | `detect_if_init_assignments` | Find if/switch/type-switch init assignments (`:=` or `=`) that should be split into a separate assignment and check |
 | `fix_if_init_assignments` | Split if/switch/type-switch init assignments into separate assignment and check statements |
 | `detect_nil_receiver_checks` | Find methods that compare their own receiver to nil |

@@ -6,6 +6,7 @@ toolchain go1.27.3
 
 require (
 	github.com/fsnotify/fsnotify v1.10.1
+	github.com/golangci/plugin-module-register v0.1.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	golang.org/x/mod v0.44.0
 	golang.org/x/tools v0.54.0
