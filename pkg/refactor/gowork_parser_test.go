@@ -3,137 +3,48 @@ package refactor
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
-func TestParseGoWorkFile_BlockSyntax(t *testing.T) {
-	content := []byte(`go 1.21
+func TestDiscoverWorkspaceModules_Syntax(t *testing.T) {
+	const modB = "module example.com/b\n"
 
-use (
-	./moduleA
-	./moduleB
-	./internal/moduleC
-)
-`)
-
-	dirs := parseGoWorkFile(content)
-	if len(dirs) != 3 {
-		t.Fatalf("expected 3 dirs, got %d: %v", len(dirs), dirs)
-	}
-
-	expected := []string{"./moduleA", "./moduleB", "./internal/moduleC"}
-	for i, e := range expected {
-		if dirs[i] != e {
-			t.Errorf("dirs[%d] = %q, want %q", i, dirs[i], e)
-		}
-	}
-}
-
-func TestParseGoWorkFile_SingleLineSyntax(t *testing.T) {
-	content := []byte(`go 1.21
-
-use ./moduleA
-use ./moduleB
-`)
-
-	dirs := parseGoWorkFile(content)
-	if len(dirs) != 2 {
-		t.Fatalf("expected 2 dirs, got %d: %v", len(dirs), dirs)
-	}
-
-	if dirs[0] != "./moduleA" || dirs[1] != "./moduleB" {
-		t.Errorf("unexpected dirs: %v", dirs)
-	}
-}
-
-func TestParseGoWorkFile_MixedSyntax(t *testing.T) {
-	content := []byte(`go 1.21
-
-use ./standalone
-
-use (
-	./grouped1
-	./grouped2
-)
-`)
-
-	dirs := parseGoWorkFile(content)
-	if len(dirs) != 3 {
-		t.Fatalf("expected 3 dirs, got %d: %v", len(dirs), dirs)
-	}
-}
-
-func TestParseGoWorkFile_WithComments(t *testing.T) {
-	content := []byte(`go 1.21
-
-// this is a comment
-use (
-	// also a comment
-	./moduleA
-	./moduleB
-)
-`)
-
-	dirs := parseGoWorkFile(content)
-	if len(dirs) != 2 {
-		t.Fatalf("expected 2 dirs, got %d: %v", len(dirs), dirs)
-	}
-}
-
-func TestParseGoWorkFile_Empty(t *testing.T) {
-	content := []byte(`go 1.21
-`)
-
-	dirs := parseGoWorkFile(content)
-	if len(dirs) != 0 {
-		t.Fatalf("expected 0 dirs, got %d: %v", len(dirs), dirs)
-	}
-}
-
-func TestParseGoWorkFile_NoSpaceBlock(t *testing.T) {
-	content := []byte(`go 1.21
-
-use(
-	./moduleA
-)
-`)
-
-	dirs := parseGoWorkFile(content)
-	if len(dirs) != 1 {
-		t.Fatalf("expected 1 dir, got %d: %v", len(dirs), dirs)
-	}
-}
-
-func TestParseModuleName(t *testing.T) {
-	tests := []struct {
-		name    string
-		content string
-		want    string
-	}{
-		{
-			name:    "simple",
-			content: "module github.com/foo/bar\n\ngo 1.21\n",
-			want:    "github.com/foo/bar",
-		},
-		{
-			name:    "with version",
-			content: "module github.com/foo/bar\n\ngo 1.21\n\nrequire (\n)\n",
-			want:    "github.com/foo/bar",
-		},
-		{
-			name:    "no module line",
-			content: "go 1.21\n",
-			want:    "",
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range []struct{ name, work, modB string }{
+		{"single lines", "go 1.24\nuse ./a\nuse ./b\n", modB},
+		{"block", "go 1.24\nuse (\n\t./a\n\t./b\n)\n", modB},
+		{"both", "go 1.24\nuse ./a\nuse (\n\t./b\n)\n", modB},
+		{"block without a space", "go 1.24\nuse(\n\t./a\n\t./b\n)\n", modB},
+		{"comment lines", "go 1.24\n// all\nuse (\n\t// each\n\t./a\n\t./b\n)\n", modB},
+		{"comment after a directory", "go 1.24\nuse (\n\t./a\n\t./b // shared\n)\n", modB},
+		{"comment after a single line", "go 1.24\nuse ./a\nuse ./b // shared\n", modB},
+		{"comment after the parenthesis", "go 1.24\nuse ( // all\n\t./a\n\t./b\n)\n", modB},
+		{"quoted directory", "go 1.24\nuse ./a\nuse \"./b\"\n", modB},
+		{"comment in go.mod", "go 1.24\nuse ./a\nuse ./b\n", "module example.com/b // shared\n"},
+		{"quoted module path", "go 1.24\nuse ./a\nuse ./b\n", "module \"example.com/b\"\n"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := parseModuleName([]byte(tt.content))
-			if got != tt.want {
-				t.Errorf("parseModuleName() = %q, want %q", got, tt.want)
+			root := writeThreadContextWorkspace(t, map[string]string{"go.work": tt.work, "a/go.mod": "module example.com/a\n", "b/go.mod": tt.modB})
+
+			modules, err := DiscoverWorkspaceModules(filepath.Join(root, "a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !slices.Equal(modules, []string{"example.com/a", "example.com/b"}) {
+				t.Errorf("modules = %q", modules)
 			}
 		})
+	}
+}
+
+func TestDiscoverWorkspaceModules_Malformed(t *testing.T) {
+	root := writeThreadContextWorkspace(t, map[string]string{"go.work": "go 1.24\nuse (\n\t./a\n"})
+
+	_, err := DiscoverWorkspaceModules(root)
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(root, "go.work")) {
+		t.Errorf("err = %v, want one naming the go.work file", err)
 	}
 }
 

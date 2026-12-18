@@ -60,7 +60,11 @@ func registerTouchTools(s *mcpsdk.Server, state *MCPServer) {
 		state.RUnlock()
 
 		// Discover workspace modules for import grouping.
-		workspaceModules, _ := refactor.DiscoverWorkspaceModules(rootPath)
+		workspaceModules, err := refactor.DiscoverWorkspaceModules(rootPath)
+		if err != nil {
+			return errResult(err), nil, nil
+		}
+
 		// Filter out the current module.
 		var filtered []string
 

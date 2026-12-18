@@ -157,12 +157,15 @@ func (e *DefaultEngine) LoadWorkspace(path string) (*types.Workspace, error) {
 		return nil, fmt.Errorf("failed to parse workspace: %w", err)
 	}
 
-	e.set = set
 	workspace := set.Primary().Workspace
 
 	// Configure import ordering with module info
 	if workspace.Module != nil {
-		workspaceModules, _ := DiscoverWorkspaceModules(workspace.RootPath)
+		workspaceModules, err := DiscoverWorkspaceModules(workspace.RootPath)
+		if err != nil {
+			return nil, err
+		}
+
 		// Filter out the current module from workspace modules
 		var filtered []string
 
@@ -174,6 +177,8 @@ func (e *DefaultEngine) LoadWorkspace(path string) (*types.Workspace, error) {
 
 		e.serializer.SetModuleInfo(workspace.Module.Path, filtered)
 	}
+
+	e.set = set
 
 	return workspace, nil
 }

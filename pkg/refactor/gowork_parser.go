@@ -1,10 +1,13 @@
 package refactor
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"golang.org/x/mod/modfile"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 )
@@ -23,95 +26,33 @@ func DiscoverWorkspaceModules(rootPath string) ([]string, error) {
 		return nil, fmt.Errorf("discover workspace modules: %w", err)
 	}
 
-	useDirs := parseGoWorkFile(content)
-	workRoot := filepath.Dir(goWorkPath)
+	work, err := modfile.ParseWork(goWorkPath, content, nil)
+	if err != nil {
+		return nil, fmt.Errorf("discover workspace modules: %w", err)
+	}
 
 	var modules []string
 
-	for _, dir := range useDirs {
-		absDir := dir
+	for _, use := range work.Use {
+		dir := filepath.FromSlash(use.Path)
 		if !filepath.IsAbs(dir) {
-			absDir = filepath.Join(workRoot, dir)
+			dir = filepath.Join(filepath.Dir(goWorkPath), dir)
 		}
 
-		modPath := filepath.Join(absDir, "go.mod")
+		goMod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 
-		modContent, err := os.ReadFile(modPath)
 		if err != nil {
-			continue // skip directories without go.mod
+			return nil, fmt.Errorf("discover workspace modules: %w", err)
 		}
 
-		moduleName := parseModuleName(modContent)
-		if moduleName != "" {
-			modules = append(modules, moduleName)
+		path := modfile.ModulePath(goMod)
+		if path != "" {
+			modules = append(modules, path)
 		}
 	}
 
 	return modules, nil
-}
-
-// parseGoWorkFile extracts the list of "use" directory paths from go.work content.
-// Supports both single-line `use ./foo` and block `use ( ... )` syntax.
-func parseGoWorkFile(content []byte) []string {
-	var dirs []string
-	lines := strings.Split(string(content), "\n")
-
-	inUseBlock := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Skip comments and empty lines.
-		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
-			continue
-		}
-
-		if inUseBlock {
-			if trimmed == ")" {
-				inUseBlock = false
-				continue
-			}
-			// Each line in the block is a directory path.
-			dir := strings.TrimSpace(trimmed)
-			if dir != "" {
-				dirs = append(dirs, dir)
-			}
-
-			continue
-		}
-
-		after, ok := strings.CutPrefix(trimmed, "use ")
-		if ok {
-			rest := after
-
-			rest = strings.TrimSpace(rest)
-			if rest == "(" {
-				inUseBlock = true
-				continue
-			}
-			// Single-line use directive.
-			if rest != "" {
-				dirs = append(dirs, rest)
-			}
-		} else if trimmed == "use(" {
-			inUseBlock = true
-		}
-	}
-
-	return dirs
-}
-
-// parseModuleName extracts the module path from go.mod content.
-func parseModuleName(content []byte) string {
-	lines := strings.SplitSeq(string(content), "\n")
-	for line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		after, ok := strings.CutPrefix(trimmed, "module ")
-		if ok {
-			return strings.TrimSpace(after)
-		}
-	}
-
-	return ""
 }

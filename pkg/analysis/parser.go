@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/packages"
 
@@ -269,7 +270,7 @@ func readModule(absRoot string) *types.Module {
 		return nil
 	}
 
-	return parseGoMod(content)
+	return &types.Module{Path: modfile.ModulePath(content), GoMod: string(content)}
 }
 
 // projectWorkspace builds the workspace the build config selects from the
@@ -365,18 +366,6 @@ func (j *packageProjector) work() {
 }
 
 // Helper functions
-
-func parseGoMod(content []byte) *types.Module {
-	module := &types.Module{GoMod: string(content)}
-	for line := range strings.SplitSeq(string(content), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "module ") {
-			module.Path = strings.TrimSpace(strings.TrimPrefix(line, "module"))
-		}
-	}
-
-	return module
-}
 
 func (p *GoParser) inferPackagePath(dir, packageName string) string {
 	// Return the absolute filesystem path for now
