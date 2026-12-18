@@ -100,8 +100,14 @@ func renderExtraction(an *extractsig.Analysis, name string, recv *extractReceive
 	writeResultTypes(results, &b)
 	b.WriteString(" {\n")
 
+	declared := 0
+
 	for _, d := range an.LocalDecls {
-		b.WriteString("var " + d.Name + " " + d.Type + "\n")
+		if !an.BodyDeclares[d.Name] {
+			b.WriteString("var " + d.Name + " " + d.Type + "\n")
+
+			declared++
+		}
 	}
 
 	b.WriteString(an.BodyText)
@@ -111,7 +117,7 @@ func renderExtraction(an *extractsig.Analysis, name string, recv *extractReceive
 		b.WriteString("\n")
 
 		// wsl wants a return set apart once its block is longer than two lines.
-		if len(an.LocalDecls)+strings.Count(strings.TrimSpace(an.BodyText), "\n") > 0 {
+		if declared+strings.Count(strings.TrimSpace(an.BodyText), "\n") > 0 {
 			b.WriteString("\n")
 		}
 

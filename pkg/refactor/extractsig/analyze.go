@@ -63,6 +63,9 @@ type Analysis struct {
 	// LocalDecls are variables the block assigns before reading. They are
 	// not parameters; the extracted function declares them at the top.
 	LocalDecls []Result
+	// BodyDeclares names the LocalDecls that a `:=` of the body declares, so
+	// they need no declaration at the top.
+	BodyDeclares map[string]bool
 
 	// Hoisted are no-copy variables the block declares and later code
 	// still uses. The caller declares them before the call (`var name Type`)
@@ -258,6 +261,7 @@ func Analyze(ws *types.Workspace, pkg *types.Package, file *types.File, startLin
 	}
 
 	a.dropRedundantDecls(res)
+	a.markBodyDeclared(res)
 
 	body, err := a.bodyText()
 	if err != nil {
@@ -1127,6 +1131,105 @@ func (a *analyzer) dropRedundantDecls(res *Analysis) {
 
 		res.DroppedDecls = append(res.DroppedDecls, DroppedDecl{obj.Name(), a.offset(ds.Pos()), a.offset(ds.End())})
 	}
+}
+
+// markBodyDeclared fills BodyDeclares with the locals whose first mention in
+// the block is on the left of a top-level `:=` that infers their own type. A
+// result that a return before the `:=` also returns is left out.
+func (a *analyzer) markBodyDeclared(res *Analysis) {
+	res.BodyDeclares = make(map[string]bool)
+	returns := a.boundReturns()
+
+	for _, obj := range a.localObjs {
+		define := a.declaringDefine(obj)
+		if define == nil {
+			continue
+		}
+
+		isResult := slices.ContainsFunc(res.Results, func(r Result) bool { return r.Name == obj.Name() })
+		if isResult && len(returns) > 0 && returns[0].Pos() < define.Pos() {
+			continue
+		}
+
+		res.BodyDeclares[obj.Name()] = true
+	}
+}
+
+// declaringDefine returns the top-level `:=` of the block that can declare obj
+// in place of a `var`, or nil.
+func (a *analyzer) declaringDefine(obj gotypes.Object) *ast.AssignStmt {
+	isObj := func(id *ast.Ident) bool { return a.info.Uses[id] == obj }
+
+	for _, s := range a.stmts {
+		define, ok := s.(*ast.AssignStmt)
+		if !ok || define.Tok != token.DEFINE {
+			if mentions(s, isObj) {
+				return nil
+			}
+
+			continue
+		}
+
+		if slices.ContainsFunc(define.Rhs, func(e ast.Expr) bool { return mentions(e, isObj) }) {
+			return nil
+		}
+
+		for i, lhs := range define.Lhs {
+			if !isObj(lhs.(*ast.Ident)) {
+				continue
+			}
+
+			inferred := a.inferredType(define, i)
+			if inferred != nil && gotypes.Identical(inferred, obj.Type()) {
+				return define
+			}
+
+			return nil
+		}
+	}
+
+	return nil
+}
+
+func mentions(n ast.Node, match func(*ast.Ident) bool) bool {
+	found := false
+
+	ast.Inspect(n, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		found = found || ok && match(id)
+
+		return !found
+	})
+
+	return found
+}
+
+// inferredType returns the type define gives its i-th variable if that is new,
+// or nil when unknown. Info records the type after conversion to the variable's,
+// so an untyped value is checked again on its own.
+func (a *analyzer) inferredType(define *ast.AssignStmt, i int) gotypes.Type {
+	if len(define.Rhs) == len(define.Lhs) {
+		info := &gotypes.Info{Types: make(map[ast.Expr]gotypes.TypeAndValue)}
+
+		err := gotypes.CheckExpr(a.fset, a.pkg.TypesPkg, define.Rhs[i].Pos(), define.Rhs[i], info)
+		if err != nil {
+			return nil
+		}
+
+		return gotypes.Default(info.Types[define.Rhs[i]].Type)
+	}
+
+	_, isCall := ast.Unparen(define.Rhs[0]).(*ast.CallExpr)
+	if !isCall && i == 1 {
+		return gotypes.Typ[gotypes.Bool] // v, ok := m[k]
+	}
+
+	values, ok := a.info.TypeOf(define.Rhs[0]).(*gotypes.Tuple)
+	if !ok {
+		return nil
+	}
+
+	return values.At(i).Type()
 }
 
 // ---------------------------------------------------------------------------
