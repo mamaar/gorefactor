@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -359,5 +360,27 @@ func TestUnused_RootMarkersKeepWhatAMarkedTestReaches(t *testing.T) {
 	got := declarations(with.Unused)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("with markers unused = %v, want %v", got, want)
+	}
+}
+
+func TestUnused_MethodATestConvertsToAnInterfaceIsReferencedFromTests(t *testing.T) {
+	const lib = "package p\n\ntype T struct{}\n\nfunc (T) stop() {}\n\nfunc (T) idle() {}\n\nfunc main() { _ = T{} }\n"
+
+	for name, test := range map[string]string{
+		"in-package": "package main\n\nimport \"testing\"\n\ntype stopper interface{ stop() }\n\nfunc TestStop(t *testing.T) {\n\tvar s stopper = T{}\n\t_ = s\n}\n",
+		"generic":    "package main\n\nimport \"testing\"\n\nfunc use[S interface{ stop() }](S) {}\n\nfunc TestStop(t *testing.T) { use(T{}) }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, _ := callUnused(t, nil, map[string]string{"p.go": strings.Replace(lib, "package p", "package main", 1), "p_test.go": test})
+
+			stop := itemNamed(out.Unused, "stop")
+			if stop.Reason != "Only referenced from tests" || stop.SafeToDelete || len(stop.ReferencedFrom) == 0 {
+				t.Errorf("stop = %+v", stop)
+			}
+
+			if idle := itemNamed(out.Unused, "idle"); !idle.SafeToDelete {
+				t.Errorf("idle = %+v", idle)
+			}
+		})
 	}
 }

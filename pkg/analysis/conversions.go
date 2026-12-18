@@ -87,26 +87,86 @@ type conversionCollector struct {
 func (b *conversionCollector) collectPackage(pkg *types.Package) {
 	b.info = pkg.TypesInfo
 	for _, file := range pkg.Files {
-		if file.AST == nil {
+		b.collectFile(file)
+	}
+}
+
+func (b *conversionCollector) collectFile(file *types.File) {
+	if file.AST == nil {
+		return
+	}
+
+	b.file = file
+
+	for _, decl := range file.AST.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok {
+			b.linkReceiver(fn)
+		}
+
+		if !ok || fn.Body == nil {
+			b.walk(decl, nil)
 			continue
 		}
 
-		b.file = file
+		b.walk(fn.Body, resultsOf(b.info.TypeOf(fn.Name)))
+	}
+}
 
-		for _, decl := range file.AST.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if ok {
-				b.linkReceiver(fn)
+// addTestConversions adds, for each place test code converts a concrete type
+// to an interface, a use of the non-test methods the interface declares: the
+// tests do not compile without them.
+func (g *usageGraph) addTestConversions(ws *types.Workspace) {
+	b := &conversionCollector{ws: ws, recvParams: make(map[*gotypes.TypeParam]*gotypes.TypeParam)}
+
+	for _, pkg := range ws.Packages {
+		if pkg.TypesInfo == nil {
+			continue
+		}
+
+		for _, file := range pkg.TestFiles {
+			b.info = pkg.TypesInfo
+			if pkg.ExternalTestTypesInfo != nil && file.AST != nil && file.AST.Name.Name != pkg.Name {
+				b.info = pkg.ExternalTestTypesInfo
 			}
 
-			if !ok || fn.Body == nil {
-				b.walk(decl, nil)
-				continue
-			}
-
-			b.walk(fn.Body, resultsOf(b.info.TypeOf(fn.Name)))
+			b.collectFile(file)
 		}
 	}
+
+	for _, c := range b.convs {
+		if gotypes.IsInterface(c.src) {
+			continue
+		}
+
+		for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface)) {
+			method := g.nodes[f.Origin().Pos()]
+			if method != nil && !method.test {
+				g.addUseAt(c.at, method)
+			}
+		}
+	}
+}
+
+// declaredMethods returns the methods of src that iface declares, embedded
+// ones included.
+func declaredMethods(src gotypes.Type, iface *gotypes.Interface) []*gotypes.Func {
+	var out []*gotypes.Func
+
+	ms := gotypes.NewMethodSet(src)
+	for m := range iface.Methods() {
+		sel := ms.Lookup(m.Pkg(), m.Name())
+		if sel == nil {
+			continue
+		}
+
+		f, ok := sel.Obj().(*gotypes.Func)
+		if ok {
+			out = append(out, f)
+		}
+	}
+
+	return out
 }
 
 func resultsOf(t gotypes.Type) *gotypes.Tuple {
@@ -458,14 +518,10 @@ func (b *conversionCollector) escape(iface gotypes.Type) {
 	b.escaped = append(b.escaped, iface)
 }
 
-// keepDeclared keeps the methods of src that iface declares, embedded ones included.
+// keepDeclared keeps the methods of src that iface declares.
 func (b *conversionCollector) keepDeclared(src gotypes.Type, iface *gotypes.Interface) {
-	ms := gotypes.NewMethodSet(src)
-	for m := range iface.Methods() {
-		sel := ms.Lookup(m.Pkg(), m.Name())
-		if sel != nil {
-			b.keep(sel.Obj())
-		}
+	for _, f := range declaredMethods(src, iface) {
+		b.keep(f)
 	}
 }
 

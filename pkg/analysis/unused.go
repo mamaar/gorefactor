@@ -151,6 +151,8 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 	}
 
 	g := buildUsageGraph(ua.workspace, ua.resolver, idx)
+	g.addTestConversions(ua.workspace)
+
 	conversions := collectConversions(ua.workspace)
 	m := &marker{
 		ua:               ua,

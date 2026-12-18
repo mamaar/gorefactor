@@ -4,3 +4,12 @@ package support
 type Session struct{}
 
 func Dial() *Session { return nil }
+
+type Closer interface{ Shut() error }
+
+// Conn is converted to Closer in a test of another package only.
+type Conn struct{}
+
+func (Conn) Shut() error { return nil }
+
+func (Conn) Spare() {} // want `exported method Conn.Spare is not used in the module`

@@ -11,4 +11,9 @@ func TestOnly(t *testing.T) {
 	helper()
 }
 
-func helper() { support.Dial() }
+func helper() {
+	support.Dial()
+
+	var c support.Closer = support.Conn{}
+	_ = c
+}
