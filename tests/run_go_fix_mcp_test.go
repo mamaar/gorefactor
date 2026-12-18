@@ -391,3 +391,45 @@ func F(msg string, args ...interface{}) string {
 		t.Errorf("want any fix with cgo import kept apart; got:\n%s", got)
 	}
 }
+
+func TestRunGoFix_PointerHelperReplacedByNewIsReported(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"go.mod": "module example.com/gofixmcp\n\ngo 1.26\n",
+		"p/p.go": "package p\n\nfunc ptr[T any](v T) *T { return &v }\n\nfunc Use() *int { return ptr(2) }\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	out := callJSON(t, sess, "run_go_fix", map[string]any{})
+
+	helpers, _ := out["orphaned_helpers"].([]any)
+	if len(helpers) != 1 || helpers[0].(map[string]any)["name"] != "ptr" {
+		t.Errorf("orphaned_helpers = %v, want ptr", out["orphaned_helpers"])
+	}
+}
+
+func TestRunGoFix_HelpersLeftWithoutCallersAreReported(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"go.mod": goFixModule,
+		"p/p.go": "package p\n\n//go:fix inline\nfunc old(x int) int { return x + 1 }\n\nfunc Use() int { return old(2) }\n\nfunc dead() {}\n",
+		"p/p_test.go": "package p\n\nimport \"testing\"\n\n//go:fix inline\nfunc str(x int) int { return x + 2 }\n\n" +
+			"func TestX(t *testing.T) { t.Log(str(1)) }\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	out := callJSON(t, sess, "run_go_fix", map[string]any{})
+
+	var names []string
+
+	helpers, _ := out["orphaned_helpers"].([]any)
+	for _, h := range helpers {
+		names = append(names, h.(map[string]any)["name"].(string))
+	}
+
+	if strings.Join(names, " ") != "old str" {
+		t.Errorf("orphaned_helpers = %v, want old and str", out["orphaned_helpers"])
+	}
+}

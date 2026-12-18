@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"go/ast"
 	gotypes "go/types"
 	"maps"
 	"path/filepath"
@@ -61,7 +62,9 @@ func registerFixTools(s *mcpsdk.Server, state *MCPServer) {
 		Description: "Run go fix's modernizers in-process and apply their suggested fixes through the refactoring plan pipeline (dry_run gives diffs). " +
 			"Runs every analyzer in golang.org/x/tools modernize.Suite (e.g. any, rangeint, minmax, slicescontains, mapsloop, forvar) plus `inline`, or the subset named in `analyzers`; appendclipped, bloop, fmtappendf and slicesdelete are left out of the default set and run only when named. " +
 			"`inline` applies `//go:fix inline` directives on functions declared in the workspace, not ones from dependencies. buildtag and hostport are not covered. Every fix is type-checked before it is applied; one whose result would not type-check is listed under `skipped` with the error. " +
-			"Generated files are skipped and listed under `skipped`, as are fixes that overlap an earlier fix; run again to pick those up. Packages, and test files, with type errors are not analyzed and are listed under `skipped_packages`.",
+			"Generated files are skipped and listed under `skipped`, as are fixes that overlap an earlier fix; run again to pick those up. Packages, and test files, with type errors are not analyzed and are listed under `skipped_packages`. " +
+			"Unexported functions with the directive that no longer have a caller are listed under `orphaned_helpers` after an apply; safe_delete removes them. " +
+			"Fixes such as errorsastype write `if x, ok := ...; ok`, which the ifinit linter flags: run fix_if_init_assignments after this tool, not before.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in RunGoFixInput) (*mcpsdk.CallToolResult, any, error) {
 		selected, err := selectModernizers(in.Analyzers)
 		if err != nil {
@@ -99,7 +102,55 @@ func registerFixTools(s *mcpsdk.Server, state *MCPServer) {
 			"skipped_packages": sel.skippedPackages,
 		}
 
+		if !in.DryRun && sel.removesCalls() {
+			orphans, err := orphanedHelpers(state, in.Package)
+			if err != nil {
+				return errResult(fmt.Errorf("the fixes were applied, but looking for orphaned helpers failed: %w", err)), nil, nil
+			}
+
+			out["orphaned_helpers"] = orphans
+		}
+
 		return textResult(withDryRun(out, result)), nil, nil
+	})
+}
+
+// orphanedHelpers returns the unused functions with a //go:fix inline
+// directive, which inlining their last call leaves behind.
+func orphanedHelpers(state *MCPServer, pkgFilter string) ([]UnusedSymbolItem, error) {
+	state.RLock()
+	defer state.RUnlock()
+
+	report, err := findUnused(state, UnusedInput{Package: pkgFilter})
+	if err != nil {
+		return nil, err
+	}
+
+	ws, err := state.GetWorkspace()
+	if err != nil {
+		return nil, err
+	}
+
+	var orphans []refactor.UnusedFinding
+
+	for _, f := range report.Unused {
+		file, _, err := ws.FindFile(f.Symbol.File)
+		if err == nil && hasInlineDirective(file.AST, f.Symbol.Name) {
+			orphans = append(orphans, f)
+		}
+	}
+
+	return unusedItems(orphans), nil
+}
+
+// hasInlineDirective reports whether file declares the function name with a
+// //go:fix inline directive.
+func hasInlineDirective(file *ast.File, name string) bool {
+	return slices.ContainsFunc(file.Decls, func(d ast.Decl) bool {
+		fn, ok := d.(*ast.FuncDecl)
+
+		return ok && fn.Recv == nil && fn.Name.Name == name && fn.Doc != nil &&
+			slices.ContainsFunc(fn.Doc.List, func(c *ast.Comment) bool { return c.Text == "//go:fix inline" })
 	})
 }
 
@@ -377,6 +428,14 @@ type fixPick struct {
 func (p fixPick) touchesFileIn(ws *types.Workspace, text string) bool {
 	return slices.ContainsFunc(p.diag.SuggestedFixes[0].TextEdits, func(e analysis.TextEdit) bool {
 		return strings.Contains(text, ws.FileSet.PositionFor(e.Pos, false).Filename)
+	})
+}
+
+// removesCalls reports whether a selected fix puts something else in place of a
+// call to a helper, which may have been its last.
+func (s *fixSelection) removesCalls() bool {
+	return slices.ContainsFunc(s.picks, func(p fixPick) bool {
+		return p.item.Analyzer == inline.Analyzer.Name || p.item.Analyzer == modernize.NewExprAnalyzer.Name
 	})
 }
 
