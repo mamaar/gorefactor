@@ -207,6 +207,45 @@ func TestServe_FollowsFilesChangedOnDisk(t *testing.T) {
 	}
 }
 
+func TestServe_AnswersForTheTextOfOpenDocuments(t *testing.T) {
+	root, path := writeModule(t, "package a\n\nfunc F() {}\n")
+	c := connect(t)
+	c.start(t, root)
+
+	define := func(line int) []location {
+		t.Helper()
+		return decoded(t, c.ask(t, "textDocument/definition", at(path, line, 8)))
+	}
+
+	c.send(t, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path), "languageId": "go", "version": 1, "text": "package a\n\nfunc F() {}\n\nvar _ = F\n"},
+	}})
+
+	got := define(4)
+	if len(got) != 1 || got[0].Range.Start != (position{2, 5}) {
+		t.Errorf("definition in the opened text = %+v, want line 3", got)
+	}
+
+	c.send(t, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+		"textDocument":   map[string]any{"uri": uriOf(path), "version": 2},
+		"contentChanges": []map[string]any{{"text": "package a\n\n\nfunc F() {}\n\nvar _ = F\n"}},
+	}})
+
+	got = define(5)
+	if len(got) != 1 || got[0].Range.Start != (position{3, 5}) {
+		t.Errorf("definition in the changed text = %+v, want line 4", got)
+	}
+
+	c.send(t, map[string]any{"method": "textDocument/didClose", "params": map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+	}})
+
+	r := c.ask(t, "textDocument/definition", at(path, 5, 8))
+	if r.Error == nil {
+		t.Errorf("line 6 is still there after closing: %s", r.Result)
+	}
+}
+
 func TestServe_AnswersWhatItCannotDo(t *testing.T) {
 	root, path := writeModule(t, "package a\n\n// nothing\nvar _ = len(\"\")\n")
 	c := connect(t)

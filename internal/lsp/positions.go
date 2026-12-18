@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"net/url"
-	"os"
 	"unicode/utf8"
 
 	"github.com/mamaar/gorefactor/pkg/navigation"
@@ -94,7 +93,7 @@ func (e encoding) step(text []byte) (size, width int) {
 }
 
 // locations converts ranges of bytes to the client's terms, reading each file once.
-func (e encoding) locations(ranges []navigation.Location) ([]location, error) {
+func (s *server) locations(ranges []navigation.Location) ([]location, error) {
 	contents := make(map[string][]byte)
 	out := make([]location, 0, len(ranges))
 
@@ -103,7 +102,7 @@ func (e encoding) locations(ranges []navigation.Location) ([]location, error) {
 		if !ok {
 			var err error
 
-			content, err = os.ReadFile(r.Path)
+			content, err = s.nav.ReadFile(r.Path)
 			if err != nil {
 				return nil, fmt.Errorf("read a result: %w", err)
 			}
@@ -115,7 +114,7 @@ func (e encoding) locations(ranges []navigation.Location) ([]location, error) {
 			return nil, fmt.Errorf("%s changed on disk without notice", r.Path)
 		}
 
-		out = append(out, location{URI: uriOf(r.Path), Range: span{Start: e.position(content, r.Offset), End: e.position(content, r.End)}})
+		out = append(out, location{URI: uriOf(r.Path), Range: span{Start: s.encoding.position(content, r.Offset), End: s.encoding.position(content, r.End)}})
 	}
 
 	return out, nil

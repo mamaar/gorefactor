@@ -33,10 +33,13 @@ The server communicates over stdio using the MCP protocol.
 
 A change to `go.mod`, `go.sum` or the `go.work` in force loads the workspace again before the next tool call.
 
+The types of dependencies come from the Go build cache. The first load after a Go upgrade, a dependency update or
+`go clean -cache` has to compile them, which can take some seconds.
+
 ## Language server
 
 `gorefactor-lsp` answers go to definition and find references over the Language Server Protocol on stdio, for editors
-and viewers that read files from disk.
+and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
@@ -45,8 +48,9 @@ and viewers that read files from disk.
   module is searched with the rest. Without a `go.mod` in any of these places little can be resolved.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 
-It sees edits only through `workspace/didChangeWatchedFiles`, which must name every file, also those of a folder that
-was removed: it takes no text of open documents, and does not ask the client to watch. Files that no package includes,
+It answers for the text of open documents, saved or not. Edits to other files it sees only through
+`workspace/didChangeWatchedFiles`, which must name every file, also those of a folder that was removed: it does not ask
+the client to watch. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
 

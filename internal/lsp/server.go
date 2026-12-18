@@ -1,6 +1,6 @@
 // Package lsp serves go to definition and find references over the Language
-// Server Protocol. Files are read from disk: it does not take the text of open
-// documents, and learns of edits from workspace/didChangeWatchedFiles.
+// Server Protocol. It answers for the text of open documents, and learns of
+// edits to other files from workspace/didChangeWatchedFiles.
 package lsp
 
 import (
@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"slices"
 	"sync"
 
@@ -50,6 +49,9 @@ func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
 
 	return readErr
 }
+
+// fullSync is the TextDocumentSyncKind for changes that carry the whole text.
+const fullSync = 1
 
 // server handles one message at a time, in order.
 type server struct {
@@ -154,6 +156,8 @@ func (s *server) notified(m message) error {
 		return s.nav.Prepare()
 	case "workspace/didChangeWatchedFiles":
 		return s.filesChanged(m.Params)
+	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose":
+		return s.documentChanged(m)
 	}
 
 	return nil
@@ -181,6 +185,41 @@ func (s *server) filesChanged(params json.RawMessage) error {
 	}
 
 	return s.nav.Changed(paths)
+}
+
+// documentChanged follows the text of an open document, which each change
+// brings in full.
+func (s *server) documentChanged(m message) error {
+	var p struct {
+		TextDocument struct {
+			URI  string `json:"uri"`
+			Text string `json:"text"` // set by didOpen
+		} `json:"textDocument"`
+		ContentChanges []struct {
+			Text string `json:"text"`
+		} `json:"contentChanges"`
+	}
+
+	err := json.Unmarshal(m.Params, &p)
+	if err != nil {
+		return fmt.Errorf("params: %w", err)
+	}
+
+	path, err := pathOf(p.TextDocument.URI)
+	if err != nil {
+		return nil //nolint:nilerr // a document that is no file is in no package
+	}
+
+	switch {
+	case m.Method == "textDocument/didClose":
+		s.nav.Close(path)
+	case m.Method == "textDocument/didOpen":
+		s.nav.Edit(path, []byte(p.TextDocument.Text))
+	case len(p.ContentChanges) > 0:
+		s.nav.Edit(path, []byte(p.ContentChanges[len(p.ContentChanges)-1].Text))
+	}
+
+	return nil
 }
 
 func (s *server) answer(m message) (any, error) {
@@ -241,6 +280,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"serverInfo": map[string]any{"name": "gorefactor-lsp"},
 		"capabilities": map[string]any{
 			"positionEncoding":   s.encoding,
+			"textDocumentSync":   map[string]any{"openClose": true, "change": fullSync},
 			"definitionProvider": true,
 			"referencesProvider": true,
 		},
@@ -258,7 +298,7 @@ func (s *server) place(uri string, p position) (path string, offset int, err err
 		return "", 0, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
-	content, err := os.ReadFile(path)
+	content, err := s.nav.ReadFile(path)
 	if err != nil {
 		return "", 0, fmt.Errorf("read the file asked about: %w", err)
 	}
@@ -300,7 +340,7 @@ func (s *server) definition(params json.RawMessage) ([]location, error) {
 		return nil, err
 	}
 
-	return s.encoding.locations(found)
+	return s.locations(found)
 }
 
 func (s *server) references(params json.RawMessage) ([]location, error) {
@@ -330,5 +370,5 @@ func (s *server) references(params json.RawMessage) ([]location, error) {
 		found = slices.Concat([]navigation.Location{refs.Declaration}, refs.Uses)
 	}
 
-	return s.encoding.locations(found)
+	return s.locations(found)
 }

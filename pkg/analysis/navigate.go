@@ -2,14 +2,14 @@ package analysis
 
 import (
 	"go/ast"
-	"go/parser"
 	gotypes "go/types"
 	"slices"
 )
 
 // Declaration identifies a declared object across separately loaded sets, by
-// where its name is written and the import path of its package.
+// what it is named, where that is written and the import path of its package.
 type Declaration struct {
+	Name    string
 	Path    string
 	Offset  int
 	PkgPath string
@@ -37,7 +37,7 @@ func (idx *ReferenceIndex) Occurrences(d Declaration) []Occurrence {
 			continue
 		}
 
-		for _, e := range wi.findByID(ObjectID{pos: f.Pos(d.Offset), pkg: d.PkgPath}) {
+		for _, e := range wi.findByID(ObjectID{pos: f.Pos(d.Offset), pkg: d.PkgPath, name: d.Name}) {
 			tf := wi.fileSet.File(e.Pos)
 			out = append(out, Occurrence{Path: e.File.Path, Offset: tf.Offset(e.Pos), End: tf.Offset(e.End), IsDeclaration: e.IsDeclaration})
 		}
@@ -160,7 +160,7 @@ func (d *Dependency) Inspect() (map[string]*ast.File, *gotypes.Info) {
 	var files []*ast.File
 
 	for _, name := range n.sources {
-		f, _ := parser.ParseFile(s.fset, name, nil, parser.AllErrors|parser.SkipObjectResolution)
+		f := s.overlay.parse(s.fset, name)
 		if f != nil {
 			in.files[name] = f
 			files = append(files, f)

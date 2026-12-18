@@ -126,8 +126,11 @@ func LoadWorkspaceSet(root string, primary BuildConfig, logger *slog.Logger) (*W
 // LoadNavigationSet is LoadWorkspaceSet for looking code up, not for changing
 // it: files with syntax errors and test files with type errors stay in, with
 // what could be resolved in them, and modules nested below root are left out.
-func LoadNavigationSet(root string, primary BuildConfig, logger *slog.Logger) (*WorkspaceSet, error) {
+// Files are read through overlay; SyncSource takes in a change to it.
+func LoadNavigationSet(root string, primary BuildConfig, overlay Overlay, logger *slog.Logger) (*WorkspaceSet, error) {
 	tree := NewSourceTree(token.NewFileSet())
+	tree.overlay = overlay
+
 	return (&WorkspaceSet{tree: tree, partial: true}).load(root, primary, tree.LoadModule, logger)
 }
 
@@ -317,9 +320,9 @@ var ErrSkippedSource = errors.New("source file is not tracked")
 // forgot it.
 var ErrSourceRemoved = errors.New("source file was removed")
 
-// SyncSource brings the shared source tree in line with path on disk: a missing
-// file is forgotten (ErrSourceRemoved), a recorded one is re-read, a new one is
-// recorded. Untracked paths yield ErrSkippedSource. Views are not touched;
+// SyncSource brings the shared source tree in line with path on disk or in the
+// overlay: a missing file is forgotten (ErrSourceRemoved), a recorded one is
+// re-read, a new one is recorded. Untracked paths yield ErrSkippedSource. Views are not touched;
 // ProjectFile applies the result to each.
 func (s *WorkspaceSet) SyncSource(path string) (*SourceFile, error) {
 	if !strings.HasSuffix(path, ".go") {
@@ -333,8 +336,10 @@ func (s *WorkspaceSet) SyncSource(path string) (*SourceFile, error) {
 		return nil, ErrSkippedSource
 	}
 
+	_, overlaid := s.tree.overlay[path]
+
 	_, err := os.Stat(path)
-	if err != nil {
+	if err != nil && !overlaid {
 		// ENOTDIR: a directory of the path has become a file.
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return nil, err

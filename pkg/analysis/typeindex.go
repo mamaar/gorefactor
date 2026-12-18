@@ -317,11 +317,13 @@ func canonicalObject(obj gotypes.Object) gotypes.Object {
 
 // ObjectID is the identity of a declared object: its declaration position, so
 // that the copy of a declaration a production-only rescue package type-checks
-// compares equal to the original. Objects without a position keep pointer identity.
+// compares equal to the original. The name tells apart the objects of one line,
+// which is all export data records. Objects without a position keep pointer identity.
 type ObjectID struct {
-	obj gotypes.Object
-	pos token.Pos
-	pkg string
+	obj  gotypes.Object
+	pos  token.Pos
+	pkg  string
+	name string
 }
 
 // ObjectIDOf returns the identity of obj, a generic instantiation counting as
@@ -332,7 +334,7 @@ func ObjectIDOf(obj gotypes.Object) ObjectID {
 		return ObjectID{obj: obj}
 	}
 
-	id := ObjectID{pos: obj.Pos()}
+	id := ObjectID{pos: obj.Pos(), name: obj.Name()}
 	if obj.Pkg() != nil {
 		id.pkg = obj.Pkg().Path()
 	}
