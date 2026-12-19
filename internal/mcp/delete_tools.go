@@ -16,6 +16,7 @@ type SafeDeleteInput struct {
 	Symbol     string `json:"symbol" jsonschema:"name of the symbol to delete"`
 	SourceFile string `json:"source_file" jsonschema:"file containing the symbol declaration (refused when it does not declare the symbol)"`
 	Force      bool   `json:"force,omitempty" jsonschema:"delete even if references exist (surviving call sites are reported in skipped_sites, not rewritten)"`
+	Propagate  bool   `json:"propagate,omitempty" jsonschema:"for a method: also delete the interface methods it satisfies and the implementations of those (refused when one satisfies an interface outside the workspace or is a standard method such as String)"`
 	DryRun     bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
@@ -63,7 +64,7 @@ func safeDeleteRequest(state *MCPServer, in SafeDeleteInput) (types.SafeDeleteRe
 		return types.SafeDeleteRequest{}, err
 	}
 
-	return types.SafeDeleteRequest{Symbol: in.Symbol, SourceFile: resolveFile(ws, in.SourceFile), Force: in.Force}, nil
+	return types.SafeDeleteRequest{Symbol: in.Symbol, SourceFile: resolveFile(ws, in.SourceFile), Force: in.Force, Propagate: in.Propagate}, nil
 }
 
 // safeDeleteBlockers returns what blocks deleting in's symbol under any build
@@ -132,6 +133,7 @@ func registerDeleteTools(s *mcpsdk.Server, state *MCPServer) {
 			"References are looked for under every build configuration (GOOS/GOARCH variants, custom build tags) that covers the workspace, a declaration of the symbol in each configuration is deleted, and a mention in a file no configuration type-checks, or one the type checker could not resolve in a file with a type error, counts as a reference. " +
 			"So does code that may give a constant's defined type an equal value at run time, by a non-constant conversion or by decoding. " +
 			"For a method deleted without its type, so does a conversion of the type to an interface that has the method, in tests too, or, outside tests, to any or an interface from outside the workspace when some known interface has a method of that name. So does a go:embed directive for the file that declares an exported symbol. " +
+			"`Type.Method` of a workspace interface deletes the method from the interface, with its doc and trailing comment; its implementations stay unless propagate is set, which deletes the interface method together with the methods that implement it (and, from an implementation, the interface methods it satisfies and their other implementations). A call of any of them outside the deleted code blocks, and so does a type assertion or type switch case naming the interface, whose meaning changes when it loses the method; code that stops type-checking without naming the method (a value converted to another interface that still has it, a type embedding the interface) refuses with the type errors. A conversion to the interface whose method is deleted no longer needs the implementation. " +
 			"A struct field that is only set by key in composite literals goes together with those keys, and with the variables and imports they leave unused. It is refused when the field is read or assigned anywhere, when a value makes a call or a channel receive, or when the struct is compared, used as a map key, or may be read by reflection (converted to an empty interface or given to generic code outside tests).",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in SafeDeleteInput) (*mcpsdk.CallToolResult, any, error) {
 		force, dialog, err := confirmSafeDelete(req, state, in)

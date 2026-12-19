@@ -2,7 +2,6 @@ package refactor
 
 import (
 	"fmt"
-	"go/ast"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,6 +31,13 @@ type safeDeletePlanner struct {
 	lookupErrs []error
 }
 
+// requestedRoots holds the symbols a view is asked to delete. When there are
+// none, notFound is the first error that resolving a request gave.
+type requestedRoots struct {
+	symbols  []*types.Symbol
+	notFound error
+}
+
 func (p *safeDeletePlanner) operation(req types.SafeDeleteRequest, idx *analysis.ReferenceIndex) *SafeDeleteOperation {
 	return &SafeDeleteOperation{
 		SymbolName:  req.Symbol,
@@ -44,8 +50,9 @@ func (p *safeDeletePlanner) operation(req types.SafeDeleteRequest, idx *analysis
 }
 
 // rootsIn returns the symbols ws is asked to delete: those the requests and
-// the linked keys name. When there are none it also returns the first lookup error.
-func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeySet) ([]*types.Symbol, error) {
+// the linked keys name, with the methods that go with a request's method when
+// it propagates. The error is a request that cannot propagate.
+func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeySet) (requestedRoots, error) {
 	if p.found == nil {
 		p.found = make([]bool, len(p.reqs))
 		p.lookupErrs = make([]error, len(p.reqs))
@@ -73,10 +80,20 @@ func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeyS
 
 		p.found[i] = true
 
-		roots = append(roots, symbol)
+		if !req.Propagate {
+			roots = append(roots, symbol)
+			continue
+		}
+
+		members, err := propagatedSymbols(ws, symbol)
+		if err != nil {
+			return requestedRoots{}, p.stepError(i, err)
+		}
+
+		roots = append(roots, members...)
 	}
 
-	return withLinkedSymbols(ws, roots, linked), notFound
+	return requestedRoots{withLinkedSymbols(ws, roots, linked), notFound}, nil
 }
 
 func (p *safeDeletePlanner) stepError(i int, err error) error {
@@ -92,17 +109,22 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	op := p.operation(p.reqs[0], p.indexOf(v))
 	declared := declaredSymbolKeys(ws)
 
-	roots, notFound := p.rootsIn(ws, linked)
-	if len(roots) == 0 {
-		p.planned(v, nil)
-		return configResult{absent: p.wrap(notFound), declared: declared}, nil
-	}
-
-	targets, err := op.targetsOf(ws, roots)
+	roots, err := p.rootsIn(ws, linked)
 	if err != nil {
 		return configResult{}, p.wrap(err)
 	}
 
+	if len(roots.symbols) == 0 {
+		p.planned(v, nil)
+		return configResult{absent: p.wrap(roots.notFound), declared: declared}, nil
+	}
+
+	targets, err := op.targetsOf(ws, roots.symbols)
+	if err != nil {
+		return configResult{}, p.wrap(err)
+	}
+
+	hasInterfaceMethod := slices.ContainsFunc(targets, deletionTarget.isInterfaceMethod)
 	blocking := op.blockingAmong(ws, targets)
 
 	keys, blocking := splitFieldKeys(v, outsideFiles(blocking, v.ExcludedTestFiles()))
@@ -111,6 +133,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	plan.Operations = []types.Operation{op}
 
 	implicit := append(interfaceUses(ws, targets), embeddedUses(ws, targets)...)
+	implicit = append(implicit, assertionUses(ws, targets)...)
 
 	if len(keys) > 0 {
 		for _, f := range keys {
@@ -154,7 +177,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 		}
 	}
 
-	if len(keys) > 0 {
+	if len(keys) > 0 || hasInterfaceMethod {
 		p.verify(v, plan)
 	}
 
@@ -212,13 +235,8 @@ func interfaceUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 		return nil
 	}
 
-	deleted := make(map[ast.Node]bool, len(targets))
-	for _, t := range targets {
-		deleted[t.node] = true
-	}
-
 	var out []types.Blocker
-	uses := analysis.InterfaceUses(ws, deleted)
+	uses := analysis.InterfaceUses(ws, deletedNodes(targets))
 
 	for _, t := range targets {
 		use, ok := uses[t.symbol.Position]

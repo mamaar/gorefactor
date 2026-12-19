@@ -40,18 +40,28 @@ func stepFields(opStr string) (map[string]string, error) {
 			raw[key] = v
 		case float64:
 			raw[key] = strconv.FormatFloat(v, 'f', -1, 64)
+		case bool:
+			raw[key] = strconv.FormatBool(v)
 		default:
-			return nil, fmt.Errorf("failed to parse operation JSON: %q must be a string or number", key)
+			return nil, fmt.Errorf("failed to parse operation JSON: %q must be a string, number or boolean", key)
 		}
 	}
 
 	return raw, nil
 }
 
-// parseSafeDelete parses a safe_delete step: symbol, source_file and an
-// optional line.
+// parseSafeDelete parses a safe_delete step: symbol, source_file, an optional
+// line and an optional propagate.
 func parseSafeDelete(ws *types.Workspace, raw map[string]string) (*types.SafeDeleteRequest, error) {
 	req := &types.SafeDeleteRequest{Symbol: raw["symbol"], SourceFile: raw["source_file"]}
+
+	propagate, err := parseOptionalBool(raw, "propagate")
+	if err != nil {
+		return nil, err
+	}
+
+	req.Propagate = propagate
+
 	if req.Symbol == "" || req.SourceFile == "" {
 		return nil, fmt.Errorf("safe_delete needs symbol and source_file")
 	}
@@ -70,6 +80,20 @@ func parseSafeDelete(ws *types.Workspace, raw map[string]string) (*types.SafeDel
 	}
 
 	return req, nil
+}
+
+// parseOptionalBool reads key from a step, false when it has none.
+func parseOptionalBool(raw map[string]string, key string) (bool, error) {
+	if raw[key] == "" {
+		return false, nil
+	}
+
+	b, err := strconv.ParseBool(raw[key])
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false, got %q", key, raw[key])
+	}
+
+	return b, nil
 }
 
 // parseStep parses one batch step, a JSON object with a "type" field. ws

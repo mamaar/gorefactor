@@ -160,7 +160,7 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 		live:             make(map[*usageNode]bool, len(g.nodes)),
 		from:             make(map[*usageNode]*usageNode),
 		includeExported:  ua.includeExported,
-		ifaceMethodNames: interfaceMethodNames(ua.workspace),
+		ifaceMethodNames: interfaceMethodNames(ua.workspace, nil),
 		conversions:      &InterfaceConversions{used: conversions.used},
 		runtime:          conversions.runtimeValues(),
 		embedded:         embeddedSources(ua.workspace),
@@ -175,8 +175,8 @@ func compareUnused(a, b *UnusedSymbol) int { return compareSymbols(a.Symbol, b.S
 // interface type in the workspace, named or not, plus those of the interfaces
 // the type-checked packages import, well-known standard library ones and those
 // templates select. A method with such a name may be called through an
-// interface or by reflection.
-func interfaceMethodNames(ws *types.Workspace) map[string]bool {
+// interface or by reflection. Interface methods among the deleted nodes do not count.
+func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool) map[string]bool {
 	names := make(map[string]bool)
 
 	for _, common := range []string{
@@ -187,7 +187,7 @@ func interfaceMethodNames(ws *types.Workspace) map[string]bool {
 		names[common] = true
 	}
 
-	c := &interfaceMethodCollector{names: names}
+	c := &interfaceMethodCollector{names: names, deleted: deleted}
 
 	for _, pkg := range ws.Packages {
 		for _, file := range indexedFiles(pkg) {
@@ -241,7 +241,10 @@ func importedPackages(ws *types.Workspace) []*gotypes.Package {
 
 // interfaceMethodCollector adds the method names of every interface type it
 // visits to names.
-type interfaceMethodCollector struct{ names map[string]bool }
+type interfaceMethodCollector struct {
+	names   map[string]bool
+	deleted map[ast.Node]bool
+}
 
 func (c *interfaceMethodCollector) Visit(n ast.Node) ast.Visitor {
 	iface, ok := n.(*ast.InterfaceType)
@@ -250,6 +253,10 @@ func (c *interfaceMethodCollector) Visit(n ast.Node) ast.Visitor {
 	}
 
 	for _, field := range iface.Methods.List {
+		if c.deleted[field] {
+			continue
+		}
+
 		for _, name := range field.Names {
 			c.names[name.Name] = true
 		}

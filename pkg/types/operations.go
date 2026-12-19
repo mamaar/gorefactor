@@ -395,6 +395,9 @@ type SafeDeleteRequest struct {
 	// several of the same name in SourceFile.
 	Line  int
 	Force bool
+	// Propagate also deletes the methods that go with a method: the interface
+	// methods it satisfies and the implementations of those.
+	Propagate bool
 }
 
 // MovePackageRequest represents moving an entire package

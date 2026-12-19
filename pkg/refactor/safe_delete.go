@@ -257,13 +257,17 @@ func (op *SafeDeleteOperation) deletionTargets(pkg *pkgtypes.Package, symbol *pk
 		var doc *ast.CommentGroup
 
 		var field *ast.Field
-		if sym.Kind == pkgtypes.StructFieldSymbol {
+
+		if sym.Kind != pkgtypes.StructFieldSymbol {
+			node, doc = op.findDeclaration(file, sym)
+		}
+
+		// A method with no function declaration is an interface method.
+		if node == nil && (sym.Kind == pkgtypes.StructFieldSymbol || sym.Kind == pkgtypes.MethodSymbol) {
 			field = findFieldDeclaration(file, sym)
 			if field != nil {
 				node, doc = field, field.Doc
 			}
-		} else {
-			node, doc = op.findDeclaration(file, sym)
 		}
 
 		if node == nil {
@@ -604,8 +608,11 @@ func (op *SafeDeleteOperation) generateRemovalChange(ws *pkgtypes.Workspace, t d
 		desc = fmt.Sprintf("Remove method %s.%s (deleted with type %s)", requested.Name, t.symbol.Name, requested.Name)
 	}
 
-	if t.field != nil {
-		// "Replace" marks the change as a fragment for the syntax validator.
+	// "Replace" marks the change as a fragment for the syntax validator.
+	switch {
+	case t.field != nil && t.symbol.Kind == pkgtypes.MethodSymbol:
+		desc = fmt.Sprintf("Replace interface text after removing method %s.%s", t.symbol.Parent.Name, t.symbol.Name)
+	case t.field != nil:
 		desc = fmt.Sprintf("Replace struct text after removing field %s.%s", t.symbol.Parent.Name, t.symbol.Name)
 	}
 
@@ -676,6 +683,21 @@ func fieldCutRange(ws *pkgtypes.Workspace, t deletionTarget) (int, int) {
 	}
 
 	start, end := ws.FileSet.Position(first).Offset, ws.FileSet.Position(last).Offset
+
+	lineStart := start
+	for lineStart > 0 && content[lineStart-1] != '\n' {
+		lineStart--
+	}
+
+	lineEnd := end
+	for lineEnd < len(content) && content[lineEnd] != '\n' {
+		lineEnd++
+	}
+
+	if len(bytes.TrimSpace(content[lineStart:start])) > 0 || len(bytes.TrimSpace(content[end:lineEnd])) > 0 {
+		return sameLineCutRange(content, start, end)
+	}
+
 	if end < len(content) && content[end] == '\r' {
 		end++
 	}
@@ -684,8 +706,34 @@ func fieldCutRange(ws *pkgtypes.Workspace, t deletionTarget) (int, int) {
 		end++
 	}
 
-	for start > 0 && content[start-1] != '\n' {
-		start--
+	return lineStart, end
+}
+
+// sameLineCutRange widens the cut of content[start:end], a field that shares
+// its line with other code, over the semicolon that separates it from its
+// neighbour: the one after it, else the one before it.
+func sameLineCutRange(content []byte, start, end int) (int, int) {
+	next := end
+	for next < len(content) && (content[next] == ' ' || content[next] == '\t') {
+		next++
+	}
+
+	if next < len(content) && content[next] == ';' {
+		next++
+		for next < len(content) && (content[next] == ' ' || content[next] == '\t') {
+			next++
+		}
+
+		return start, next
+	}
+
+	prev := start
+	for prev > 0 && (content[prev-1] == ' ' || content[prev-1] == '\t') {
+		prev--
+	}
+
+	if prev > 0 && content[prev-1] == ';' {
+		return prev - 1, end
 	}
 
 	return start, end

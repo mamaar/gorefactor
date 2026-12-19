@@ -27,14 +27,14 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool {
 // InterfaceUses returns, by the position of a method's name, a conversion to an
 // interface that uses the method: those of CollectInterfaceConversions and, in
 // test code, those to an interface that declares it. Code in the deleted nodes
-// does not count.
+// does not count, and a deleted interface method no longer declares anything.
 func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos]ImplicitUse {
 	uses := make(map[token.Pos]ImplicitUse)
 	for pos, c := range collectConversions(ws, deleted).used {
 		uses[pos] = c.useOf(pos)
 	}
 
-	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted)}
+	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted), gone: deletedFields(deleted)}
 	for _, c := range tests.convs {
 		if !gotypes.IsInterface(c.src) {
 			tests.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
@@ -72,7 +72,8 @@ func collectConversions(ws *types.Workspace, deleted map[ast.Node]bool) *convers
 	b := &conversionCollector{
 		ws:          ws,
 		deleted:     deleted,
-		names:       interfaceMethodNames(ws),
+		names:       interfaceMethodNames(ws, deleted),
+		gone:        deletedFields(deleted),
 		inWorkspace: make(map[string]bool),
 		used:        make(map[token.Pos]conversion),
 		recvParams:  make(map[*gotypes.TypeParam]*gotypes.TypeParam),
@@ -110,7 +111,7 @@ func (c conversion) useOf(pos token.Pos) ImplicitUse {
 	name := gotypes.TypeString(c.dst, (*gotypes.Package).Name)
 	reason := "the value converted to the interface " + name + " here may be used through the method"
 
-	for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface)) {
+	for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface), nil) {
 		if f.Origin().Pos() == pos {
 			reason = "a value is converted to the interface " + name + " here, which needs the method"
 		}
@@ -128,7 +129,8 @@ type conversionCollector struct {
 	asserted    []*gotypes.Interface
 	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
 	used        map[token.Pos]conversion
-	deleted     map[ast.Node]bool // not walked
+	deleted     map[ast.Node]bool  // not walked
+	gone        map[token.Pos]bool // positions of the names of deleted fields and interface methods
 
 	file *types.File // being walked
 	at   token.Pos   // of the node being visited
@@ -180,7 +182,7 @@ func (g *usageGraph) addTestConversions(ws *types.Workspace) {
 			continue
 		}
 
-		for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface)) {
+		for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface), nil) {
 			method := g.nodes[f.Origin().Pos()]
 			if method != nil && !method.test {
 				g.addUseAt(c.at, method)
@@ -215,12 +217,16 @@ func testConversions(ws *types.Workspace, deleted map[ast.Node]bool) []conversio
 }
 
 // declaredMethods returns the methods of src that iface declares, embedded
-// ones included.
-func declaredMethods(src gotypes.Type, iface *gotypes.Interface) []*gotypes.Func {
+// ones included, except those declared at a position in gone.
+func declaredMethods(src gotypes.Type, iface *gotypes.Interface, gone map[token.Pos]bool) []*gotypes.Func {
 	var out []*gotypes.Func
 
 	ms := gotypes.NewMethodSet(src)
 	for m := range iface.Methods() {
+		if gone[m.Origin().Pos()] {
+			continue
+		}
+
 		sel := ms.Lookup(m.Pkg(), m.Name())
 		if sel == nil {
 			continue
@@ -592,7 +598,7 @@ func (b *conversionCollector) escape(iface gotypes.Type) {
 
 // keepDeclared keeps the methods of the type c converts that iface declares.
 func (b *conversionCollector) keepDeclared(c conversion, iface *gotypes.Interface) {
-	for _, f := range declaredMethods(c.src, iface) {
+	for _, f := range declaredMethods(c.src, iface, b.gone) {
 		b.keep(c, f)
 	}
 }
@@ -653,4 +659,23 @@ func (b *conversionCollector) keep(c conversion, obj gotypes.Object) {
 	if !seen {
 		b.used[pos] = c
 	}
+}
+
+// deletedFields returns the positions of the names of the fields among the
+// deleted nodes: struct fields and interface methods.
+func deletedFields(deleted map[ast.Node]bool) map[token.Pos]bool {
+	gone := make(map[token.Pos]bool)
+
+	for n := range deleted {
+		field, ok := n.(*ast.Field)
+		if !ok {
+			continue
+		}
+
+		for _, name := range field.Names {
+			gone[name.Pos()] = true
+		}
+	}
+
+	return gone
 }
