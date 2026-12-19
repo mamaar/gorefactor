@@ -1348,9 +1348,7 @@ func (op *ThreadContextOperation) referenceIndex(ws *pkgtypes.Workspace) *analys
 	}
 
 	if op.Parser != nil {
-		for _, pkg := range ws.Packages {
-			op.Parser.EnsureTypeChecked(ws, pkg)
-		}
+		op.Parser.EnsureAllTypeChecked(ws)
 	}
 
 	return analysis.NewSymbolResolver(ws, op.logger()).BuildReferenceIndex()

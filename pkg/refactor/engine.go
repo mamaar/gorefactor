@@ -716,9 +716,7 @@ func ensureTypeChecked(parser *analysis.GoParser, ws *types.Workspace) {
 		return
 	}
 
-	for _, pkg := range ws.Packages {
-		parser.EnsureTypeChecked(ws, pkg)
-	}
+	parser.EnsureAllTypeChecked(ws)
 }
 
 // EnsureTypeCheckedPackage type-checks only the requested package rather than

@@ -65,7 +65,42 @@ func (r *configRun) reportUncovered(plan *types.RefactoringPlan) error {
 		}
 	}
 
+	r.reportUncheckedDependents(plan, dirs, names)
+
 	return nil
+}
+
+// reportUncheckedDependents lists, with a skipped site, the files that no view
+// type-checks in the packages that import a reached one and name a changed
+// exported symbol. No edit reaches such a package when every file that uses
+// the symbol was left out.
+func (r *configRun) reportUncheckedDependents(plan *types.RefactoringPlan, dirs []string, names map[string]bool) {
+	exported := maps.Clone(names)
+	maps.DeleteFunc(exported, func(name string, _ bool) bool { return !token.IsExported(name) })
+
+	if len(exported) == 0 {
+		return
+	}
+
+	var dependents []string
+
+	for _, v := range r.views {
+		for _, dir := range analysis.Importers(v.Workspace, dirs) {
+			if !slices.Contains(dirs, dir) && !slices.Contains(dependents, dir) {
+				dependents = append(dependents, dir)
+			}
+		}
+	}
+
+	for _, u := range analysis.UncheckedFiles(r.views, dependents) {
+		file := types.UncoveredFile{Path: u.Source.Path, Configs: configNames(u.Configs), Reason: u.Reason}
+
+		site, ok := mentionSite(u.Source, exported, file)
+		if ok {
+			plan.Coverage.Uncovered = append(plan.Coverage.Uncovered, file)
+			plan.SkippedSites = append(plan.SkippedSites, site)
+		}
+	}
 }
 
 // unattributedAbort fails when any view dropped every test file of a package

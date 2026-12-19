@@ -595,9 +595,7 @@ func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath st
 }
 
 func checkAll(v *analysis.View) {
-	for _, p := range v.Workspace.Packages {
-		v.Parser.EnsureTypeChecked(v.Workspace, p)
-	}
+	v.Parser.EnsureAllTypeChecked(v.Workspace)
 }
 
 // usesIn returns the uses in v's workspace of what is declared at declarations.

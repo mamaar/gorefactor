@@ -1836,3 +1836,65 @@ func TestSyncSource_UntrackedAndRemovedPathsYieldSentinels(t *testing.T) {
 		}
 	}
 }
+
+// Which package the whole-workspace check starts with decides which packages
+// are checked while another is in progress, so it follows the imports and then
+// the directory names, never map order.
+func TestTypeCheck_EnsureAllTypeCheckedImportsFirstThenDirectoryOrder(t *testing.T) {
+	dirs := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	files := map[string]string{}
+
+	for _, name := range dirs {
+		files[name+"/"+name+".go"] = "package " + name + "\n\nfunc F() {}\n"
+	}
+
+	files["a/a.go"] = "package a\n\nimport \"example.com/w/h\"\n\nfunc F() { h.F() }\n"
+	files["c/c_test.go"] = "package c\n\nimport (\n\t\"testing\"\n\n\t\"example.com/w/g\"\n)\n\nfunc TestC(t *testing.T) { g.F() }\n"
+
+	root := writeWorkspace(t, files)
+	want := []string{"h", "a", "b", "g", "c", "d", "e", "f"}
+
+	for range 5 {
+		p, ws := loadWithConfig(t, root, NewBuildConfig("linux", "amd64", false))
+
+		var order []string
+
+		p.typeCheckHook = func(pkg *types.Package) { order = append(order, filepath.Base(pkg.Dir)) }
+		p.EnsureAllTypeChecked(ws)
+
+		if !slices.Equal(order, want) {
+			t.Fatalf("checked in order %v, want %v", order, want)
+		}
+	}
+}
+
+// The external tests of a package are checked once the check that reached the
+// package is over. Checked inside it, they hand the packages they import a
+// second build of the one in progress, and its importers an external test
+// that no longer type-checks against them.
+func TestTypeCheck_ExternalTestsOfADependencyWaitForTheCheckThatReachedIt(t *testing.T) {
+	root := writeWorkspace(t, map[string]string{
+		"pp/pp.go":      "package pp\n\nvar V = 1\n",
+		"pp/pp_test.go": "package pp_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/w/c\"\n\t\"example.com/w/pp\"\n)\n\nfunc TestPP(t *testing.T) { _ = c.Version() + pp.V }\n",
+		"t/t.go":        "package t\n\nvar T = 1\n",
+		"c/c.go":        "package c\n\nimport (\n\t\"example.com/w/pp\"\n\t\"example.com/w/t\"\n)\n\ntype CommandTag string\n\nfunc Version() int { return t.T + pp.V }\n",
+		"s/s.go":        "package s\n\nimport \"example.com/w/c\"\n\nfunc S() c.CommandTag { return \"\" }\n",
+		"x/x.go":        "package x\n\nimport (\n\t\"example.com/w/c\"\n\t\"example.com/w/s\"\n\t\"example.com/w/t\"\n)\n\nfunc Exec() c.CommandTag { _ = t.T; return s.S() }\n",
+		"pl/pl.go":      "package pl\n\nimport (\n\t\"example.com/w/c\"\n\t\"example.com/w/x\"\n)\n\nfunc P() c.CommandTag { return x.Exec() }\n",
+		"sd/sd.go":      "package sd\n\nimport (\n\t\"example.com/w/c\"\n\t\"example.com/w/pl\"\n\t\"example.com/w/x\"\n)\n\nfunc D() c.CommandTag { _ = pl.P(); return x.Exec() }\n",
+		"xt/xt.go":      "package xt\n\nimport \"example.com/w/x\"\n\nfunc Run() { _ = x.Exec() }\n",
+		"t/t_test.go":   "package t_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/w/sd\"\n\t\"example.com/w/x\"\n\t\"example.com/w/xt\"\n)\n\nfunc TestT(t *testing.T) { _ = x.Exec(); xt.Run(); _ = sd.D() }\n",
+		"x/x_test.go":   "package x_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/w/c\"\n\t\"example.com/w/x\"\n\t\"example.com/w/xt\"\n)\n\nfunc TestX(t *testing.T) {\n\tvar _ c.CommandTag = x.Exec()\n\txt.Run()\n}\n",
+	})
+	p, ws := loadWithConfig(t, root, NewBuildConfig("linux", "amd64", false))
+
+	// The package that imports the others first, as map order sometimes does.
+	p.EnsureTypeChecked(ws, ws.Packages[filepath.Join(root, "x")])
+	p.EnsureAllTypeChecked(ws)
+
+	for dir, pkg := range ws.Packages {
+		if len(pkg.ExcludedTestFiles) > 0 {
+			t.Errorf("%s: test files left out of type-checking: %v", dir, pkg.ExcludedTestFiles)
+		}
+	}
+}

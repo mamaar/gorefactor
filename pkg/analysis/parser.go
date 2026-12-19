@@ -58,6 +58,10 @@ type GoParser struct {
 	// membership now means exactly "on my own stack" and nothing else.
 	typeCheckInProgress map[*types.Package]bool
 
+	// deferredExternal holds the packages whose external tests wait for the
+	// outermost check of the session to end. Guarded by checkMu.
+	deferredExternal []externalTests
+
 	// checkStack holds the packages whose files go/types is checking right
 	// now, innermost last; the top is the importing package of any Import
 	// call. Guarded by checkMu.
@@ -426,6 +430,37 @@ func (p *GoParser) EnsureTypeChecked(ws *types.Workspace, pkg *types.Package) {
 	p.TypeCheckPackage(ws, pkg)
 }
 
+// EnsureAllTypeChecked type-checks every package of ws, each after the packages
+// its files import. A package reached while another is being checked gets a
+// second build of it, which breaks the type identity of what crosses the two
+// builds and leaves test files out; checking the imports first keeps that to
+// the packages in a cycle through test files. The order is fixed: ties go by
+// directory.
+func (p *GoParser) EnsureAllTypeChecked(ws *types.Workspace) {
+	imports := ImportGraph(ws).Union()
+	seen := make(map[string]bool, len(ws.Packages))
+
+	var visit func(dir string)
+
+	visit = func(dir string) {
+		if seen[dir] {
+			return
+		}
+
+		seen[dir] = true
+
+		for _, dep := range imports[dir] {
+			visit(dep)
+		}
+
+		p.EnsureTypeChecked(ws, ws.Packages[dir])
+	}
+
+	for _, dir := range slices.Sorted(maps.Keys(ws.Packages)) {
+		visit(dir)
+	}
+}
+
 // InvalidateTypeCheck drops semantic data keyed by a package's current AST.
 // Incremental workspace updates replace *ast.File nodes, so retaining the old
 // go/types maps would make every lookup on the reparsed identifiers miss while
@@ -622,7 +657,31 @@ func (p *GoParser) typeCheckLocked(ws *types.Workspace, pkg *types.Package) {
 	// running this again via the deferred delete below is harmless.
 	delete(p.typeCheckInProgress, pkg)
 
-	p.checkExternalTestPackage(ws, pkg, external)
+	p.deferredExternal = append(p.deferredExternal, externalTests{pkg: pkg, tests: external})
+	if len(p.typeCheckInProgress) == 0 {
+		p.checkDeferredExternal(ws)
+	}
+}
+
+// externalTests is the external test files of a package whose check awaits
+// the end of the session.
+type externalTests struct {
+	pkg   *types.Package
+	tests []testAST
+}
+
+// checkDeferredExternal checks the external tests of the packages checked
+// during this session, which imports can add to while it runs. They wait for
+// the session's outermost package: checked inside the check of a package that
+// they import, they would hand it and the packages importing it to each other
+// as a second build, one that go test never makes.
+func (p *GoParser) checkDeferredExternal(ws *types.Workspace) {
+	for len(p.deferredExternal) > 0 {
+		next := p.deferredExternal[0]
+		p.deferredExternal = p.deferredExternal[1:]
+
+		p.checkExternalTestPackage(ws, next.pkg, next.tests)
+	}
 }
 
 // productionASTs returns the parsed non-test files of pkg in file-name order.
