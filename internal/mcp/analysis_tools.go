@@ -501,6 +501,14 @@ type FixBooleanBranchingInput struct {
 	DryRun      bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
+type BooleanBranchingUnfixableItem struct {
+	File           string `json:"file"`
+	Line           int    `json:"line"`
+	Function       string `json:"function_name"`
+	SourceVariable string `json:"source_variable"`
+	Reason         string `json:"reason"`
+}
+
 // --- detect_deep_if_else_chains ---
 
 type DetectDeepIfElseInput struct {
@@ -1338,26 +1346,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}), nil, nil
 		}
 
-		plan := analyzers.ChangesToPlan(changes)
-		// The importer must be the one that type-checked ws; see
-		// VerifyPlanTypesWithImporter's doc comment.
-		verification := refactor.VerifyPlanTypesWithImporter(ws, plan, state.GetEngine().Importer(ws))
-
-		blocking := verificationBlocker(verification)
-		if blocking != "" && !in.DryRun {
-			return errResult(errors.New(blocking)), nil, nil
-		}
-
-		unlock()
-
-		result, err := executePlan(state, plan, "Fix if-init assignments", in.DryRun)
+		result, err := executeVerified(state, ws, changes, "Fix if-init assignments", in.DryRun, unlock)
 		if err != nil {
 			return errResult(err), nil, nil
-		}
-
-		if blocking != "" {
-			result.Success = false
-			result.BlockingIssue = blocking
 		}
 
 		out := map[string]any{
@@ -1514,7 +1505,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "fix_boolean_branching",
-		Description: "Convert boolean-based if/else chains to switch statements. Removes intermediate boolean variables and generates clean switch cases.",
+		Description: "Convert boolean-based if/else chains to switch statements. Removes intermediate boolean variables and generates clean switch cases. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run. A chain whose behavior the switch could change (a `!=` comparison, a break that would leave the switch, a compared value that is a call or may change before the branches) is left alone and reported in `unfixable` with the reason.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixBooleanBranchingInput) (*mcpsdk.CallToolResult, any, error) {
 		unlock := state.readLock()
 		defer unlock()
@@ -1523,6 +1514,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		if err != nil {
 			return errResult(err), nil, nil
 		}
+
+		state.GetEngine().EnsureTypeCheckedPackage(ws, in.Package)
 
 		minBranches := in.MinBranches
 		if minBranches <= 0 {
@@ -1538,15 +1531,40 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		generated := generatedFilesIn(ws, in.Package)
 
-		changes := analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics)
+		unfixable := []BooleanBranchingUnfixableItem{}
+
+		results, ok := rr.Result.([]*booleanbranch.Result)
+		if ok {
+			for _, r := range results {
+				if r.Reason == "" {
+					continue
+				}
+
+				unfixable = append(unfixable, BooleanBranchingUnfixableItem{
+					File:           r.File,
+					Line:           r.Line,
+					Function:       r.Function,
+					SourceVariable: r.SourceVariable,
+					Reason:         r.Reason,
+				})
+			}
+		}
+
+		changes := analyzers.FillOldText(ws, analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics))
 		if len(changes) == 0 {
+			message := "No boolean branching violations found"
+			if len(unfixable) > 0 {
+				message = "All boolean branching found was left alone as unsafe to rewrite; see unfixable"
+			}
+
 			return textResult(map[string]any{
 				"generated_files":  generated,
 				"files_modified":   []string{},
 				"changes_count":    0,
 				"booleans_removed": []string{},
 				"switch_cases":     0,
-				"message":          "No boolean branching violations found",
+				"unfixable":        unfixable,
+				"message":          message,
 			}), nil, nil
 		}
 
@@ -1554,19 +1572,12 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 		var allBooleansRemoved []string
 		totalCases := 0
 
-		results, ok := rr.Result.([]*booleanbranch.Result)
-		if ok {
-			for _, fix := range booleanbranch.CollectFixResults(results) {
-				allBooleansRemoved = append(allBooleansRemoved, fix.BooleansRemoved...)
-				totalCases += fix.SwitchCases
-			}
+		for _, fix := range booleanbranch.CollectFixResults(results) {
+			allBooleansRemoved = append(allBooleansRemoved, fix.BooleansRemoved...)
+			totalCases += fix.SwitchCases
 		}
 
-		plan := analyzers.ChangesToPlan(changes)
-
-		unlock()
-
-		result, err := executePlan(state, plan, "Fix boolean branching", in.DryRun)
+		result, err := executeVerified(state, ws, changes, "Fix boolean branching", in.DryRun, unlock)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -1577,6 +1588,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			"changes_count":    result.ChangeCount,
 			"booleans_removed": allBooleansRemoved,
 			"switch_cases":     totalCases,
+			"unfixable":        unfixable,
 		}
 
 		return textResult(withDryRun(out, result)), nil, nil
@@ -2483,24 +2495,9 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}
 		}
 
-		plan := analyzers.ChangesToPlan(changes)
-		verification := refactor.VerifyPlanTypesWithImporter(ws, plan, state.GetEngine().Importer(ws))
-
-		blocking := verificationBlocker(verification)
-		if blocking != "" && !in.DryRun {
-			return errResult(errors.New(blocking)), nil, nil
-		}
-
-		unlock()
-
-		result, err := executePlan(state, plan, "Fix error wrapping", in.DryRun)
+		result, err := executeVerified(state, ws, changes, "Fix error wrapping", in.DryRun, unlock)
 		if err != nil {
 			return errResult(err), nil, nil
-		}
-
-		if blocking != "" {
-			result.Success = false
-			result.BlockingIssue = blocking
 		}
 
 		out := map[string]any{

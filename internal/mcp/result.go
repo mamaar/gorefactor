@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -236,6 +237,33 @@ func executePlan(state *MCPServer, plan *types.RefactoringPlan, desc string, dry
 		UncoveredFiles: planUncoveredFiles(state, plan),
 		TypeErrors:     planTypeErrors(plan),
 	}, nil
+}
+
+// executeVerified applies changes through executePlan unless they introduce type
+// errors, which an apply returns as an error and a dry run as the blocking
+// issue. unlock releases the caller's read lock on ws.
+func executeVerified(state *MCPServer, ws *types.Workspace, changes []types.Change, desc string, dryRun bool, unlock func()) (*PlanResult, error) {
+	plan := analyzers.ChangesToPlan(changes)
+	// The importer must be the one that type-checked ws; see
+	// VerifyPlanTypesWithImporter's doc comment.
+	blocking := verificationBlocker(refactor.VerifyPlanTypesWithImporter(ws, plan, state.GetEngine().Importer(ws)))
+	if blocking != "" && !dryRun {
+		return nil, errors.New(blocking)
+	}
+
+	unlock()
+
+	result, err := executePlan(state, plan, desc, dryRun)
+	if err != nil {
+		return nil, err
+	}
+
+	if blocking != "" {
+		result.Success = false
+		result.BlockingIssue = blocking
+	}
+
+	return result, nil
 }
 
 // TypeErrorInfo is the first type error in the non-test files of a package

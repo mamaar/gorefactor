@@ -1,10 +1,13 @@
 package booleanbranch
 
 import (
+	"bytes"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"reflect"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -24,8 +27,11 @@ type Result struct {
 	BooleanVariables []string `json:"boolean_variables"`
 	BranchCount      int      `json:"branch_count"`
 	Suggestion       string   `json:"suggestion"`
-	booleansRemoved  []string
-	switchCases      int
+	// Reason says why no fix is offered; empty when there is one.
+	Reason string `json:"reason,omitempty"`
+
+	booleansRemoved []string
+	switchCases     int
 }
 
 // FixResult holds metadata about a boolean branching fix.
@@ -115,7 +121,6 @@ type boolAssignDetail struct {
 // switchCase maps a boolean variable to its switch case content.
 type switchCase struct {
 	cmpValue string
-	negated  bool
 	body     *ast.BlockStmt
 }
 
@@ -139,13 +144,24 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, content []byte, cfg 
 
 	// Group by source expression.
 	groups := make(map[string][]boolAssign)
+
+	var sources []string
+
 	for _, ba := range assigns {
+		if groups[ba.sourceExpr] == nil {
+			sources = append(sources, ba.sourceExpr)
+		}
+
 		groups[ba.sourceExpr] = append(groups[ba.sourceExpr], ba)
 	}
 
-	var results []*Result
+	var (
+		results  []*Result
+		accepted []analysis.TextEdit
+	)
 
-	for sourceExpr, group := range groups {
+	for _, sourceExpr := range sources {
+		group := groups[sourceExpr]
 		if len(group) < cfg.minBranches {
 			continue
 		}
@@ -171,8 +187,7 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, content []byte, cfg 
 			Message: fmt.Sprintf("boolean branching on %q should use a switch statement (%d branches)", sourceExpr, len(group)),
 		}
 
-		var removed []string
-		var switchCases int
+		fix := rewrite{reason: "the source text is not available"}
 		// Attempt to build SuggestedFixes using detailed assign info.
 		if len(content) > 0 {
 			detailedAssigns := collectDetailedAssigns(pass.Fset, fn.Body, content)
@@ -182,21 +197,26 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, content []byte, cfg 
 				detailedGroups[da.sourceExpr] = append(detailedGroups[da.sourceExpr], da)
 			}
 
-			detailedGroup, ok := detailedGroups[sourceExpr]
-			if ok && len(detailedGroup) >= cfg.minBranches {
-				varToDetail := make(map[string]boolAssignDetail, len(detailedGroup))
+			detailedGroup := detailedGroups[sourceExpr]
 
-				detailVarSet := make(map[string]bool, len(detailedGroup))
-				for _, da := range detailedGroup {
-					varToDetail[da.varName] = da
-					detailVarSet[da.varName] = true
-				}
-
-				chains := findIfChains(fn.Body, detailVarSet)
-				diag.SuggestedFixes, removed, switchCases = buildSuggestedFixes(
-					pass.Fset, content, sourceExpr, detailedGroup, chains, fn.Body,
-				)
+			detailVarSet := make(map[string]bool, len(detailedGroup))
+			for _, da := range detailedGroup {
+				detailVarSet[da.varName] = true
 			}
+
+			fix = buildRewrite(pass, content, sourceExpr, detailedGroup, findIfChains(fn.Body, detailVarSet), fn.Body)
+		}
+
+		if fix.reason == "" && overlap(slices.Concat(accepted, fix.edits)) {
+			fix = rewrite{reason: "it overlaps another rewrite in this function; run the fixer again after applying that one"}
+		}
+
+		if fix.reason == "" {
+			accepted = append(accepted, fix.edits...)
+			diag.SuggestedFixes = []analysis.SuggestedFix{{
+				Message:   fmt.Sprintf("Replace boolean branching on %q with switch statement", sourceExpr),
+				TextEdits: fix.edits,
+			}}
 		}
 
 		pass.Report(diag)
@@ -210,8 +230,9 @@ func analyzeFunction(pass *analysis.Pass, fn *ast.FuncDecl, content []byte, cfg 
 			BooleanVariables: varNames,
 			BranchCount:      len(group),
 			Suggestion:       suggestion,
-			booleansRemoved:  removed,
-			switchCases:      switchCases,
+			Reason:           fix.reason,
+			booleansRemoved:  fix.removed,
+			switchCases:      fix.cases,
 		})
 	}
 
@@ -433,7 +454,6 @@ func extractCases(ifStmt *ast.IfStmt, varToDetail map[string]boolAssignDetail) [
 
 		cases = append(cases, switchCase{
 			cmpValue: detail.cmpValue,
-			negated:  detail.negated,
 			body:     current.Body,
 		})
 
@@ -458,29 +478,33 @@ func extractCases(ifStmt *ast.IfStmt, varToDetail map[string]boolAssignDetail) [
 	return cases
 }
 
-// buildSuggestedFixes creates edits for every directly supported branch. A
-// derived boolean is removed only when all of its remaining uses are the
-// conditions being replaced; values retained for later data flow stay intact.
-func buildSuggestedFixes(
-	fset *token.FileSet,
-	content []byte,
-	sourceExpr string,
-	assigns []boolAssignDetail,
-	chains []*ast.IfStmt,
-	body *ast.BlockStmt,
-) ([]analysis.SuggestedFix, []string, int) {
-	if len(content) == 0 {
-		return nil, nil, 0
-	}
+// rewrite is the fix of one finding, or the reason there is none.
+type rewrite struct {
+	edits   []analysis.TextEdit
+	removed []string
+	cases   int
+	reason  string
+}
 
-	var edits []analysis.TextEdit
+// buildRewrite creates edits for every directly supported branch. A derived
+// boolean is removed only when all of its remaining uses are the conditions
+// being replaced; values retained for later data flow stay intact.
+func buildRewrite(pass *analysis.Pass, content []byte, sourceExpr string, assigns []boolAssignDetail, chains []*ast.IfStmt, body *ast.BlockStmt) rewrite {
+	fset := pass.Fset
+	details := detailsByName(assigns)
 	convertedConditions := make(map[token.Pos]bool)
-	totalCases := 0
+
+	var out rewrite
 
 	for _, chain := range chains {
-		cases := extractCases(chain, detailsByName(assigns))
+		cases := extractCases(chain, details)
 		if len(cases) == 0 {
 			continue
+		}
+
+		obstacle := chainObstacle(pass.TypesInfo, body, chain, details)
+		if obstacle != "" {
+			return rewrite{reason: obstacle}
 		}
 
 		for current := chain; current != nil; {
@@ -489,21 +513,13 @@ func buildSuggestedFixes(
 			current = next
 		}
 
-		start := fset.Position(chain.Pos()).Offset
-		endPos := endOfIfChain(chain)
-
-		end := fset.Position(endPos).Offset
-		if start < 0 || end > len(content) || start >= end {
-			return nil, nil, 0
-		}
-
-		indent := srctext.Indentation(content, start)
-		edits = append(edits, analysis.TextEdit{
+		indent := srctext.Indentation(content, fset.Position(chain.Pos()).Offset)
+		out.edits = append(out.edits, analysis.TextEdit{
 			Pos:     chain.Pos(),
-			End:     endPos,
+			End:     endOfIfChain(chain),
 			NewText: []byte(buildSwitchText(fset, content, sourceExpr, cases, indent)),
 		})
-		totalCases += len(cases)
+		out.cases += len(cases)
 	}
 
 	// Refuse a partial rewrite: leaving any derived boolean in an unsupported
@@ -519,52 +535,61 @@ func buildSuggestedFixes(
 		return true
 	})
 
-	if branchUses != len(convertedConditions) || totalCases == 0 {
-		return nil, nil, 0
+	if branchUses != len(convertedConditions) || out.cases == 0 {
+		return rewrite{reason: "a branch condition is not simply one of the booleans"}
 	}
 
-	var removed []string
-
 	for _, ba := range assigns {
-		if usedOutsideConditions(body, ba, convertedConditions) {
+		// Assigning to a variable declared elsewhere can be observed there.
+		declared := pass.TypesInfo.Defs[ba.assignNode.Lhs[0].(*ast.Ident)] != nil
+		if !declared || usedOutsideConditions(body, ba, convertedConditions) {
 			continue
 		}
 
 		startOffset := fset.Position(ba.assignNode.Pos()).Offset
 		endOffset := fset.Position(ba.assignNode.End()).Offset
 
-		lineStart := startOffset
-		for lineStart > 0 && content[lineStart-1] != '\n' {
-			lineStart--
+		lineStart := bytes.LastIndexByte(content[:startOffset], '\n') + 1
+
+		lineEnd := len(content)
+
+		newline := bytes.IndexByte(content[endOffset:], '\n')
+		if newline >= 0 {
+			lineEnd = endOffset + newline + 1
 		}
 
-		lineEnd := endOffset
-		for lineEnd < len(content) && content[lineEnd] != '\n' {
-			lineEnd++
+		before := bytes.TrimSpace(content[lineStart:startOffset])
+
+		after := bytes.TrimSpace(content[endOffset:lineEnd])
+		if len(before) > 0 || len(after) > 0 && !bytes.HasPrefix(after, []byte("//")) {
+			return rewrite{reason: fmt.Sprintf("the comparison declaring %s shares its line with other code", ba.varName)}
 		}
 
-		if lineEnd < len(content) {
-			lineEnd++ // include the newline
-		}
-
-		if lineStart < 0 || lineEnd > len(content) || lineStart >= lineEnd {
-			return nil, nil, 0
-		}
-
-		edits = append(edits, analysis.TextEdit{
-			Pos:     fset.File(ba.assignNode.Pos()).Pos(lineStart),
-			End:     fset.File(ba.assignNode.End()).Pos(lineEnd),
-			NewText: nil,
+		out.edits = append(out.edits, analysis.TextEdit{
+			Pos: fset.File(ba.assignNode.Pos()).Pos(lineStart),
+			End: fset.File(ba.assignNode.End()).Pos(lineEnd),
 		})
-		removed = append(removed, ba.varName)
+		out.removed = append(out.removed, ba.varName)
 	}
 
-	return []analysis.SuggestedFix{
-		{
-			Message:   fmt.Sprintf("Replace boolean branching on %q with switch statement", sourceExpr),
-			TextEdits: edits,
-		},
-	}, removed, totalCases
+	if overlap(out.edits) {
+		return rewrite{reason: "a chain is nested in another one"}
+	}
+
+	return out
+}
+
+// overlap reports whether two of edits touch the same text.
+func overlap(edits []analysis.TextEdit) bool {
+	sorted := slices.SortedFunc(slices.Values(edits), func(a, b analysis.TextEdit) int { return cmp.Compare(a.Pos, b.Pos) })
+
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i].Pos < sorted[i-1].End {
+			return true
+		}
+	}
+
+	return false
 }
 
 func detailsByName(assigns []boolAssignDetail) map[string]boolAssignDetail {

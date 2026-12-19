@@ -919,6 +919,7 @@ func TestFixBooleanBranching(t *testing.T) {
 	tmpDir := copyFixture(t, "fix_boolean_branching")
 	eng := createEngine(t)
 	ws := loadWorkspace(t, eng, tmpDir)
+	eng.(*refactor.DefaultEngine).EnsureTypeChecked(ws)
 
 	rr, err := analyzers.Run(ws, booleanbranch.Analyzer, "")
 	if err != nil {

@@ -1,9 +1,12 @@
 package booleanbranch_test
 
 import (
+	"go/ast"
 	"go/format"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	gotypes "go/types"
 	"sort"
 	"strings"
 	"testing"
@@ -35,6 +38,20 @@ func createTestWorkspace(t *testing.T, src string) *types.Workspace {
 		Files: map[string]*types.File{"testpkg.go": file},
 	}
 	file.Package = pkg
+
+	info := &gotypes.Info{
+		Types: make(map[ast.Expr]gotypes.TypeAndValue),
+		Defs:  make(map[*ast.Ident]gotypes.Object),
+		Uses:  make(map[*ast.Ident]gotypes.Object),
+	}
+	conf := gotypes.Config{Importer: importer.Default()}
+
+	typesPkg, err := conf.Check("testpkg", fileSet, []*ast.File{astFile}, info)
+	if err != nil {
+		t.Fatalf("type check: %v", err)
+	}
+
+	pkg.TypesInfo, pkg.TypesPkg = info, typesPkg
 
 	return &types.Workspace{
 		Packages: map[string]*types.Package{"test/testpkg": pkg},
@@ -223,5 +240,371 @@ func parse(matches []string) bool {
 
 	if !strings.Contains(got, "\t\t// repeated values use a collection shape") {
 		t.Errorf("intervening comment was not preserved:\n%s", got)
+	}
+}
+
+// fixChanges returns the number of findings in src and the edits fixing them.
+func fixChanges(t *testing.T, src string) (int, []types.Change) {
+	t.Helper()
+
+	ws := createTestWorkspace(t, "package testpkg\n\n"+src)
+
+	rr, err := analyzers.Run(ws, booleanbranch.Analyzer, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return len(rr.Result.([]*booleanbranch.Result)), analyzers.DiagnosticsToChanges(ws.FileSet, rr.Diagnostics)
+}
+
+func TestBooleanBranch_ReportsButDoesNotRewriteUnsafeChains(t *testing.T) {
+	tests := map[string]string{
+		"negated comparison": `func f(s string) int {
+	notA := s != "a"
+	isB := s == "b"
+	if isB {
+		return 1
+	} else if notA {
+		return 2
+	}
+	return 3
+}`,
+		"break leaves the enclosing loop": `func f(xs []string) (n int) {
+	for _, s := range xs {
+		stop := s == "stop"
+		skip := s == "skip"
+		if stop {
+			break
+		} else if skip {
+			continue
+		}
+		n++
+	}
+	return n
+}`,
+		"break in the else branch": `func f(xs []string) (n int) {
+	for _, s := range xs {
+		isA := s == "a"
+		isB := s == "b"
+		if isA {
+			n++
+		} else if isB {
+			n--
+		} else {
+			break
+		}
+	}
+	return n
+}`,
+		"source reassigned before the chain": `func f(s string) int {
+	isA := s == "a"
+	isB := s == "b"
+	s = "b"
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return len(s)
+}`,
+		"compared value reassigned before the chain": `func f(s, a, b string) int {
+	isA := s == a
+	isB := s == b
+	a, b = b, a
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return len(a + b)
+}`,
+		"source changed through a pointer": `func f(s string) int {
+	p := &s
+	isA := s == "a"
+	isB := s == "b"
+	*p = "b"
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"field changed by a call": `type T struct{ s string }
+
+func (t *T) reset() { t.s = "b" }
+
+func f(t *T) int {
+	isA := t.s == "a"
+	isB := t.s == "b"
+	t.reset()
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"source changed later in a loop around the chain": `func f(s string) (n int) {
+	isA := s == "a"
+	isB := s == "b"
+	for range 3 {
+		if isA {
+			n++
+		} else if isB {
+			n--
+		}
+		s += "b"
+	}
+	return n
+}`,
+		"source changed before a closure runs": `func f(s string) (n int) {
+	isA := s == "a"
+	isB := s == "b"
+	g := func() {
+		if isA {
+			n++
+		} else if isB {
+			n--
+		}
+	}
+	s = "b"
+	g()
+	return n
+}`,
+		"source shadowed at the chain": `func f(s string) int {
+	isA := s == "a"
+	isB := s == "b"
+	{
+		s := "b"
+		if isA {
+			return 1
+		} else if isB {
+			return 2
+		}
+		return len(s)
+	}
+}`,
+		"boolean reassigned before the chain": `func f(s string, force bool) int {
+	isA := s == "a"
+	isB := s == "b"
+	isA = force
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"same constant twice": `const a = "a"
+
+func f(s string) int {
+	isA := s == "a"
+	alsoA := s == a
+	if isA {
+		return 1
+	} else if alsoA {
+		return 2
+	}
+	return 3
+}`,
+		"source is a call": `func next() string { return "b" }
+
+func f() int {
+	isA := next() == "a"
+	isB := next() == "b"
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"compared value is a call": `func next() string { return "b" }
+
+func f(s string) int {
+	isA := s == next()
+	isB := s == next()
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"constant on the left": `func f(a, b any) int {
+	isA := nil == a
+	isB := nil == b
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"init statement in the chain": `func g() {}
+
+func f(s string) int {
+	isA := s == "a"
+	isB := s == "b"
+	if g(); isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"chain nested in a chain": `func f(s string) (n int) {
+	isA := s == "a"
+	isB := s == "b"
+	if isA {
+		n++
+		if isB {
+			n--
+		}
+	}
+	return n
+}`,
+		"comparison shares its line": `func g() {}
+
+func f(s string) int {
+	isA := s == "a"; g()
+	isB := s == "b"
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+	}
+
+	for name, src := range tests {
+		t.Run(name, func(t *testing.T) {
+			findings, changes := fixChanges(t, src)
+			if findings != 1 {
+				t.Errorf("findings = %d, want 1", findings)
+			}
+
+			if len(changes) != 0 {
+				t.Errorf("rewrote an unsafe chain: %+v", changes)
+			}
+		})
+	}
+}
+
+func TestBooleanBranch_RewritesSafeChains(t *testing.T) {
+	tests := map[string]string{
+		"source reassigned before the comparisons": `func f(s string) int {
+	if s == "" {
+		s = "a"
+	}
+	isA := s == "a"
+	isB := s == "b"
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"call between a parameter's comparisons and the chain": `func f(s string) int {
+	isA := s == "a"
+	isB := s == "b"
+	println(s)
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"field compared right before the chain": `type kind string
+
+func f(t *struct{ k kind }) int {
+	isA := t.k == kind("a")
+	isB := t.k == "b"
+	if isA {
+		return 1
+	} else if isB {
+		return 2
+	}
+	return 3
+}`,
+		"inside a closure": `func f() func(string) int {
+	return func(s string) int {
+		isA := s == "a"
+		isB := s == "b"
+		if isA {
+			return 1
+		} else if isB {
+			return 2
+		}
+		return 3
+	}
+}`,
+		"break of a loop inside a branch": `func f(s string) (n int) {
+	isA := s == "a"
+	isB := s == "b"
+	if isA {
+		for {
+			break
+		}
+	} else if isB {
+		n++
+	}
+	return n
+}`,
+	}
+
+	for name, src := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, changes := fixChanges(t, src)
+			if len(changes) != 3 {
+				t.Errorf("changes = %d, want two removals and one switch", len(changes))
+			}
+		})
+	}
+}
+
+func TestBooleanBranch_KeepsAssignmentsToOuterVariables(t *testing.T) {
+	_, changes := fixChanges(t, `var isC bool
+
+func f(s string) (ok bool) {
+	isA := s == "a"
+	isB := s == "b"
+	isC = s == "c"
+	ok = s == "d"
+	if isA {
+		println(1)
+	} else if isB {
+		println(2)
+	}
+	return
+}`)
+	if len(changes) != 3 {
+		t.Errorf("changes = %d, want only isA and isB removed: %+v", len(changes), changes)
+	}
+}
+
+func TestBooleanBranch_OverlappingRewritesAreNotBothOffered(t *testing.T) {
+	findings, changes := fixChanges(t, `func f(s, u string) (n int) {
+	isA := s == "a"
+	isB := s == "b"
+	isC := u == "c"
+	isD := u == "d"
+	if isA {
+		if isC {
+			n++
+		} else if isD {
+			n--
+		}
+	} else if isB {
+		n = 2
+	}
+	return n
+}`)
+	if findings != 2 || len(changes) != 3 {
+		t.Errorf("findings = %d, changes = %d; want both reported and only the first rewritten", findings, len(changes))
 	}
 }
