@@ -72,7 +72,7 @@ func (req ChangeSignatureRequest) operation(logger *slog.Logger) *ChangeSignatur
 	case "remove_param":
 		removeParam = true
 	case "remove_return":
-		// NewReturns is the list after removal, so the removed return was the one past its end.
+		// Until planRemoveReturn finds the one that NewReturns lacks.
 		removedReturnIndex = len(req.NewReturns)
 	}
 
@@ -394,6 +394,13 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 
 	if op.RemoveParam {
 		err := op.planRemoveParam(sourceFile, typeName, methodName, isIface)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if op.RemovedReturnIndex >= 0 {
+		err := op.planRemoveReturn(sourceFile, typeName, methodName, isIface)
 		if err != nil {
 			return nil, err
 		}

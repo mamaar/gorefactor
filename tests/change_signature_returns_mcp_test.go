@@ -458,3 +458,86 @@ func TestChangeSignature_RemoveReturnTurnsDefineWithNoNewVariableIntoAssign(t *t
 	assertFileContains(t, dir, "p/use.go", "\t_ = f()\n")
 	goVets(t, dir, "")
 }
+
+func TestChangeSignature_RemoveReturnDropsAResultThatIsNotTheLast(t *testing.T) {
+	const fn = "func f() (int, string, error) { return 1, \"a\", nil }"
+
+	for _, tc := range []struct {
+		name, decl, body string
+		returns          []string
+		wantDecl, want   string
+	}{
+		{"middle", fn, "n, _, err := f()\nprintln(n, err)", []string{"int", "error"}, "func f() (int, error) { return 1, nil }", "n, err := f()\nprintln(n, err)"},
+		{"first", fn, "_, s, err := f()\nprintln(s, err)", []string{"string", "error"}, "func f() (string, error) { return \"a\", nil }", "s, err := f()\nprintln(s, err)"},
+		{"assigned to existing variables", fn, "var n int\nvar err error\nn, _, err = f()\nprintln(n, err)", []string{"int", "error"}, "", "var n int\nvar err error\nn, err = f()\nprintln(n, err)"},
+		{"define with nothing new left", fn, "n, s, _ := f()\nprintln(n, s)\nn, s, err := f()\nprintln(n, s)\nif err != nil {\n\treturn\n}", []string{"int", "string"}, "", "n, s := f()\nprintln(n, s)\nn, s = f()\nprintln(n, s)"},
+		{"define with only a blank after it", "func f() (error, int) { return nil, 1 }", "err, _ := f()\nif err != nil {\n\treturn\n}", []string{"int"}, "", "_ = f()"},
+		{"named results", "func f() (n, m int, s string) { return 1, 2, \"a\" }", "n, _, s := f()\nprintln(n, s)", []string{"int", "string"}, "func f() (n int, s string)", "n, s := f()\nprintln(n, s)"},
+		{"last of equal neighbours", "func f() (int, int, error) { return 1, 2, nil }", "n, _, err := f()\nprintln(n, err)", []string{"int", "error"}, "{ return 1, nil }", "n, err := f()\nprintln(n, err)"},
+		{"error that is not the last", "func f() (error, int) { return nil, 1 }", "err, n := f()\nif err != nil {\n\treturn\n}\nprintln(n)", []string{"int"}, "func f() int { return 1 }", "n := f()\nprintln(n)"},
+		{"other spelling of a type", "func f() (interface{}, int, error) { return 1, 2, nil }", "v, _, err := f()\nprintln(v, err)", []string{"interface{}", "error"}, "func f() (interface{}, error)", "v, err := f()\nprintln(v, err)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			indent := func(body string) string { return "\t" + strings.ReplaceAll(body, "\n", "\n\t") + "\n" }
+			dir := writeInlineWorkspace(t, map[string]string{
+				"p/f.go":   "package p\n\n" + tc.decl + "\n",
+				"p/use.go": "package p\n\nfunc Use() {\n" + indent(tc.body) + "}\n",
+			})
+
+			sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+			defer sess.Close()
+
+			changeSigOK(t, sess, returnArgs("f", "p/f.go", "remove_return", tc.returns...))
+
+			assertFileContains(t, dir, "p/f.go", tc.wantDecl)
+			assertFileContains(t, dir, "p/use.go", "{\n"+indent(tc.want)+"}\n")
+			goVets(t, dir, "")
+		})
+	}
+}
+
+func TestChangeSignature_RemoveReturnOfAMiddleResultPropagates(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"p/p.go": "package p\n\ntype G interface{ Get() (n int, s string, err error) }\n\ntype T struct{}\n\nfunc (T) Get() (int, string, error) { return 1, \"a\", nil }\n\nfunc Use(g G) int {\n\tn, _, err := g.Get()\n\tif err != nil {\n\t\treturn 0\n\t}\n\treturn n\n}\n\nvar _ G = T{}\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	args := returnArgs("T.Get", "p/p.go", "remove_return", "int", "error")
+	args["propagate"] = true
+	changeSigOK(t, sess, args)
+
+	assertFileContains(t, dir, "p/p.go", "func (T) Get() (int, error) { return 1, nil }")
+	assertFileContains(t, dir, "p/p.go", "n, err := g.Get()")
+	goVets(t, dir, "")
+}
+
+func TestChangeSignature_RemoveReturnRefusesAResultThatIsReadOrNotThere(t *testing.T) {
+	f := "package p\n\nfunc f() (int, string, error) { return 1, \"a\", nil }\n"
+	use := "package p\n\nfunc Use() {\n\tn, s, _ := f()\n\tprintln(n, s)\n}\n"
+	dir := writeInlineWorkspace(t, map[string]string{"p/f.go": f, "p/use.go": use})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	for _, tc := range []struct {
+		returns []string
+		want    string
+	}{
+		{[]string{"int", "error"}, "use.go:5"},
+		{[]string{"int", "bool"}, "with exactly one removed"},
+		{[]string{"int"}, "with exactly one removed"},
+		{[]string{"error", "int"}, "with exactly one removed"},
+	} {
+		res := changeSig(t, sess, returnArgs("f", "p/f.go", "remove_return", tc.returns...))
+		if !res.IsError || !strings.Contains(errText(res), tc.want) {
+			t.Errorf("%v: want a refusal with %q, got IsError=%v %q", tc.returns, tc.want, res.IsError, errText(res))
+		}
+	}
+
+	assertFileUnchanged(t, dir, "p/f.go", f)
+	assertFileUnchanged(t, dir, "p/use.go", use)
+}

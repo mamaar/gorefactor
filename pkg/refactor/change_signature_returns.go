@@ -21,6 +21,34 @@ func (op *ChangeSignatureOperation) changesReturns() bool {
 	return op.NewReturnPosition >= 0 || op.RemovedReturnIndex >= 0
 }
 
+// planRemoveReturn finds the result of the target that NewReturns lacks. Of
+// equal neighbours it is the last.
+func (op *ChangeSignatureOperation) planRemoveReturn(file *pkgtypes.File, typeName, methodName string, isIface bool) error {
+	var old []string
+
+	if isIface {
+		old = op.extractInterfaceMethodReturns(file, typeName, methodName)
+	} else {
+		decl := op.findFunction(file, op.FunctionName)
+		if decl == nil {
+			return nil // collectConcreteChanges reports it
+		}
+
+		old = signatureOf(decl.Type).returns
+	}
+
+	sameType := func(a, b string) bool { return normalizeType(a) == normalizeType(b) }
+
+	for i := range slices.Backward(old) {
+		if slices.EqualFunc(slices.Delete(slices.Clone(old), i, i+1), op.NewReturns, sameType) {
+			op.RemovedReturnIndex = i
+			return nil
+		}
+	}
+
+	return fmt.Errorf("remove_return: returns must be the current %d results (%s) with exactly one removed", len(old), strings.Join(old, ", "))
+}
+
 // changedFuncs returns the functions whose signature changes: the target and,
 // with propagate, the interface methods and implementations that change with it.
 func (op *ChangeSignatureOperation) changedFuncs(
@@ -62,14 +90,8 @@ func (op *ChangeSignatureOperation) planReturns(
 
 	n := targets[0].Signature().Results().Len()
 
-	want := n + 1
-	if op.NewReturnPosition >= 0 && len(op.NewReturns) != want {
+	if op.NewReturnPosition >= 0 && len(op.NewReturns) != n+1 {
 		return 0, fmt.Errorf("add_return: returns must list the current %d results plus the added one, got %d", n, len(op.NewReturns))
-	}
-
-	want = n - 1
-	if op.RemovedReturnIndex >= 0 && len(op.NewReturns) != want {
-		return 0, fmt.Errorf("remove_return: returns must list the current %d results minus the last, got %d", n, len(op.NewReturns))
 	}
 
 	decls := buildFuncDeclIndex(ws)
@@ -158,11 +180,11 @@ func foldDeletes(f foldPlan, pos token.Pos) bool {
 }
 
 // namedResultsAfterChange returns the named results of decl with the change
-// applied: the added result is blank, the removed one is the last.
+// applied: the added result is blank.
 func (op *ChangeSignatureOperation) namedResultsAfterChange(decl *ast.FuncDecl) []Parameter {
 	results := op.extractNamedReturnParams(decl.Type)
 	if op.RemovedReturnIndex >= 0 {
-		return results[:len(results)-1]
+		return slices.Delete(results, op.RemovedReturnIndex, op.RemovedReturnIndex+1)
 	}
 
 	return append(results, Parameter{Name: "_", Type: op.NewReturns[op.NewReturnPosition]})
@@ -301,8 +323,8 @@ func (op *ChangeSignatureOperation) planReturnCall(
 	return true
 }
 
-// assignChange returns the change that adds a blank to, or drops the last
-// variable from, the left side of assign, whose right side is call. A `:=`
+// assignChange returns the change that adds a blank to, or drops the variable
+// of the removed result from, the left side of assign, whose right side is call. A `:=`
 // left with no new variable becomes `=`.
 func (op *ChangeSignatureOperation) assignChange(assign *ast.AssignStmt, call *ast.CallExpr, info *gotypes.Info, content []byte, off func(token.Pos) int, name string) pkgtypes.Change {
 	last := assign.Lhs[len(assign.Lhs)-1]
@@ -321,17 +343,23 @@ func (op *ChangeSignatureOperation) assignChange(assign *ast.AssignStmt, call *a
 		}
 	}
 
-	change := pkgtypes.Change{
-		Start: off(assign.Lhs[len(assign.Lhs)-2].End()), End: off(last.End()),
-		Description: fmt.Sprintf("Update assignment LHS for call to %s", name),
+	i := op.RemovedReturnIndex
+	change := pkgtypes.Change{Description: fmt.Sprintf("Update assignment LHS for call to %s", name)}
+	after := "" // what stays of the left side after the removed variable
+
+	if i == len(assign.Lhs)-1 {
+		change.Start, change.End = off(assign.Lhs[i-1].End()), off(last.End())
+	} else {
+		change.Start, change.End = off(assign.Lhs[i].Pos()), off(assign.Lhs[i+1].Pos())
+		after = string(content[change.End:off(last.End())])
 	}
 
-	declares := slices.ContainsFunc(assign.Lhs[:len(assign.Lhs)-1], func(l ast.Expr) bool {
+	declares := slices.ContainsFunc(assign.Lhs, func(l ast.Expr) bool {
 		id, ok := l.(*ast.Ident)
-		return ok && id.Name != "_" && info.Defs[id] != nil
+		return ok && l != assign.Lhs[i] && id.Name != "_" && info.Defs[id] != nil
 	})
 	if assign.Tok == token.DEFINE && !declares {
-		change.End, change.NewText = off(assign.TokPos)+len(token.DEFINE.String()), " ="
+		change.End, change.NewText = off(assign.TokPos)+len(token.DEFINE.String()), after+" ="
 	}
 
 	return change
