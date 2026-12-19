@@ -66,6 +66,11 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 	}
 	defer e.endRun(run)
 
+	err = run.requirePackage(views)
+	if err != nil {
+		return nil, fmt.Errorf("always nil errors across configs: %w", err)
+	}
+
 	for _, v := range views {
 		err := run.visit(v)
 		if err != nil {

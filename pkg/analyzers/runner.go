@@ -42,10 +42,11 @@ func WithModule(m *module.Module) Option {
 
 // Run executes an analyzer against workspace packages and returns its typed result
 // plus any diagnostics reported. If pkgFilter is non-empty, only the matching
-// package is reported on; otherwise all packages are. An analyzer that uses
-// facts also runs, unreported, on the workspace packages the filtered package
-// imports, so their facts exist. An analyzer that requires module.Analyzer also
-// needs WithModule. A panic in an analyzer is returned as an error.
+// package is reported on, and it is an error if there is none; otherwise all
+// packages are. An analyzer that uses facts also runs, unreported, on the
+// workspace packages the filtered package imports, so their facts exist. An
+// analyzer that requires module.Analyzer also needs WithModule. A panic in an
+// analyzer is returned as an error.
 func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...Option) (*RunResult, error) {
 	var packages []*wstypes.Package
 
@@ -54,7 +55,7 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 
 		pkg, ok := ws.Packages[resolved]
 		if !ok {
-			return &RunResult{}, nil
+			return nil, fmt.Errorf("package %q is not in the workspace, or has no files in its default build configuration", pkgFilter)
 		}
 
 		packages = []*wstypes.Package{pkg}

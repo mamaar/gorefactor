@@ -75,6 +75,24 @@ func (r *detectRun) signatureRefusal(key declKey, function, file, sig string) st
 		function, file, sig, slices.Min(others))
 }
 
+// requirePackage returns an error when packages are asked for and no view
+// holds one of them.
+func (r *detectRun) requirePackage(views []*analysis.View) error {
+	if len(r.packages) == 0 {
+		return nil
+	}
+
+	for _, v := range views {
+		for _, pkg := range v.Workspace.Packages {
+			if r.wanted(pkg) {
+				return nil
+			}
+		}
+	}
+
+	return fmt.Errorf("package %q is not in the workspace", r.packages[0])
+}
+
 func (r *detectRun) wanted(pkg *types.Package) bool {
 	return len(r.packages) == 0 ||
 		slices.Contains(r.packages, pkg.ImportPath) || slices.Contains(r.packages, pkg.Path)

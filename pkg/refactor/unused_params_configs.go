@@ -72,6 +72,11 @@ func (e *DefaultEngine) UnusedParamsAcrossConfigs(req UnusedParamsRequest) (*Unu
 	}
 	defer e.endRun(run)
 
+	err = run.requirePackage(views)
+	if err != nil {
+		return nil, fmt.Errorf("unused params across configs: %w", err)
+	}
+
 	for _, v := range views {
 		err := run.visit(v)
 		if err != nil {

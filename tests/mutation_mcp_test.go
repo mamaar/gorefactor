@@ -89,6 +89,11 @@ func TestMutation_RunReportIgnore(t *testing.T) {
 		t.Errorf("report = %v", report)
 	}
 
+	unknown := callTool(t, sess, "mutation_report", map[string]any{"package": "nosuch"})
+	if !unknown.IsError || !strings.Contains(errText(unknown), `"nosuch"`) {
+		t.Errorf("mutation_report of an unknown package = %s, want an error naming it", errText(unknown))
+	}
+
 	uncovered := callJSON(t, sess, "mutation_report", map[string]any{"status": "uncovered", "limit": 10})
 	if !strings.Contains(fmt.Sprint(uncovered["mutants"]), "Unused") || strings.Contains(fmt.Sprint(uncovered["mutants"]), "Max") {
 		t.Errorf("uncovered = %v, want only Unused", uncovered)

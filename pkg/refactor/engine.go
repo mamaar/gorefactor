@@ -1010,8 +1010,7 @@ func ensureTypeChecked(parser *analysis.GoParser, ws *types.Workspace) {
 //
 // An empty pkgPath falls back to the whole-workspace behavior of
 // EnsureTypeChecked. If pkgPath cannot be resolved to a known package, this is
-// a no-op: the subsequent analyzers.Run call already returns an empty result
-// for an unknown package filter, so there is nothing useful to type-check.
+// a no-op: the subsequent analyzers.Run call returns the error.
 func (e *DefaultEngine) EnsureTypeCheckedPackage(ws *types.Workspace, pkgPath string) {
 	parser := e.parserFor(ws)
 	if parser == nil {

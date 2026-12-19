@@ -427,7 +427,7 @@ func reportMutants(state *MCPServer, job *mutationJob, in MutationReportInput) (
 		return nil, fmt.Errorf("unknown status %q, want one of %q", in.Status, valid)
 	}
 
-	importPath := in.Package
+	importPath, known := in.Package, in.Package == ""
 
 	if in.Package != "" {
 		unlock := state.readLock()
@@ -435,7 +435,7 @@ func reportMutants(state *MCPServer, job *mutationJob, in MutationReportInput) (
 
 		ws, err := state.GetWorkspace()
 		if err == nil && ws.Packages[types.ResolvePackagePath(ws, in.Package)] != nil {
-			importPath = ws.Packages[types.ResolvePackagePath(ws, in.Package)].ImportPath
+			importPath, known = ws.Packages[types.ResolvePackagePath(ws, in.Package)].ImportPath, true
 		}
 
 		unlock()
@@ -443,6 +443,10 @@ func reportMutants(state *MCPServer, job *mutationJob, in MutationReportInput) (
 
 	finished := job.done()
 	report := job.run.Report()
+
+	if !known && !slices.ContainsFunc(report.Results, func(r mutation.Result) bool { return r.Package == importPath }) {
+		return nil, fmt.Errorf("package %q is not in the workspace or among the mutants of %s", in.Package, job.id)
+	}
 
 	var found []mutation.Result
 

@@ -383,11 +383,6 @@ func Run() { lib.F(1) }
 
 		checkShape(t, findVariadic(t, out, "lib.go", "F"), variadicJSON{CallSites: 1, OneArg: 1})
 	}
-
-	out := callVariadics(t, map[string]any{"package": "nosuch"}, files())
-	if len(out.Variadics) != 0 {
-		t.Errorf("unknown package listed %v", variadicNames(out))
-	}
 }
 
 func TestVariadics_EachLinkOfAMethodChainCounts(t *testing.T) {
