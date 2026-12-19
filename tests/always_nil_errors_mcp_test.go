@@ -24,8 +24,9 @@ type alwaysNilJSON struct {
 }
 
 type alwaysNilReportJSON struct {
-	Funcs      []alwaysNilJSON `json:"always_nil_errors"`
-	TotalCount int             `json:"total_count"`
+	Funcs      []alwaysNilJSON   `json:"always_nil_errors"`
+	TotalCount int               `json:"total_count"`
+	Uncovered  []json.RawMessage `json:"uncovered_files"`
 }
 
 // detectAlwaysNil runs detect_always_nil_errors on an open session.

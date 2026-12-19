@@ -381,7 +381,7 @@ func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace,
 	})
 
 	addressed := addressedIdents(info, d.Decl.Body)
-	redefined := redefinitionOf(info, d.Decl.Body, result, op.RemovedReturnIndex, lost)
+	redefined, retyped := redefinitionOf(info, d.Decl.Body, result, op.RemovedReturnIndex, lost)
 	inLiteral := make(map[*ast.Ident]bool)
 
 	ast.Inspect(d.Decl.Body, func(x ast.Node) bool {
@@ -413,6 +413,12 @@ func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace,
 			return true
 		}
 
+		if retyped != nil && slices.Contains(retyped.Lhs, ast.Expr(id)) {
+			op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and this := would declare it with another type", d.Decl.Name.Name, result.Name()))
+
+			return true
+		}
+
 		// A closure may run after the return, where it sees the returned value.
 		if redefined != nil && !inLiteral[id] && (id.Pos() >= redefined.End() || slices.Contains(redefined.Lhs, ast.Expr(id))) {
 			return true
@@ -439,7 +445,7 @@ func addressedIdents(info *gotypes.Info, body *ast.BlockStmt) map[*ast.Ident]boo
 				operand = n.X
 			}
 		case *ast.SliceExpr:
-			if _, ok := info.TypeOf(n.X).Underlying().(*gotypes.Array); ok {
+			if isArray(info, n.X) {
 				operand = n.X
 			}
 		case *ast.SelectorExpr:
@@ -465,6 +471,19 @@ func addressedIdents(info *gotypes.Info, body *ast.BlockStmt) map[*ast.Ident]boo
 	return out
 }
 
+// isArray reports whether e has an array type. An expression without a type
+// (cgo, a missing import) is not an array.
+func isArray(info *gotypes.Info, e ast.Expr) bool {
+	t := info.TypeOf(e)
+	if t == nil {
+		return false
+	}
+
+	_, ok := t.Underlying().(*gotypes.Array)
+
+	return ok
+}
+
 // variableOf returns the identifier of the variable that e is a part of, or
 // nil when e is not stored in one: not through a pointer or a slice.
 func variableOf(info *gotypes.Info, e ast.Expr) *ast.Ident {
@@ -480,7 +499,7 @@ func variableOf(info *gotypes.Info, e ast.Expr) *ast.Ident {
 
 			e = x.X
 		case *ast.IndexExpr:
-			if _, ok := info.TypeOf(x.X).Underlying().(*gotypes.Array); !ok {
+			if !isArray(info, x.X) {
 				return nil
 			}
 
@@ -495,10 +514,11 @@ func variableOf(info *gotypes.Info, e ast.Expr) *ast.Ident {
 // assigns the named result, survives the change and gives the result its own
 // type, or nil. Once the result is gone that `:=` declares the variable; a
 // `:=` that is a call losing the result does not. It is nil in a body with a
-// goto, which can reach a use before the declaration.
-func redefinitionOf(info *gotypes.Info, body *ast.BlockStmt, result *gotypes.Var, idx int, lost map[*ast.AssignStmt]bool) *ast.AssignStmt {
+// goto, which can reach a use before the declaration. retyped is the `:=` that
+// would give the result another type.
+func redefinitionOf(info *gotypes.Info, body *ast.BlockStmt, result *gotypes.Var, idx int, lost map[*ast.AssignStmt]bool) (redefined, retyped *ast.AssignStmt) {
 	if stmtfacts.HasGoto(body.List) {
-		return nil
+		return nil, nil
 	}
 
 	for _, stmt := range body.List {
@@ -514,14 +534,14 @@ func redefinitionOf(info *gotypes.Info, body *ast.BlockStmt, result *gotypes.Var
 			}
 
 			if defineKeepsType(info, assign, result) {
-				return assign
+				return assign, nil
 			}
 
-			return nil
+			return nil, assign
 		}
 	}
 
-	return nil
+	return nil, nil
 }
 
 // finalReturnSpan returns the span to delete for ret when it is the last
@@ -810,7 +830,8 @@ func declaredResultFold(info *gotypes.Info, site analysis.CallSite, assign *ast.
 		}
 	}
 
-	declares := next != nil && next.Tok == token.DEFINE && defineKeepsType(info, next, obj)
+	defines := next != nil && next.Tok == token.DEFINE
+	declares := defines && defineKeepsType(info, next, obj)
 
 	var rest []returnRefusal
 
@@ -822,6 +843,9 @@ func declaredResultFold(info *gotypes.Info, site analysis.CallSite, assign *ast.
 		}
 
 		assigned := returnRefusal{Pos: u.Pos, Reason: fmt.Sprintf("%s is assigned here, so it does not hold only the result being removed", obj.Name())}
+		if defines && !declares && w == next {
+			assigned.Reason = fmt.Sprintf("this := would declare %s with another type than the result being removed", obj.Name())
+		}
 
 		switch {
 		case w != nil && loses(w):
@@ -855,17 +879,7 @@ func defineKeepsType(info *gotypes.Info, kill *ast.AssignStmt, obj gotypes.Objec
 			continue
 		}
 
-		var t gotypes.Type
-
-		switch {
-		case len(kill.Rhs) == len(kill.Lhs):
-			t = declaredType(info, kill.Rhs[i])
-		case len(kill.Rhs) == 1:
-			tuple, ok := info.TypeOf(kill.Rhs[0]).(*gotypes.Tuple)
-			if ok && i < tuple.Len() {
-				t = tuple.At(i).Type()
-			}
-		}
+		t := declaredType(info, kill, i, obj.Pkg())
 
 		return t != nil && gotypes.Identical(t, obj.Type())
 	}
@@ -873,87 +887,46 @@ func defineKeepsType(info *gotypes.Info, kill *ast.AssignStmt, obj gotypes.Objec
 	return false
 }
 
-// declaredType returns the type `v := e` gives v, or nil when it cannot tell.
-// Info records an untyped e at the type of the variable it is assigned to, so
-// its default type is found from e itself.
-func declaredType(info *gotypes.Info, e ast.Expr) gotypes.Type {
-	kind, known := untypedKind(info, e)
+// declaredType returns the type kill gives its i-th variable when it declares
+// it, or nil when it cannot tell. Info records an untyped right side at the
+// type of the variable it is assigned to, so a value is checked again on its own.
+func declaredType(info *gotypes.Info, kill *ast.AssignStmt, i int, pkg *gotypes.Package) gotypes.Type {
+	if len(kill.Rhs) == len(kill.Lhs) {
+		return defaultTypeOf(pkg, kill.Pos(), kill.Rhs[i])
+	}
 
-	switch {
-	case !known:
+	if len(kill.Rhs) != 1 {
 		return nil
-	case kind == nil:
-		return info.TypeOf(e)
 	}
 
-	return gotypes.Default(kind)
+	call, ok := ast.Unparen(kill.Rhs[0]).(*ast.CallExpr)
+	if !ok && i == 1 {
+		return gotypes.Typ[gotypes.Bool] // v, ok := m[k], x.(T) or <-c
+	}
+
+	if !ok {
+		return defaultTypeOf(pkg, kill.Pos(), kill.Rhs[0])
+	}
+
+	tuple, ok := info.TypeOf(call).(*gotypes.Tuple)
+	if !ok || i >= tuple.Len() {
+		return nil
+	}
+
+	return tuple.At(i).Type()
 }
 
-// untypedKind returns the untyped type of e, nil when e is typed. It reports
-// false for an expression it cannot classify.
-func untypedKind(info *gotypes.Info, e ast.Expr) (kind *gotypes.Basic, known bool) {
-	switch e := ast.Unparen(e).(type) {
-	case *ast.BasicLit:
-		return map[token.Token]*gotypes.Basic{
-			token.INT: gotypes.Typ[gotypes.UntypedInt], token.FLOAT: gotypes.Typ[gotypes.UntypedFloat],
-			token.IMAG: gotypes.Typ[gotypes.UntypedComplex], token.CHAR: gotypes.Typ[gotypes.UntypedRune],
-			token.STRING: gotypes.Typ[gotypes.UntypedString],
-		}[e.Kind], true
-	case *ast.Ident:
-		return untypedKindOfName(info, e)
-	case *ast.SelectorExpr:
-		return untypedKindOfName(info, e.Sel)
-	case *ast.UnaryExpr:
-		if e.Op == token.AND || e.Op == token.ARROW {
-			return nil, true
-		}
+// defaultTypeOf returns the type `v := e` gives v for an e written at pos, or
+// nil when e does not type-check there.
+func defaultTypeOf(pkg *gotypes.Package, pos token.Pos, e ast.Expr) gotypes.Type {
+	own := &gotypes.Info{Types: make(map[ast.Expr]gotypes.TypeAndValue)}
 
-		return untypedKind(info, e.X)
-	case *ast.BinaryExpr:
-		return untypedKindOfBinary(info, e)
-	case *ast.CallExpr:
-		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
-		if ok && slices.Contains([]string{"real", "imag", "complex", "min", "max"}, id.Name) && info.Uses[id] == gotypes.Universe.Lookup(id.Name) {
-			return nil, false
-		}
+	err := gotypes.CheckExpr(token.NewFileSet(), pkg, pos, e, own)
+	if err != nil || own.TypeOf(e) == nil {
+		return nil
 	}
 
-	return nil, true
-}
-
-func untypedKindOfName(info *gotypes.Info, id *ast.Ident) (*gotypes.Basic, bool) {
-	switch obj := info.Uses[id].(type) {
-	case *gotypes.Nil:
-		return nil, false
-	case *gotypes.Const:
-		b, ok := obj.Type().(*gotypes.Basic)
-		if ok && b.Info()&gotypes.IsUntyped != 0 {
-			return b, true
-		}
-	}
-
-	return nil, true
-}
-
-func untypedKindOfBinary(info *gotypes.Info, e *ast.BinaryExpr) (*gotypes.Basic, bool) {
-	switch e.Op {
-	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-		return gotypes.Typ[gotypes.UntypedBool], true
-	}
-
-	x, okX := untypedKind(info, e.X)
-	y, okY := untypedKind(info, e.Y)
-
-	switch {
-	case e.Op == token.SHL || e.Op == token.SHR:
-		return nil, x == nil && okX // an untyped shifted value has a type of its own
-	case !okX || !okY:
-		return nil, false
-	case x == nil || y == nil:
-		return nil, true
-	}
-
-	return gotypes.Typ[max(x.Kind(), y.Kind())], true
+	return gotypes.Default(own.TypeOf(e))
 }
 
 // reassignedResultFold plans the removal of obj, a variable of the calling

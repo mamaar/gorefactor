@@ -97,6 +97,8 @@ func (e *DefaultEngine) visitAlwaysNil(run *alwaysNilRun) ([]*analysis.View, err
 		}
 	}
 
+	run.head = run.header(views)
+
 	return views, nil
 }
 
@@ -286,7 +288,10 @@ type alwaysNilRun struct {
 	// closures caches methodClosures by method name.
 	closures map[string][][]types.SymbolKey
 	// calls is keyed by Lparen, which every link of a method chain shares.
-	calls  map[declKey]map[token.Pos]bool
+	calls map[declKey]map[token.Pos]bool
+	// head is taken before endRun releases the views: afterwards the packages
+	// they planned in no longer count as type-checked.
+	head   DetectHeader
 	logger *slog.Logger
 }
 
@@ -509,7 +514,7 @@ func (r *alwaysNilRun) add(v *analysis.View, fn *gotypes.Func, decl *funcDecl, k
 }
 
 func (r *alwaysNilRun) report(views []*analysis.View) *AlwaysNilErrorsReport {
-	out := &AlwaysNilErrorsReport{DetectHeader: r.header(views)}
+	out := &AlwaysNilErrorsReport{DetectHeader: r.head}
 	for site, d := range r.decls {
 		if r.nilViews[d.key] != r.declViews[d.key] {
 			continue // some configuration returns a non-nil error
