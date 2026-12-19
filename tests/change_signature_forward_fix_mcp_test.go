@@ -196,7 +196,7 @@ func TestChangeSignature_RemoveReturnRewritesForwardersWithAResultList(t *testin
 		"grouped names": {
 			files: map[string]string{"p/f.go": "package p\n\nfunc f() (int, int, error) { return 1, 2, nil }\n", "p/w.go": "package p\n\nfunc W() (a, b int, err error) { return f() }\n"},
 			fn:    "f", keep: []string{"int", "int"},
-			want: map[string]string{"p/w.go": "func W() (a int, b int) { return f() }"},
+			want: map[string]string{"p/w.go": "func W() (a, b int) { return f() }"},
 		},
 		"implementation of a three-result interface": {
 			files: map[string]string{

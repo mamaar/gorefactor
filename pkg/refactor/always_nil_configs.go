@@ -61,6 +61,19 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 		logger:     e.logger,
 	}
 
+	views, err := e.visitAlwaysNil(run)
+	if err != nil {
+		return nil, err
+	}
+
+	run.confirmAcrossConfigs(e, views)
+
+	return run.report(views), nil
+}
+
+// visitAlwaysNil gathers what run needs from every view, judging each
+// finding in the view it is found in.
+func (e *DefaultEngine) visitAlwaysNil(run *alwaysNilRun) ([]*analysis.View, error) {
 	views, err := e.beginRun(run)
 	if err != nil {
 		return nil, fmt.Errorf("always nil errors across configs: %w", err)
@@ -79,7 +92,57 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 		}
 	}
 
-	return run.report(views), nil
+	return views, nil
+}
+
+// confirmAcrossConfigs plans each finding that looks fixable the way
+// change_signature does, under every configuration, which sees what the
+// views' own judgements cannot: declarations in other configurations that
+// change with it. A refusal replaces the finding's verdict.
+func (r *alwaysNilRun) confirmAcrossConfigs(e *DefaultEngine, views []*analysis.View) {
+	if len(views) < 2 {
+		return
+	}
+
+	for _, d := range r.decls {
+		if d.Reason != "" || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" {
+			continue
+		}
+
+		plan, err := e.ChangeSignatureAcrossConfigs(ChangeSignatureRequest{
+			FunctionName: d.key.displayName(), SourceFile: d.File, Subcommand: "remove_return",
+			NewReturns: d.keep, PropagateToInterface: d.Propagate,
+		})
+		if err == nil {
+			err = GeneratedFileEdits(plan.Changes)
+		}
+
+		if err == nil {
+			d.Reason = typeErrorsOf(plan)
+		} else {
+			d.Reason = err.Error()
+		}
+	}
+}
+
+// typeErrorsOf returns why plan, which change_signature made, cannot be
+// applied: the type errors it introduces or that it is unverified.
+func typeErrorsOf(plan *types.RefactoringPlan) string {
+	if plan.Impact != nil {
+		for _, issue := range plan.Impact.PotentialIssues {
+			if issue.Severity == types.Error {
+				return issue.Description
+			}
+		}
+	}
+
+	for _, s := range plan.SkippedSites {
+		if s.File == "" {
+			return s.Reason
+		}
+	}
+
+	return ""
 }
 
 // alwaysNilDecl is a declaration that returns nil in some view.
@@ -87,6 +150,7 @@ type alwaysNilDecl struct {
 	AlwaysNilErrorFinding
 	key   declKey
 	shape string
+	keep  []string // the result types left when the last is removed
 }
 
 // alwaysNilRun gathers the always-nil declarations and the calls of each view.
@@ -257,7 +321,8 @@ func (r *alwaysNilRun) add(v *analysis.View, fn *gotypes.Func, decl *funcDecl, k
 	d := r.decls[site]
 	if d == nil {
 		pos := v.Workspace.FileSet.Position(fn.Pos())
-		d = &alwaysNilDecl{key: key, shape: declShape(decl)}
+		returns := signatureOf(decl.Decl.Type).returns
+		d = &alwaysNilDecl{key: key, shape: declShape(decl), keep: returns[:len(returns)-1]}
 		d.Function, d.Signature = key.displayName(), funcSignature(fn)
 		d.File, d.Line, d.Column = decl.File.Path, pos.Line, pos.Column
 		r.decls[site] = d

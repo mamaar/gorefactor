@@ -154,9 +154,17 @@ type ChangeSignatureOperation struct {
 	forwarded      map[*ast.FuncDecl]bool   // declarations changed only because they forward a removed result
 	forwardRefused bool                     // a forwarding return was refused for lack of propagate
 	forwardedKeys  []pkgtypes.SymbolKey     // declarations in forwarded, by key
-	// forwardedLinked is set when every declaration this operation changes is
-	// changed because a declaration forwards a removed result in another build configuration.
-	forwardedLinked bool
+	// named holds the keys of the declarations changed as requested: the target
+	// and its interface methods and implementations. They keep the rules of the
+	// request even where they also forward.
+	named pkgtypes.SymbolKeySet
+	// namedElsewhere and forwardedElsewhere hold the keys other build
+	// configurations changed as requested, or because they forward a removed result.
+	namedElsewhere, forwardedElsewhere pkgtypes.SymbolKeySet
+	// forwardedSeed is set when the target is a declaration changed because it
+	// forwards a removed result in another build configuration; RemovedReturnIndex
+	// is then given.
+	forwardedSeed bool
 }
 
 // AlteredDecl is a declaration whose signature a ChangeSignatureOperation rewrites.
@@ -469,6 +477,8 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 		}
 
 		if op.RemovedReturnIndex >= 0 {
+			op.markNamed()
+
 			targets, err = op.withForwarders(ws, idx, targets, plan)
 			if err != nil {
 				return nil, err

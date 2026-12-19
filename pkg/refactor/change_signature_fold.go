@@ -67,6 +67,16 @@ func foldErrorReads(info *gotypes.Info, site analysis.CallSite, assign *ast.Assi
 		return foldPlan{Refusals: uses}
 	}
 
+	if given := resultTypeAt(info, site.Call, idx); !gotypes.IsInterface(given) {
+		for i, r := range uses {
+			if r.Read != nil {
+				uses[i].Reason = fmt.Sprintf("%s is an interface and the removed result is a %s, which is never nil there, so this check cannot be folded", obj.Name(), given)
+			}
+		}
+
+		return foldPlan{Refusals: uses}
+	}
+
 	f := &errFold{info: info, obj: obj, assign: assign, idx: idx, promoted: map[*ast.IfStmt]bool{}, gone: map[*ast.IfStmt]bool{}}
 	ifs := map[token.Pos]inspector.Cursor{}
 	var stray []returnRefusal
@@ -98,6 +108,16 @@ func foldErrorReads(info *gotypes.Info, site analysis.CallSite, assign *ast.Assi
 	f.checkLastLabelUses(site)
 
 	return foldPlan{Edits: mergeTouching(f.edits), Dropped: f.dropped, Refusals: f.refuse}
+}
+
+// resultTypeAt returns the type of result idx of call.
+func resultTypeAt(info *gotypes.Info, call *ast.CallExpr, idx int) gotypes.Type {
+	tuple, ok := info.TypeOf(call).(*gotypes.Tuple)
+	if !ok {
+		return info.TypeOf(call)
+	}
+
+	return tuple.At(idx).Type()
 }
 
 // nilCheckIf returns the if whose condition holds the nil comparison that

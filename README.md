@@ -178,7 +178,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 | `detect_environment_booleans` | Find environment variable boolean patterns |
 | `detect_variadics` | Find variadic functions, methods and interface methods, counting how many calls pass zero, one or many variadic arguments or spread a slice, across all build configurations; a variadic with `zero_args == call_sites` can be removed with `change_signature remove_param` |
 | `detect_unused_params` | Find parameters no body reads, across all build configurations, with the call-site count and whether `change_signature remove_param` accepts removing each (`fixable`, with the `reason` when not, and `propagate` when it needs `propagate`, also for a function whose call another function returns whole); exported functions may still be called from outside the workspace |
-| `detect_always_nil_errors` | Find functions whose last `error` result is nil on every return, across all build configurations, with the call-site count and whether `change_signature remove_return` accepts removing the result (`fixable`, with the `reason` when not, and `propagate` when it needs `propagate`); exported functions may still be called from outside the workspace |
+| `detect_always_nil_errors` | Find functions whose last `error` result is nil on every return, across all build configurations, with the call-site count and whether `change_signature remove_return` accepts removing the result, planned under every build configuration (`fixable`, with the `reason` when not, and `propagate` when it needs `propagate`); exported functions may still be called from outside the workspace |
 
 ### Import Management
 

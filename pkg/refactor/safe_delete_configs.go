@@ -233,7 +233,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	}
 
 	if len(keys) > 0 || hasInterfaceMethod {
-		p.recordTypeErrors(v, plan, p.verifyAlso(v, plan, packagesLosingMethods(ws, targets)))
+		p.recordTypeErrors(v, plan, p.verify(v, plan, packagesLosingMethods(ws, targets)...))
 	}
 
 	op.dropAnalysis()

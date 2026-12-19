@@ -104,20 +104,6 @@ func assertionUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 	return out
 }
 
-// verifyAlso is verify that also checks the packages in also.
-func (p *planTypeChecks) verifyAlso(v *analysis.View, plan *types.RefactoringPlan, also []*types.Package) *TypeCheckResult {
-	check := viewTypeCheck{view: v, result: verifyWithoutUnused(v, plan, also...)}
-
-	i := slices.IndexFunc(p.checks, func(c viewTypeCheck) bool { return c.view == v })
-	if i < 0 {
-		p.checks = append(p.checks, check)
-	} else {
-		p.checks[i] = check
-	}
-
-	return check.result
-}
-
 // packagesLosingMethods returns the packages that declare an interface method
 // among targets and every workspace package that depends on one of them, which
 // can break without naming the method.

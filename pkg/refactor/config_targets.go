@@ -193,10 +193,16 @@ type signatureStrategy interface {
 	complete(r *signatureRun)
 }
 
+// targetRanker is a signatureStrategy that plans some linked declarations
+// before others: a lower rank first.
+type targetRanker interface {
+	rank(key types.SymbolKey) int
+}
+
 // planVerifier is a signatureStrategy that checks each view's plan before the
 // view's type information is released.
 type planVerifier interface {
-	verify(v *analysis.View, plan *types.RefactoringPlan)
+	verify(v *analysis.View, plan *types.RefactoringPlan, also ...*types.Package) *TypeCheckResult
 }
 
 // planSignatureView plans the requested function and the linked declarations
@@ -219,6 +225,12 @@ func planSignatureView(c *viewIndexes, s signatureStrategy, v *analysis.View, li
 	}
 
 	targets := linkedFuncTargets(decls, linked)
+
+	ranker, ok := s.(targetRanker)
+	if ok {
+		slices.SortStableFunc(targets, func(a, b funcTarget) int { return ranker.rank(a.key) - ranker.rank(b.key) })
+	}
+
 	if requested != nil {
 		targets = append([]funcTarget{*requested}, targets...)
 	}

@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"go/ast"
@@ -25,6 +26,10 @@ func (op *ChangeSignatureOperation) changesReturns() bool {
 // planRemoveReturn finds the result of the target that NewReturns lacks. Of
 // equal neighbours it is the last.
 func (op *ChangeSignatureOperation) planRemoveReturn(file *pkgtypes.File, typeName, methodName string, isIface bool) error {
+	if op.forwardedSeed {
+		return nil // the planner gave the index of the result that the forwarded declaration shares
+	}
+
 	var old []string
 
 	if isIface {
@@ -79,6 +84,25 @@ func (op *ChangeSignatureOperation) changedFuncs(
 	return append([]*gotypes.Func{target}, members...), nil
 }
 
+// markNamed records the declarations the request itself changes, before the
+// forwarders of the change are added.
+func (op *ChangeSignatureOperation) markNamed() {
+	op.named = op.namedElsewhere.Clone()
+
+	for _, d := range op.altered {
+		if op.forwardedSeed {
+			op.forwardedKeys = append(op.forwardedKeys, d.Key)
+		} else {
+			op.named[d.Key] = struct{}{}
+		}
+	}
+}
+
+// declKeyOf returns the key of the function declaration d.
+func declKeyOf(d *funcDecl) pkgtypes.SymbolKey {
+	return pkgtypes.SymbolKey{PkgPath: d.Pkg.ImportPath, Recv: receiverTypeName(d.Decl), Name: d.Decl.Name.Name}
+}
+
 // planReturns rewrites the return statements of each target and the calls to
 // it, and records every site it cannot rewrite as a refusal. It returns the
 // number of call sites it rewrote.
@@ -119,7 +143,7 @@ func (op *ChangeSignatureOperation) planReturns(
 	for _, t := range targets {
 		d := decls[canonicalFunc(t)]
 		if d != nil && d.Decl != nil {
-			op.planReturnBody(ws, d, n, plan, func(p token.Pos) bool {
+			op.planReturnBody(ws, d, n, lost, plan, func(p token.Pos) bool {
 				return slices.ContainsFunc(live, func(c plannedCall) bool { return c.site.File == d.File && foldDeletes(c.fold, p) })
 			})
 		}
@@ -238,7 +262,7 @@ func (op *ChangeSignatureOperation) namedResultsAfterChange(decl *ast.FuncDecl) 
 // planReturnBody rewrites the return statements of d, a function with n results,
 // and refuses the ones it cannot. It leaves those at positions that dropped
 // reports deleted, by the fold of a call.
-func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *funcDecl, n int, plan *pkgtypes.RefactoringPlan, dropped func(token.Pos) bool) {
+func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *funcDecl, n int, lost map[*ast.AssignStmt]bool, plan *pkgtypes.RefactoringPlan, dropped func(token.Pos) bool) {
 	if d.Decl.Body == nil {
 		return
 	}
@@ -254,10 +278,11 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 	losesError := false
 
 	if op.RemovedReturnIndex >= 0 {
-		op.refuseUsedResultName(ws, d)
+		op.refuseUsedResultName(ws, d, n, lost, dropped)
 	}
 
-	if op.forwarded[d.Decl] || op.forwardedLinked {
+	key := declKeyOf(d)
+	if !op.named.Has(key) && (op.forwarded[d.Decl] || op.forwardedSeed || op.forwardedElsewhere.Has(key)) {
 		fn, ok := info.Defs[d.Decl.Name].(*gotypes.Func)
 		losesError = ok && gotypes.AssignableTo(fn.Signature().Results().At(op.RemovedReturnIndex).Type(), errorType)
 	}
@@ -304,9 +329,9 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 		newText := strings.TrimSpace("return " + strings.Join(values, ", "))
 
 		if len(values) == 0 {
-			from, ok := finalReturnSpan(ws.FileSet, content, d.Decl.Body, ret)
+			from, to, ok := finalReturnSpan(ws.FileSet, content, d.Decl.Body, ret)
 			if ok {
-				start, newText = from, ""
+				start, end, newText = from, to, ""
 			}
 		}
 
@@ -323,44 +348,74 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 }
 
 // refuseUsedResultName refuses d when the result being removed is named and the
-// body reads or writes the name: the use would have nothing to refer to.
-func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace, d *funcDecl) {
+// body still reads or writes the name after the rewrite: the use would have
+// nothing to refer to. A use the rewrite deletes is none: the value in the
+// dropped slot of a return, the variable of a call that loses its result, the
+// source a fold deletes.
+func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace, d *funcDecl, n int, lost map[*ast.AssignStmt]bool, dropped func(token.Pos) bool) {
 	info := d.Pkg.TypesInfo
-	first := 0
 
-	for _, field := range listOf(d.Decl.Type.Results) {
-		count := max(len(field.Names), 1)
-		if op.RemovedReturnIndex >= first+count {
-			first += count
-			continue
-		}
-
-		if len(field.Names) == 0 {
-			return
-		}
-
-		name := field.Names[op.RemovedReturnIndex-first]
-
-		ast.Inspect(d.Decl.Body, func(n ast.Node) bool {
-			id, ok := n.(*ast.Ident)
-			if ok && info.Uses[id] != nil && info.Uses[id] == info.Defs[name] {
-				op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and uses it here, so the use would have nothing to refer to", d.Decl.Name.Name, name.Name))
-			}
-
-			return true
-		})
-
+	fn, ok := info.Defs[d.Decl.Name].(*gotypes.Func)
+	if !ok {
 		return
 	}
+
+	result := fn.Signature().Results().At(op.RemovedReturnIndex)
+	if result.Name() == "" {
+		return
+	}
+
+	gone := make(map[*ast.Ident]bool)
+
+	walkBodyForReturnStmts(d.Decl.Body, func(ret *ast.ReturnStmt) {
+		if !op.forwards[ret] && len(ret.Results) == n {
+			ast.Inspect(ret.Results[op.RemovedReturnIndex], func(x ast.Node) bool {
+				if id, ok := x.(*ast.Ident); ok {
+					gone[id] = true
+				}
+
+				return true
+			})
+		}
+	})
+
+	ast.Inspect(d.Decl.Body, func(x ast.Node) bool {
+		assign, ok := x.(*ast.AssignStmt)
+		if ok && lost[assign] && op.RemovedReturnIndex < len(assign.Lhs) {
+			if id, ok := assign.Lhs[op.RemovedReturnIndex].(*ast.Ident); ok {
+				gone[id] = true
+			}
+		}
+
+		id, ok := x.(*ast.Ident)
+		if ok && info.Uses[id] == result && !gone[id] && !dropped(id.Pos()) {
+			op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and uses it here, so the use would have nothing to refer to", d.Decl.Name.Name, result.Name()))
+		}
+
+		return true
+	})
 }
 
-// finalReturnSpan returns where to start deleting ret when it is the last
-// statement of body, together with the separator before it, so no redundant
-// trailing return is left. It declines when a comment sits in that separator or follows the return.
-func finalReturnSpan(fset *token.FileSet, content []byte, body *ast.BlockStmt, ret *ast.ReturnStmt) (int, bool) {
+// finalReturnSpan returns the span to delete for ret when it is the last
+// statement of body, so no redundant trailing return is left. It takes the
+// lines ret has to itself, which no edit of an earlier statement reaches, and
+// otherwise the separator before it. It declines when a comment sits in that
+// separator or follows the return.
+func finalReturnSpan(fset *token.FileSet, content []byte, body *ast.BlockStmt, ret *ast.ReturnStmt) (start, end int, ok bool) {
 	list := body.List
 	if list[len(list)-1] != ret {
-		return 0, false
+		return 0, 0, false
+	}
+
+	start, end = fset.Position(ret.Pos()).Offset, fset.Position(ret.End()).Offset
+
+	lines, lineEnd := wholeLines(content, start, end)
+	if lineEnd != end {
+		for lines > 1 && len(bytes.TrimSpace(content[blankLineStart(content, lines-1):lines])) == 0 {
+			lines = blankLineStart(content, lines-1)
+		}
+
+		return lines, lineEnd, true
 	}
 
 	prev := body.Lbrace + 1
@@ -369,11 +424,17 @@ func finalReturnSpan(fset *token.FileSet, content []byte, body *ast.BlockStmt, r
 	}
 
 	from := fset.Position(prev).Offset
-	gap := string(content[from:fset.Position(ret.Pos()).Offset])
-	rest, _, _ := strings.Cut(string(content[fset.Position(ret.End()).Offset:]), "\n")
+	gap := string(content[from:start])
+	rest, _, _ := strings.Cut(string(content[end:]), "\n")
 	rest = strings.TrimLeft(rest, " \t;")
 
-	return from, strings.Trim(gap, " \t\r\n;") == "" && !strings.HasPrefix(rest, "/")
+	return from, end, strings.Trim(gap, " \t\r\n;") == "" && !strings.HasPrefix(rest, "/")
+}
+
+// blankLineStart returns the offset of the start of the line that ends at the
+// line break content[nl].
+func blankLineStart(content []byte, nl int) int {
+	return bytes.LastIndexByte(content[:nl], '\n') + 1
 }
 
 // planReturnCall rewrites the call site of c and reports whether it did. A

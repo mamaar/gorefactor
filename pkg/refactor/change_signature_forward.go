@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -187,10 +188,9 @@ func (op *ChangeSignatureOperation) addResultChange(ws *pkgtypes.Workspace, d *f
 }
 
 // removedResultChange returns the change that drops the removed result from the
-// result list of ft, a function type declared in file. It leaves the rest of
-// the declaration as it is, so every way of changing a declaration agrees.
+// result list of ft, a function type declared in file. It keeps the source of
+// the results that stay, so every way of changing a declaration agrees.
 func (op *ChangeSignatureOperation) removedResultChange(ws *pkgtypes.Workspace, file *pkgtypes.File, ft *ast.FuncType, description string) pkgtypes.Change {
-	results := slices.Delete(op.extractNamedReturnParams(ft), op.RemovedReturnIndex, op.RemovedReturnIndex+1)
 	start, end := op.tokenPosToOffset(ws, ft.Params.End()), op.tokenPosToOffset(ws, ft.Results.End())
 
 	return pkgtypes.Change{
@@ -198,10 +198,83 @@ func (op *ChangeSignatureOperation) removedResultChange(ws *pkgtypes.Workspace, 
 		Start:       start,
 		End:         end,
 		OldText:     string(file.OriginalContent[start:end]),
-		NewText:     resultsText(results),
+		NewText:     op.resultsWithoutRemoved(ws, file.OriginalContent, ft, start, end),
 		Fragment:    true,
 		Description: description,
 	}
+}
+
+// resultsWithoutRemoved returns the source of ft's results, which span
+// content[start:end], without the removed one. A single result left unnamed is
+// written without parentheses.
+func (op *ChangeSignatureOperation) resultsWithoutRemoved(ws *pkgtypes.Workspace, content []byte, ft *ast.FuncType, start, end int) string {
+	off := func(p token.Pos) int { return op.tokenPosToOffset(ws, p) }
+	fields := ft.Results.List
+	field, name := resultSlot(fields, op.RemovedReturnIndex)
+
+	total := 0
+	for _, f := range fields {
+		total += max(len(f.Names), 1)
+	}
+
+	if total == 1 {
+		return ""
+	}
+
+	if total == 2 && len(fields) == 2 && len(fields[1-field].Names) == 0 {
+		other := fields[1-field].Type
+
+		return " " + string(content[off(other.Pos()):off(other.End())])
+	}
+
+	from, to := 0, 0
+
+	switch f := fields[field]; {
+	case len(f.Names) > 1 && name < len(f.Names)-1:
+		from, to = off(f.Names[name].Pos()), off(f.Names[name+1].Pos())
+	case len(f.Names) > 1:
+		from, to = off(f.Names[name-1].End()), off(f.Names[name].End())
+	case field < len(fields)-1:
+		from, to = off(f.Pos()), off(fields[field+1].Pos())
+	default:
+		from, to = lastResultSpan(content, off(fields[field-1].End()), off(f.Pos()), off(f.End()))
+	}
+
+	return string(content[start:from]) + string(content[to:end])
+}
+
+// lastResultSpan returns what to delete for the last result, which spans
+// [pos, endPos), after the previous result that ends at prevEnd: its own lines
+// when it has them to itself, else everything from prevEnd.
+func lastResultSpan(content []byte, prevEnd, pos, endPos int) (int, int) {
+	lineStart := bytes.LastIndexByte(content[:pos], '\n') + 1
+	lineEnd := endPos + bytes.IndexByte(content[endPos:], '\n')
+	if lineEnd < endPos {
+		return prevEnd, endPos
+	}
+
+	rest := bytes.TrimLeft(content[endPos:lineEnd], " \t,")
+
+	if len(bytes.TrimSpace(content[lineStart:pos])) > 0 || len(rest) > 0 && !bytes.HasPrefix(rest, []byte("//")) {
+		return prevEnd, endPos
+	}
+
+	return lineStart, lineEnd + 1
+}
+
+// resultSlot returns the field of a result list that holds the result at
+// index i, and the position of that result among the field's names.
+func resultSlot(fields []*ast.Field, i int) (field, name int) {
+	for field, f := range fields {
+		count := max(len(f.Names), 1)
+		if i < count {
+			return field, i
+		}
+
+		i -= count
+	}
+
+	return -1, -1
 }
 
 // resultsText writes a result list after the parameters, with its leading space.

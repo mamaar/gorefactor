@@ -27,7 +27,10 @@ type changeSignaturePlanner struct {
 	before map[types.SymbolKey]declSignature
 	// forwarded holds the declarations changed because they forward a removed
 	// result; under another build configuration they must lose no error either.
-	forwarded types.SymbolKeySet
+	// named holds those changed as requested, which keep the rules of the request.
+	forwarded, named types.SymbolKeySet
+	// removedIdx is the index of the removed result of the requested function.
+	removedIdx int
 }
 
 // planTypeChecks holds the latest type check of each view's plan, in planning
@@ -122,17 +125,18 @@ func (p *changeSignaturePlanner) planIn(v *analysis.View, linked types.SymbolKey
 
 // verify type-checks plan in v and keeps the result for reportTypeChecks, after
 // adding to plan the removal of what its changes leave unused. It checks only
-// the packages the plan touches, under v's build configuration.
-func (p *planTypeChecks) verify(v *analysis.View, plan *types.RefactoringPlan) {
-	check := viewTypeCheck{view: v, result: verifyWithoutUnused(v, plan)}
-	for i, c := range p.checks {
-		if c.view == v {
-			p.checks[i] = check
-			return
-		}
+// the packages the plan touches and those in also, under v's build configuration.
+func (p *planTypeChecks) verify(v *analysis.View, plan *types.RefactoringPlan, also ...*types.Package) *TypeCheckResult {
+	check := viewTypeCheck{view: v, result: verifyWithoutUnused(v, plan, also...)}
+
+	i := slices.IndexFunc(p.checks, func(c viewTypeCheck) bool { return c.view == v })
+	if i < 0 {
+		p.checks = append(p.checks, check)
+	} else {
+		p.checks[i] = check
 	}
 
-	p.checks = append(p.checks, check)
+	return check.result
 }
 
 // reportTypeChecks marks plan blocked by the type errors it would introduce.
@@ -224,8 +228,12 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 			return fmt.Errorf("change signature operation validation failed: %w", err)
 		}
 
-		op.forwardedLinked = p.forwarded.Has(t.key)
+		if p.forwarded.Has(t.key) && !p.named.Has(t.key) {
+			op.forwardedSeed, op.RemovedReturnIndex = true, p.removedIdx
+		}
 	}
+
+	op.namedElsewhere, op.forwardedElsewhere = p.named, p.forwarded
 
 	op.Importer = r.view.Parser.Importer()
 
@@ -235,11 +243,17 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 	}
 
 	if p.forwarded == nil {
-		p.forwarded = make(types.SymbolKeySet)
+		p.forwarded, p.named = make(types.SymbolKeySet), make(types.SymbolKeySet)
 	}
 
 	for _, k := range op.forwardedKeys {
 		p.forwarded[k] = struct{}{}
+	}
+
+	p.named.AddAll(op.named)
+
+	if requested {
+		p.removedIdx = op.RemovedReturnIndex
 	}
 
 	if p.before == nil {
@@ -296,6 +310,16 @@ func (p *changeSignaturePlanner) satisfiedBy(cur declSignature) bool {
 	}
 
 	return true
+}
+
+// rank plans the declarations changed as requested before those changed because
+// they forward: a forwarder needs the function it forwards to change in the same operation.
+func (p *changeSignaturePlanner) rank(key types.SymbolKey) int {
+	if p.named.Has(key) {
+		return 0
+	}
+
+	return 1
 }
 
 // complete imports the packages of the new parameter and return types in each
