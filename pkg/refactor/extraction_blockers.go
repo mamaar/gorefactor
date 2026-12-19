@@ -54,10 +54,23 @@ func setRefusals(ws *types.Workspace, pkg *types.Package, raw map[declSite]analy
 		return out
 	}
 
-	for _, u := range strandedUses(ws, pkg, moving) {
-		if u.field {
-			out = append(out, u.error(pkg.Path).Error())
+	// One refusal per field, at its first use: each use would repeat it.
+	type field struct {
+		owner *movingSymbol
+		name  string
+	}
+
+	reported := make(map[field]bool)
+
+	for _, u := range slices.SortedFunc(slices.Values(strandedUses(ws, pkg, moving)), strandedUse.compare) {
+		f := field{u.owner, u.name}
+		if !u.field || reported[f] {
+			continue
 		}
+
+		reported[f] = true
+
+		out = append(out, u.error(pkg.Path).Error())
 	}
 
 	err = checkSplitInterfaceImplementers(ws, pkg, moving)

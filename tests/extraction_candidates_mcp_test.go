@@ -2,6 +2,7 @@ package tests_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -56,8 +57,13 @@ func callExtractionCandidates(t *testing.T, files map[string]string, args map[st
 		t.Fatalf("decode: %v\n%s", err, errText(res))
 	}
 
-	if out.TotalCount != len(out.Candidates) {
-		t.Errorf("total_count %d, want %d", out.TotalCount, len(out.Candidates))
+	limit, ok := args["limit"].(int)
+	if !ok {
+		limit = 50
+	}
+
+	if len(out.Candidates) != min(out.TotalCount, limit) {
+		t.Errorf("%d candidates of total_count %d with limit %d", len(out.Candidates), out.TotalCount, limit)
 	}
 
 	return out, ""
@@ -377,6 +383,72 @@ type T struct{ n int }
 
 func Use(t T) int { return t.n }
 `}, "T", "unexported n moves with it")
+}
+
+func TestExtractionCandidatesMCP_OneBlockerPerFieldAtItsFirstUse(t *testing.T) {
+	out := extOK(t, map[string]string{
+		"big/a.go": `package big
+
+type T struct{ n, m int }
+
+func (t T) Own() int { return t.n }
+`,
+		"big/b.go": `package big
+
+func Use(t T) int { return t.n + t.n }
+
+func Again(t T) int { return t.m + t.n }
+`,
+		"big/c.go": "package big\n\nfunc Last(t T) int { return t.m }\n",
+	}, map[string]any{"package": "big"})
+
+	got := extFind(t, out, "T").Blockers
+	want := []string{
+		"big/b.go:3:0: T cannot move: unexported n moves with it but is used by code that stays in package big; move that code along or export n first",
+		"big/b.go:5:0: T cannot move: unexported m moves with it but is used by code that stays in package big; move that code along or export m first",
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("blockers = %q, want %q", got, want)
+	}
+}
+
+func TestExtractionCandidatesMCP_Limit(t *testing.T) {
+	var src strings.Builder
+	src.WriteString("package big\n")
+
+	for i := range 60 {
+		fmt.Fprintf(&src, "\nfunc F%02d() int { return %d }\n", i, i)
+	}
+
+	files := map[string]string{"big/a.go": src.String()}
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want int
+	}{
+		{"default", map[string]any{"package": "big"}, 50},
+		{"smaller", map[string]any{"package": "big", "limit": 3}, 3},
+		{"past the end", map[string]any{"package": "big", "limit": 100}, 60},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := extOK(t, files, tc.args)
+			if len(out.Candidates) != tc.want || out.TotalCount != 60 {
+				t.Fatalf("%d candidates of %d, want %d of 60", len(out.Candidates), out.TotalCount, tc.want)
+			}
+
+			first := out.Candidates[0].Symbols
+			if !slices.Equal(first, []string{"F00"}) {
+				t.Errorf("first candidate %v, want F00", first)
+			}
+		})
+	}
+
+	_, msg := callExtractionCandidates(t, files, map[string]any{"package": "big", "limit": -1})
+	if !strings.Contains(msg, "limit must not be negative, got -1") {
+		t.Errorf("negative error = %q", msg)
+	}
 }
 
 func TestExtractionCandidatesMCP_BlockerUnexportedInterfaceMethod(t *testing.T) {

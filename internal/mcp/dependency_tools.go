@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -167,7 +168,12 @@ type DependencyModuleItem struct {
 type ExtractionCandidatesInput struct {
 	Package         string `json:"package" jsonschema:"the package to split: a path, directory or import path"`
 	MaxDependencies *int   `json:"max_dependencies,omitempty" jsonschema:"keep only the candidates that drag along at most this many declarations; 0 keeps those depending on nothing in the package"`
+	Limit           int    `json:"limit,omitempty" jsonschema:"candidates to return, from the top of the sorted list (default 50)"`
 }
+
+// defaultCandidates keeps the answer for a package with hundreds of
+// declarations readable.
+const defaultCandidates = 50
 
 type ExtractionCandidateItem struct {
 	Symbols     []string `json:"symbols"`
@@ -245,8 +251,8 @@ func registerExtractionCandidates(s *mcpsdk.Server, state *MCPServer) {
 		Name: "extraction_candidates",
 		Description: "List the top-level declarations of one package as candidates to move out of it, each with the in-package declarations it depends on, to split a package that has grown too large without creating an import cycle back to it. symbols is what to pass to move_symbol in one call; depends_on is symbols without the candidate's own names, and tier is its length: 0 depends on nothing in the package. Candidates are sorted by tier ascending, then unblocked before blocked, then lines descending, so the largest free-standing pieces that can move come first. " +
 			"A type is one candidate with all its methods, including those declared on an alias of it (a method is never a candidate or a symbol), and the names of one declaration (var a, b = f()) or of a const group whose specs depend on each other (iota, implicit repetition), which move_symbol moves as one, are one. init, main of package main and blank names are not listed. Dependencies are the references between the package's declarations in non-test files, followed transitively; a cycle makes each member list the others. Test declarations are not candidates and add no dependencies. " +
-			"lines sums the declarations of the whole set, methods included. used_by counts the units that stay in the package and reference the set (a type with its methods is one), each of which will import the new package. needs_export lists the unexported members of the set (Type.method for a method) that code staying in the package references, tests included: they must be exported when moved. blockers lists, in move_symbol's wording, what would make it refuse to move symbols as one call: a method of a type in the set declared in a _test.go file, an unexported struct field used by code that stays, a type and an interface with an unexported method split by the move, a declaration in a generated file, and a declaration or reference that exists only outside the default build configuration. It is a cheap check, not a dry run: a candidate with no blockers can still be refused, and the set is the one each configuration sees alone. Blocked candidates sort after unblocked ones of the same tier. " +
-			"Dependencies are the union over build configurations, so a reference under one configuration counts; configs names the configurations declaring a candidate, omitted when all do. max_dependencies keeps only candidates with tier at or below it, since a large package yields hundreds. Files no configuration type-checks are listed in uncovered_files, and non-test files with a type error in type_error_files: dependencies in them may be missing. Read-only.",
+			"lines sums the declarations of the whole set, methods included. used_by counts the units that stay in the package and reference the set (a type with its methods is one), each of which will import the new package. needs_export lists the unexported members of the set (Type.method for a method) that code staying in the package references, tests included: they must be exported when moved. blockers lists, in move_symbol's wording, what would make it refuse to move symbols as one call: a method of a type in the set declared in a _test.go file, an unexported struct field used by code that stays (once per field, at its first use), a type and an interface with an unexported method split by the move, a declaration in a generated file, and a declaration or reference that exists only outside the default build configuration. It is a cheap check, not a dry run: a candidate with no blockers can still be refused, and the set is the one each configuration sees alone. Blocked candidates sort after unblocked ones of the same tier. " +
+			"Dependencies are the union over build configurations, so a reference under one configuration counts; configs names the configurations declaring a candidate, omitted when all do. max_dependencies keeps only candidates with tier at or below it. A large package yields hundreds: candidates holds the first `limit` of the sorted list and total_count counts them all. Files no configuration type-checks are listed in uncovered_files, and non-test files with a type error in type_error_files: dependencies in them may be missing. Read-only.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ExtractionCandidatesInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -258,6 +264,10 @@ func registerExtractionCandidates(s *mcpsdk.Server, state *MCPServer) {
 
 		if in.MaxDependencies != nil && *in.MaxDependencies < 0 {
 			return errResult(fmt.Errorf("max_dependencies must not be negative, got %d", *in.MaxDependencies)), nil, nil
+		}
+
+		if in.Limit < 0 {
+			return errResult(fmt.Errorf("limit must not be negative, got %d", in.Limit)), nil, nil
 		}
 
 		_, found := ws.Packages[types.ResolvePackagePath(ws, in.Package)]
@@ -272,8 +282,10 @@ func registerExtractionCandidates(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
-		items := make([]ExtractionCandidateItem, len(report.Candidates))
-		for i, c := range report.Candidates {
+		listed := report.Candidates[:min(cmp.Or(in.Limit, defaultCandidates), len(report.Candidates))]
+
+		items := make([]ExtractionCandidateItem, len(listed))
+		for i, c := range listed {
 			items[i] = ExtractionCandidateItem{
 				Symbols:     c.Symbols,
 				DependsOn:   c.DependsOn,
@@ -290,7 +302,7 @@ func registerExtractionCandidates(s *mcpsdk.Server, state *MCPServer) {
 
 		out := map[string]any{
 			"candidates":  items,
-			"total_count": len(items),
+			"total_count": len(report.Candidates),
 		}
 		addDetectHeader(out, ws, report.DetectHeader)
 

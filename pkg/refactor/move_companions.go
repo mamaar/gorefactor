@@ -1,9 +1,11 @@
 package refactor
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	gotypes "go/types"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -346,7 +348,7 @@ func (op *MoveSymbolOperation) checkForStrandedReferences(ws *types.Workspace, m
 
 		found := strandedUses(ws, m.pkg, moving)
 		if len(found) > 0 {
-			return found[firstStrandedUse(found)].error(m.pkg.Path)
+			return slices.MinFunc(found, strandedUse.compare).error(m.pkg.Path)
 		}
 
 		err := checkSplitInterfaceImplementers(ws, m.pkg, moving)
@@ -467,16 +469,9 @@ type strandedUse struct {
 	offset      int
 }
 
-// firstStrandedUse is the index of the use first in file and position order.
-func firstStrandedUse(uses []strandedUse) int {
-	first := 0
-	for i, u := range uses {
-		if u.file < uses[first].file || u.file == uses[first].file && u.offset < uses[first].offset {
-			first = i
-		}
-	}
-
-	return first
+// compare orders uses by file and position.
+func (u strandedUse) compare(v strandedUse) int {
+	return cmp.Or(cmp.Compare(u.file, v.file), cmp.Compare(u.offset, v.offset))
 }
 
 func (u strandedUse) error(sourcePackage string) error {
