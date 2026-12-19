@@ -67,63 +67,40 @@ func safeDeleteRequest(state *MCPServer, in SafeDeleteInput) (types.SafeDeleteRe
 	return types.SafeDeleteRequest{Symbol: in.Symbol, SourceFile: resolveFile(ws, in.SourceFile), Force: in.Force, Propagate: in.Propagate}, nil
 }
 
-// safeDeleteBlockers returns what blocks deleting in's symbol under any build
-// configuration.
-func safeDeleteBlockers(state *MCPServer, in SafeDeleteInput) ([]types.Blocker, error) {
+// planSafeDelete plans in under every build configuration and returns what
+// blocks it. The read lock stays held until the merged plan exists: a watcher
+// batch takes the write lock and may drop a view being planned in.
+func planSafeDelete(state *MCPServer, in SafeDeleteInput) (*types.RefactoringPlan, []types.Blocker, error) {
 	state.RLock()
 	defer state.RUnlock()
 
 	req, err := safeDeleteRequest(state, in)
 	if err != nil {
-		return nil, fmt.Errorf("safe delete blockers: %w", err)
+		return nil, nil, fmt.Errorf("plan safe delete: %w", err)
 	}
 
-	return state.GetEngine().SafeDeleteBlockingReferences(req)
+	return state.GetEngine().SafeDeleteWithBlockers(req)
 }
 
-// planSafeDelete plans in under every build configuration. The read lock stays
-// held until the merged plan exists: a watcher batch takes the write lock and
-// may drop a view being planned in.
-func planSafeDelete(state *MCPServer, in SafeDeleteInput) (*types.RefactoringPlan, error) {
-	state.RLock()
-	defer state.RUnlock()
-
-	req, err := safeDeleteRequest(state, in)
-	if err != nil {
-		return nil, fmt.Errorf("plan safe delete: %w", err)
-	}
-
-	return state.GetEngine().SafeDeleteAcrossConfigs(req)
-}
-
-// confirmSafeDelete decides whether an unforced, applying delete may go past
-// its blockers. It reports whether the delete is to be forced, or returns the
-// dialog to ask the user first; a client that cannot be asked gets the
-// unforced delete and its refusal.
-func confirmSafeDelete(req *mcpsdk.CallToolRequest, state *MCPServer, in SafeDeleteInput) (bool, *mcpsdk.ElicitParams, error) {
-	if in.Force || in.DryRun {
-		return in.Force, nil, nil
-	}
-
-	refs, err := safeDeleteBlockers(state, in)
-	if err != nil || len(refs) == 0 {
-		return false, nil, err
-	}
-
-	if !canConfirm(req.Session) {
-		return false, nil, nil
-	}
-
+// reviewSafeDelete plans in once. An unforced, applying delete with blockers
+// goes to the user first: it returns the dialog, or plans forced once the user
+// accepts. A client that cannot be asked gets the unforced delete and its refusal.
+func reviewSafeDelete(req *mcpsdk.CallToolRequest, state *MCPServer, in SafeDeleteInput) (*types.RefactoringPlan, *mcpsdk.ElicitParams, error) {
 	answer, answered := req.Params.InputResponses[safeDeleteConfirmInput]
+	if answered && !in.DryRun && confirmAccepted(answer) {
+		in.Force = true
+	}
+
+	plan, blockers, err := planSafeDelete(state, in)
+	if in.Force || in.DryRun || len(blockers) == 0 || !canConfirm(req.Session) {
+		return plan, nil, err
+	}
+
 	if !answered {
-		return false, confirmRequest(safeDeleteConfirmMessage(in.Symbol, refs)), nil
+		return nil, confirmRequest(safeDeleteConfirmMessage(in.Symbol, blockers)), nil
 	}
 
-	if !confirmAccepted(answer) {
-		return false, nil, fmt.Errorf("deletion of %q cancelled: user did not confirm removing %d blocking reference(s)", in.Symbol, len(refs))
-	}
-
-	return true, nil, nil
+	return nil, nil, fmt.Errorf("deletion of %q cancelled: user did not confirm removing %d blocking reference(s)", in.Symbol, len(blockers))
 }
 
 func registerDeleteTools(s *mcpsdk.Server, state *MCPServer) {
@@ -133,23 +110,16 @@ func registerDeleteTools(s *mcpsdk.Server, state *MCPServer) {
 			"References are looked for under every build configuration (GOOS/GOARCH variants, custom build tags) that covers the workspace, a declaration of the symbol in each configuration is deleted, and a mention in a file no configuration type-checks, or one the type checker could not resolve in a file with a type error, counts as a reference. " +
 			"So does code that may give a constant's defined type an equal value at run time, by a non-constant conversion or by decoding. " +
 			"For a method deleted without its type, so does a conversion of the type to an interface that has the method, in tests too, or, outside tests, to any or an interface from outside the workspace when some known interface has a method of that name. So does a go:embed directive for the file that declares an exported symbol. " +
-			"`Type.Method` of a workspace interface deletes the method from the interface, with its doc and trailing comment; its implementations stay unless propagate is set, which deletes the interface method together with the methods that implement it (and, from an implementation, the interface methods it satisfies and their other implementations). A call of any of them outside the deleted code blocks, and so does a type assertion or type switch case naming the interface, whose meaning changes when it loses the method, as does a pointer to the interface given to errors.As or reflection, or the interface as a type argument of a generic function that asserts to it; code in any workspace package that depends on the interface, tests included, that stops type-checking without naming the method (a value converted to another interface that still has it, a type embedding the interface) refuses with the type errors, which force lists in skipped_sites. A refusal names each reference as file:line. A conversion to the interface whose method is deleted no longer needs the implementation. " +
+			"`Type.Method` of a workspace interface deletes the method from the interface, with its doc and trailing comment; its implementations stay unless propagate is set, which deletes the interface method together with the methods that implement it (and, from an implementation, the interface methods it satisfies and their other implementations). A call of any of them outside the deleted code blocks, and so does a type assertion or type switch case naming the interface, whose meaning changes when it loses the method, as does a pointer to the interface given to errors.As or reflection, or the interface as a type argument of a generic function, or of a generic type with a method, that asserts to it; code in any workspace package that depends on the interface, tests included (external tests with the in-package test files, export_test.go helpers included), that stops type-checking without naming the method (a value converted to another interface that still has it, a type embedding the interface) refuses with the type errors, which force lists in skipped_sites. A refusal names each reference as file:line. A conversion to the interface whose method is deleted no longer needs the implementation. " +
 			"A struct field that is only set by key in composite literals goes together with those keys, and with the variables and imports they leave unused. It is refused when the field is read or assigned anywhere, when a value makes a call or a channel receive, or when the struct is compared, used as a map key, or may be read by reflection (converted to an empty interface or given to generic code outside tests).",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in SafeDeleteInput) (*mcpsdk.CallToolResult, any, error) {
-		force, dialog, err := confirmSafeDelete(req, state, in)
+		plan, dialog, err := reviewSafeDelete(req, state, in)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
 
 		if dialog != nil {
 			return &mcpsdk.CallToolResult{InputRequests: mcpsdk.InputRequestMap{safeDeleteConfirmInput: dialog}}, nil, nil
-		}
-
-		in.Force = force
-
-		plan, err := planSafeDelete(state, in)
-		if err != nil {
-			return errResult(err), nil, nil
 		}
 
 		result, err := executePlan(state, plan, "safe delete "+in.Symbol, in.DryRun)

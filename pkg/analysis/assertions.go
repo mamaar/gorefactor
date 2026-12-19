@@ -15,26 +15,108 @@ import (
 // interface with the method, in tests too. Dropping the method from the
 // interface changes which values such a site matches. So does a pointer to the
 // interface converted to an empty interface (errors.As, reflection), and the
-// interface as a type argument of a generic function that asserts to the type
-// parameter, errors.AsType and reflect.TypeFor included.
+// interface as a type argument of a generic function or type that asserts to the
+// type parameter, errors.AsType and reflect.TypeFor included.
 func InterfaceAssertions(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos]ImplicitUse {
 	uses := make(map[token.Pos]ImplicitUse)
-	asserting := assertingFunctions(ws, deleted)
 
-	eachTypedFile(ws, func(file *types.File, info *gotypes.Info) {
-		assertionsIn(file, info, deleted, asserting, uses)
-	})
-
-	for _, c := range conversionsIn(ws, deleted, packageFiles) {
-		ptr, ok := underlying(c.src).(*gotypes.Pointer)
-		if !ok || !gotypes.IsInterface(ptr.Elem()) || c.dst.Underlying().(*gotypes.Interface).NumMethods() != 0 {
-			continue
-		}
-
-		recordMethods(uses, ptr.Elem(), c.at, c.file, "a pointer to an interface with the method is converted to an empty interface here, where errors.As or reflection may assert to it")
+	for _, s := range assertionSites(ws, deleted, packageFiles) {
+		recordMethods(uses, s.typ, s.pos, s.file, s.what)
 	}
 
 	return uses
+}
+
+// assertionSite is a place whose meaning depends on which values implement the
+// interface typ.
+type assertionSite struct {
+	typ  gotypes.Type
+	pos  token.Pos
+	file *types.File
+	what string
+}
+
+// assertedInterfaces returns the interfaces the non-test code of ws outside the
+// deleted nodes asserts to, in the ways InterfaceAssertions knows.
+func assertedInterfaces(ws *types.Workspace, deleted map[ast.Node]bool) []*gotypes.Interface {
+	var out []*gotypes.Interface
+
+	for _, s := range assertionSites(ws, deleted, func(pkg *types.Package) []*types.File { return sortedFiles(pkg.Files) }) {
+		iface, ok := underlying(s.typ).(*gotypes.Interface)
+		if ok && !isTypeParam(s.typ) {
+			out = append(out, iface)
+		}
+	}
+
+	return out
+}
+
+// assertionSites returns the sites in the files that files selects, outside the
+// deleted nodes.
+func assertionSites(ws *types.Workspace, deleted map[ast.Node]bool, files func(*types.Package) []*types.File) []assertionSite {
+	var sites []assertionSite
+
+	asserting := assertingGenerics(ws, deleted)
+
+	eachTypedFile(ws, files, func(file *types.File, info *gotypes.Info) {
+		if file.AST == nil {
+			return
+		}
+
+		add := func(typ ast.Expr, what string) {
+			sites = append(sites, assertionSite{info.TypeOf(typ), typ.Pos(), file, what})
+		}
+
+		ast.Inspect(file.AST, func(n ast.Node) bool {
+			if deleted[n] {
+				return false
+			}
+
+			switch n := n.(type) {
+			case *ast.Ident:
+				instantiation(n, info, asserting, func(arg gotypes.Type, callee gotypes.Object) {
+					sites = append(sites, assertionSite{arg, n.Pos(), file, "the interface is a type argument of " + callee.Name() + ", which asserts to it"})
+				})
+			case *ast.TypeAssertExpr:
+				if n.Type != nil {
+					add(n.Type, "a type assertion names an interface with the method")
+				}
+			case *ast.TypeSwitchStmt:
+				for _, clause := range n.Body.List {
+					for _, e := range clause.(*ast.CaseClause).List {
+						add(e, "a type switch case names an interface with the method")
+					}
+				}
+			}
+
+			return true
+		})
+	})
+
+	for _, c := range conversionsIn(ws, deleted, files) {
+		elem, ok := pointerToInterface(c)
+		if ok && !isTypeParam(elem) {
+			sites = append(sites, assertionSite{elem, c.at, c.file, "a pointer to an interface with the method is converted to an empty interface here, where errors.As or reflection may assert to it"})
+		}
+	}
+
+	return sites
+}
+
+// pointerToInterface returns the interface or type parameter that c's value
+// points to when c converts such a pointer to an empty interface.
+func pointerToInterface(c conversion) (gotypes.Type, bool) {
+	ptr, ok := underlying(c.src).(*gotypes.Pointer)
+	if !ok || !gotypes.IsInterface(ptr.Elem()) || c.dst.Underlying().(*gotypes.Interface).NumMethods() != 0 {
+		return nil, false
+	}
+
+	return ptr.Elem(), true
+}
+
+func isTypeParam(t gotypes.Type) bool {
+	_, ok := gotypes.Unalias(t).(*gotypes.TypeParam)
+	return ok
 }
 
 func packageFiles(pkg *types.Package) []*types.File {
@@ -45,7 +127,7 @@ func packageFiles(pkg *types.Package) []*types.File {
 // pos that matches more values without the method.
 func recordMethods(uses map[token.Pos]ImplicitUse, t gotypes.Type, pos token.Pos, file *types.File, what string) {
 	iface, ok := underlying(t).(*gotypes.Interface)
-	if !ok {
+	if !ok || isTypeParam(t) {
 		return
 	}
 
@@ -57,16 +139,17 @@ func recordMethods(uses map[token.Pos]ImplicitUse, t gotypes.Type, pos token.Pos
 	}
 }
 
-// eachTypedFile calls visit for every file of the type-checked packages of ws,
-// tests included, with the type information of the package clause it belongs to.
-func eachTypedFile(ws *types.Workspace, visit func(*types.File, *gotypes.Info)) {
+// eachTypedFile calls visit for every file that files selects of the
+// type-checked packages of ws, with the type information of the package clause
+// it belongs to.
+func eachTypedFile(ws *types.Workspace, files func(*types.Package) []*types.File, visit func(*types.File, *gotypes.Info)) {
 	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
 		pkg := ws.Packages[key]
 		if pkg.TypesInfo == nil {
 			continue
 		}
 
-		for _, file := range slices.Concat(sortedFiles(pkg.Files), sortedFiles(pkg.TestFiles)) {
+		for _, file := range files(pkg) {
 			info := pkg.TypesInfo
 			if pkg.ExternalTestTypesInfo != nil && file.AST != nil && file.AST.Name.Name != pkg.Name {
 				info = pkg.ExternalTestTypesInfo
@@ -87,55 +170,22 @@ func sortedFiles(files map[string]*types.File) []*types.File {
 	})
 }
 
-func assertionsIn(file *types.File, info *gotypes.Info, deleted map[ast.Node]bool, asserting map[*gotypes.Func][]bool, uses map[token.Pos]ImplicitUse) {
-	if file.AST == nil {
-		return
-	}
-
-	record := func(typ ast.Expr, what string) {
-		recordMethods(uses, info.TypeOf(typ), typ.Pos(), file, what+" names an interface with the method")
-	}
-
-	ast.Inspect(file.AST, func(n ast.Node) bool {
-		if deleted[n] {
-			return false
-		}
-
-		switch n := n.(type) {
-		case *ast.Ident:
-			instantiation(n, info, asserting, func(arg gotypes.Type, callee *gotypes.Func) {
-				recordMethods(uses, arg, n.Pos(), file, "the interface is a type argument of "+callee.Name()+", which asserts to it")
-			})
-		case *ast.TypeAssertExpr:
-			if n.Type != nil {
-				record(n.Type, "a type assertion")
-			}
-		case *ast.TypeSwitchStmt:
-			for _, clause := range n.Body.List {
-				for _, e := range clause.(*ast.CaseClause).List {
-					record(e, "a type switch case")
-				}
-			}
-		}
-
-		return true
-	})
-}
-
-// instantiation calls found with each type argument of the generic function
-// that the identifier id instantiates and that function asserts to.
-func instantiation(id *ast.Ident, info *gotypes.Info, asserting map[*gotypes.Func][]bool, found func(arg gotypes.Type, callee *gotypes.Func)) {
+// instantiation calls found with each type argument of the generic function or
+// type that the identifier id instantiates and that asserts to it.
+func instantiation(id *ast.Ident, info *gotypes.Info, asserting map[gotypes.Object][]bool, found func(arg gotypes.Type, callee gotypes.Object)) {
 	inst, ok := info.Instances[id]
 	if !ok {
 		return
 	}
 
-	callee, ok := info.Uses[id].(*gotypes.Func)
-	if !ok {
-		return
+	callee := info.Uses[id]
+
+	fn, ok := callee.(*gotypes.Func)
+	if ok {
+		callee = fn.Origin()
 	}
 
-	asserted := assertedParams(callee.Origin(), asserting)
+	asserted := assertedParams(callee, asserting)
 	for i := range inst.TypeArgs.Len() {
 		if i < len(asserted) && asserted[i] {
 			found(inst.TypeArgs.At(i), callee)
@@ -143,62 +193,93 @@ func instantiation(id *ast.Ident, info *gotypes.Info, asserting map[*gotypes.Fun
 	}
 }
 
-// assertedParams returns, per type parameter of fn, whether fn asserts to it.
-func assertedParams(fn *gotypes.Func, asserting map[*gotypes.Func][]bool) []bool {
-	if fn.Pkg() != nil && (fn.Pkg().Path() == "errors" && fn.Name() == "AsType" || fn.Pkg().Path() == "reflect" && fn.Name() == "TypeFor") {
+// assertedParams returns, per type parameter of the generic function or type
+// obj, whether it asserts to it.
+func assertedParams(obj gotypes.Object, asserting map[gotypes.Object][]bool) []bool {
+	if obj != nil && obj.Pkg() != nil && (obj.Pkg().Path() == "errors" && obj.Name() == "AsType" || obj.Pkg().Path() == "reflect" && obj.Name() == "TypeFor") {
 		return []bool{true}
 	}
 
-	return asserting[fn]
+	return asserting[obj]
 }
 
-// assertingFunctions returns the generic functions of ws outside the deleted
-// nodes that assert or type-switch to one of their type parameters, directly
-// or by passing it on to another such function, with which parameters.
-func assertingFunctions(ws *types.Workspace, deleted map[ast.Node]bool) map[*gotypes.Func][]bool {
+// assertingGenerics returns the generic functions and types of ws outside the
+// deleted nodes that assert or type-switch to one of their type parameters,
+// directly, through a pointer to it given to errors.As or reflection, or by
+// passing it on to another such function or type, with which parameters. A type
+// asserts to a parameter when any of its methods does.
+func assertingGenerics(ws *types.Workspace, deleted map[ast.Node]bool) map[gotypes.Object][]bool {
 	type generic struct {
-		fn   *gotypes.Func
-		decl *ast.FuncDecl
-		info *gotypes.Info
+		key     gotypes.Object // the function, or the name of the type of a method
+		tparams *gotypes.TypeParamList
+		decl    *ast.FuncDecl
+		file    *types.File
+		info    *gotypes.Info
 	}
 
 	var generics []generic
 
-	asserting := make(map[*gotypes.Func][]bool)
+	asserting := make(map[gotypes.Object][]bool)
 
-	eachTypedFile(ws, func(file *types.File, info *gotypes.Info) {
+	eachTypedFile(ws, packageFiles, func(file *types.File, info *gotypes.Info) {
 		if file.AST == nil {
 			return
 		}
 
 		for _, d := range file.AST.Decls {
 			decl, ok := d.(*ast.FuncDecl)
-			if !ok || decl.Body == nil || decl.Type.TypeParams == nil || deleted[decl] {
+			if !ok || decl.Body == nil || deleted[decl] {
 				continue
 			}
 
 			fn, ok := info.Defs[decl.Name].(*gotypes.Func)
-			if ok {
-				generics = append(generics, generic{fn, decl, info})
-				asserting[fn] = make([]bool, fn.Type().(*gotypes.Signature).TypeParams().Len())
+			if !ok {
+				continue
+			}
+
+			sig := fn.Signature()
+			g := generic{gotypes.Object(fn), sig.TypeParams(), decl, file, info}
+
+			if sig.Recv() != nil {
+				g.key, g.tparams = genericTypeName(sig.Recv().Type()), sig.RecvTypeParams()
+			}
+
+			if g.key != nil && g.tparams.Len() > 0 {
+				generics = append(generics, g)
+
+				if asserting[g.key] == nil {
+					asserting[g.key] = make([]bool, g.tparams.Len())
+				}
 			}
 		}
 	})
 
-	for changed := true; changed; {
+	changed := true
+	mark := func(g generic, t gotypes.Type) {
+		tp, ok := gotypes.Unalias(t).(*gotypes.TypeParam)
+		if ok && tp.Index() < g.tparams.Len() && g.tparams.At(tp.Index()) == tp && !asserting[g.key][tp.Index()] {
+			asserting[g.key][tp.Index()] = true
+			changed = true
+		}
+	}
+
+	for _, c := range conversionsIn(ws, deleted, packageFiles) {
+		elem, ok := pointerToInterface(c)
+		if !ok {
+			continue
+		}
+
+		for _, g := range generics {
+			if g.file == c.file && g.decl.Pos() <= c.at && c.at < g.decl.End() {
+				mark(g, elem)
+			}
+		}
+	}
+
+	for changed {
 		changed = false
 
 		for _, g := range generics {
-			tparams := g.fn.Type().(*gotypes.Signature).TypeParams()
-
-			mark := func(t gotypes.Type) {
-				tp, ok := gotypes.Unalias(t).(*gotypes.TypeParam)
-				if ok && tp.Index() < tparams.Len() && tparams.At(tp.Index()) == tp && !asserting[g.fn][tp.Index()] {
-					asserting[g.fn][tp.Index()] = true
-					changed = true
-				}
-			}
-
 			ast.Inspect(g.decl.Body, func(n ast.Node) bool {
 				if deleted[n] {
 					return false
@@ -207,14 +288,16 @@ func assertingFunctions(ws *types.Workspace, deleted map[ast.Node]bool) map[*got
 				switch n := n.(type) {
 				case *ast.TypeAssertExpr:
 					if n.Type != nil {
-						mark(g.info.TypeOf(n.Type))
+						mark(g, g.info.TypeOf(n.Type))
 					}
-				case *ast.CaseClause:
-					for _, e := range n.List {
-						mark(g.info.TypeOf(e))
+				case *ast.TypeSwitchStmt:
+					for _, clause := range n.Body.List {
+						for _, e := range clause.(*ast.CaseClause).List {
+							mark(g, g.info.TypeOf(e))
+						}
 					}
 				case *ast.Ident:
-					instantiation(n, g.info, asserting, func(arg gotypes.Type, _ *gotypes.Func) { mark(arg) })
+					instantiation(n, g.info, asserting, func(arg gotypes.Type, _ gotypes.Object) { mark(g, arg) })
 				}
 
 				return true
@@ -223,4 +306,20 @@ func assertingFunctions(ws *types.Workspace, deleted map[ast.Node]bool) map[*got
 	}
 
 	return asserting
+}
+
+// genericTypeName returns the name of the generic type a method's receiver
+// type t is of.
+func genericTypeName(t gotypes.Type) gotypes.Object {
+	ptr, ok := t.(*gotypes.Pointer)
+	if ok {
+		t = ptr.Elem()
+	}
+
+	named, ok := gotypes.Unalias(t).(*gotypes.Named)
+	if !ok {
+		return nil
+	}
+
+	return named.Origin().Obj()
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"maps"
 	"slices"
 	"strings"
@@ -132,7 +133,14 @@ func (op *SafeDeleteOperation) targetsIn(ws *pkgtypes.Workspace) ([]deletionTarg
 // each once.
 func (op *SafeDeleteOperation) targetsOf(ws *pkgtypes.Workspace, roots []*pkgtypes.Symbol) ([]deletionTarget, error) {
 	var targets []deletionTarget
-	seen := make(map[ast.Node]bool)
+
+	// The names of one field are separate targets of one node.
+	type key struct {
+		node ast.Node
+		name token.Pos
+	}
+
+	seen := make(map[key]bool)
 
 	for _, root := range roots {
 		found, err := op.deletionTargets(resolveSymbolPackage(ws, root), root)
@@ -141,8 +149,13 @@ func (op *SafeDeleteOperation) targetsOf(ws *pkgtypes.Workspace, roots []*pkgtyp
 		}
 
 		for _, t := range found {
-			if !seen[t.node] {
-				seen[t.node] = true
+			k := key{node: t.node}
+			if t.field != nil {
+				k.name = t.symbol.Position
+			}
+
+			if !seen[k] {
+				seen[k] = true
 				targets = append(targets, t)
 			}
 		}
@@ -446,12 +459,13 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 		}
 	}
 
-	for _, fc := range fieldChanges(ws, targets) {
-		plan.Changes = append(plan.Changes, fc.change)
+	for _, change := range fieldChanges(ws, targets) {
+		file, _, _ := ws.FindFile(change.File)
+		plan.Changes = append(plan.Changes, change)
 
-		removals[fc.file] = append(removals[fc.file], fc.change)
-		if !slices.Contains(plan.AffectedFiles, fc.file.Path) {
-			plan.AffectedFiles = append(plan.AffectedFiles, fc.file.Path)
+		removals[file] = append(removals[file], change)
+		if !slices.Contains(plan.AffectedFiles, change.File) {
+			plan.AffectedFiles = append(plan.AffectedFiles, change.File)
 		}
 	}
 

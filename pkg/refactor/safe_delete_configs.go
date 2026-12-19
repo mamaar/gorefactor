@@ -3,6 +3,7 @@ package refactor
 import (
 	"cmp"
 	"fmt"
+	"go/token"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,6 +36,8 @@ type safeDeletePlanner struct {
 	propagating types.SymbolKeySet
 	// typeSites holds the type errors of each view's latest plan.
 	typeSites map[*analysis.View][]types.SkippedSite
+	// refused holds the blockers the last refuse call was given.
+	refused []types.Blocker
 }
 
 // requestedRoots holds the symbols a view is asked to delete. When there are
@@ -291,7 +294,13 @@ func interfaceUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 	}
 
 	var out []types.Blocker
-	uses := analysis.InterfaceUses(ws, deletedNodes(targets))
+
+	wanted := make(map[token.Pos]bool)
+	for _, t := range targets {
+		wanted[t.symbol.Position] = isMethod(t)
+	}
+
+	uses := analysis.InterfaceUses(ws, deletedNodes(targets), wanted)
 
 	for _, t := range targets {
 		use, ok := uses[t.symbol.Position]
@@ -382,6 +391,8 @@ func usesAnyTarget(reach *analysis.ImportReach, m unresolvedMention, targets []d
 
 // refuse stops an unforced delete that has blockers in any view.
 func (p *safeDeletePlanner) refuse(blockers []types.Blocker) error {
+	p.refused = blockers
+
 	if p.reqs[0].Force || len(blockers) == 0 {
 		return nil
 	}

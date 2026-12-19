@@ -189,6 +189,18 @@ func (p *safeDeletePlanner) typeErrorBlockers() []types.Blocker {
 	return out
 }
 
+// withTypeErrors appends to blockers the type errors the latest plans would
+// cause that are not at a file and line it has a blocker at.
+func (p *safeDeletePlanner) withTypeErrors(blockers []types.Blocker) []types.Blocker {
+	for _, b := range p.typeErrorBlockers() {
+		if !slices.ContainsFunc(blockers, func(o types.Blocker) bool { return o.File == b.File && o.Line == b.Line }) {
+			blockers = append(blockers, b)
+		}
+	}
+
+	return blockers
+}
+
 // originalTypeError splits the type error e of the files with plan applied
 // into file, line and message, with the line the error's code has before it.
 // An error in code the plan wrote keeps its line in the edited file.

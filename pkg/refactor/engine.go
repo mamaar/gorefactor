@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 
@@ -654,13 +653,7 @@ func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest
 		return nil, err
 	}
 
-	for _, b := range p.typeErrorBlockers() {
-		if !slices.ContainsFunc(blockers, func(o types.Blocker) bool { return o.File == b.File && o.Line == b.Line }) {
-			blockers = append(blockers, b)
-		}
-	}
-
-	return blockers, nil
+	return p.withTypeErrors(blockers), nil
 }
 
 // SafeDeleteAcrossConfigs deletes a symbol, under every build
@@ -669,16 +662,28 @@ func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest
 // and a use of any of them under any configuration, or a mention in a file no
 // configuration type-checks, refuses the delete unless req.Force is set.
 func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*types.RefactoringPlan, error) {
+	plan, _, err := e.SafeDeleteWithBlockers(req)
+
+	return plan, err
+}
+
+// SafeDeleteWithBlockers is SafeDeleteAcrossConfigs that also returns what
+// blocks the delete, as SafeDeleteBlockingReferences does, from the same
+// planning: a caller that asks before forcing need not plan twice. The plan is
+// nil when the refusal err says why; blockers are set then too.
+func (e *DefaultEngine) SafeDeleteWithBlockers(req types.SafeDeleteRequest) (*types.RefactoringPlan, []types.Blocker, error) {
 	p := &safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}, errPrefix: "safe delete operation validation failed"}
 
 	err := p.operation(req, nil).validateRequest()
 	if err != nil {
-		return nil, p.wrap(err)
+		return nil, nil, p.wrap(err)
 	}
 
 	plan, err := e.planAcrossConfigs(p)
+	blockers := p.withTypeErrors(p.refused)
+
 	if err != nil {
-		return nil, err
+		return nil, blockers, err
 	}
 
 	if req.Force {
@@ -687,7 +692,7 @@ func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*t
 		p.reportTypeChecks(plan)
 	}
 
-	return plan, nil
+	return plan, blockers, nil
 }
 
 // ChangeSignatureAcrossConfigs changes a signature, under

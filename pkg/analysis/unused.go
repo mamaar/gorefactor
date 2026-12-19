@@ -174,6 +174,14 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 
 func compareUnused(a, b *UnusedSymbol) int { return compareSymbols(a.Symbol, b.Symbol) }
 
+// wellKnownMethodNames are the names of methods the standard library calls
+// through interfaces that code in the workspace need not mention.
+var wellKnownMethodNames = []string{
+	"String", "Error", "Read", "Write", "Close", "Len", "Less", "Swap",
+	"MarshalJSON", "UnmarshalJSON", "MarshalBinary", "UnmarshalBinary",
+	"ServeHTTP", "RoundTrip",
+}
+
 // interfaceMethodNames returns the names of the methods declared by any
 // interface type in the workspace, named or not, plus those of the interfaces
 // the type-checked packages import, well-known standard library ones and those
@@ -182,11 +190,7 @@ func compareUnused(a, b *UnusedSymbol) int { return compareSymbols(a.Symbol, b.S
 func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool) map[string]bool {
 	names := make(map[string]bool)
 
-	for _, common := range []string{
-		"String", "Error", "Read", "Write", "Close", "Len", "Less", "Swap",
-		"MarshalJSON", "UnmarshalJSON", "MarshalBinary", "UnmarshalBinary",
-		"ServeHTTP", "RoundTrip",
-	} {
+	for _, common := range wellKnownMethodNames {
 		names[common] = true
 	}
 

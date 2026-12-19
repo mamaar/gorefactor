@@ -7,6 +7,7 @@ import (
 	gotypes "go/types"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -36,15 +37,19 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool {
 	return ok
 }
 
-// InterfaceUses returns, by the position of a method's name, a conversion to an
-// interface that uses the method: those of CollectInterfaceConversions and, in
-// test code, those to an interface that declares it. Code in the deleted nodes
-// does not count, and a deleted interface method no longer declares anything.
-func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos]ImplicitUse {
+// InterfaceUses returns, by the position of a method's name that wanted holds, a
+// conversion to an interface that uses the method: those of
+// CollectInterfaceConversions and, in test code, those to an interface that
+// declares it. Code in the deleted nodes does not count, and a deleted interface
+// method no longer declares anything.
+func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[token.Pos]bool) map[token.Pos]ImplicitUse {
 	uses := make(map[token.Pos]ImplicitUse)
 	gone := deletedFields(deleted)
+
 	for pos, c := range collectConversions(ws, deleted).used {
-		uses[pos] = c.useOf(ws, pos, gone)
+		if wanted[pos] {
+			uses[pos] = c.useOf(ws, pos, gone)
+		}
 	}
 
 	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted), gone: gone}
@@ -56,7 +61,7 @@ func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos
 
 	for pos, c := range tests.used {
 		_, ok := uses[pos]
-		if !ok {
+		if !ok && wanted[pos] {
 			uses[pos] = c.useOf(ws, pos, gone)
 		}
 	}
@@ -100,6 +105,8 @@ func collectConversions(ws *types.Workspace, deleted map[ast.Node]bool) *convers
 		}
 	}
 
+	b.asserted = assertedInterfaces(ws, deleted)
+
 	for _, pkg := range ws.Packages {
 		if pkg.TypesInfo != nil {
 			b.collectPackage(pkg)
@@ -133,7 +140,7 @@ func (c conversion) useOf(ws *types.Workspace, pos token.Pos, gone map[token.Pos
 	reason := "the value converted to the interface " + name + " here may be used through the method"
 
 	if c.method != "" {
-		reason = "the value converted to " + name + " here reaches an empty or outside interface, and " + declaringInterface(ws, c.method, gone) + " has a method named " + c.method
+		reason = "the value converted to " + name + " here reaches an empty or outside interface, and " + knownNameSource(ws, c.method, gone)
 
 		return ImplicitUse{Pos: c.at, File: c.file, Reason: reason}
 	}
@@ -339,12 +346,6 @@ func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 			if ok {
 				b.add(b.info.TypeOf(n.Value), ch.Elem())
 			}
-		case *ast.TypeAssertExpr:
-			b.assert(n.Type)
-		case *ast.CaseClause:
-			for _, e := range n.List {
-				b.assert(e)
-			}
 		case *ast.IndexListExpr:
 			b.outsideTypeArguments(n.X, n.Indices)
 		case *ast.IndexExpr:
@@ -358,14 +359,6 @@ func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 
 		return true
 	})
-}
-
-// assert records the interface a type assertion or type switch case names.
-func (b *conversionCollector) assert(typ ast.Expr) {
-	t := b.info.TypeOf(typ)
-	if t != nil && gotypes.IsInterface(t) {
-		b.asserted = append(b.asserted, t.Underlying().(*gotypes.Interface))
-	}
 }
 
 func underlying(t gotypes.Type) gotypes.Type {
@@ -741,34 +734,67 @@ func deletedFields(deleted map[ast.Node]bool) map[token.Pos]bool {
 	return gone
 }
 
-// declaringInterface describes an interface that declares a method called name,
-// not one of the deleted at the positions in gone: a named one of the workspace
-// if there is one.
-func declaringInterface(ws *types.Workspace, name string, gone map[token.Pos]bool) string {
-	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
-		pkg := ws.Packages[key].TypesPkg
-		if pkg == nil {
-			continue
+// knownNameSource says why a method called name counts as one that may be
+// called through an interface: the named interface of the workspace or of an
+// import that declares one (not one of the deleted at the positions in gone), a
+// template that selects the name, or the name being well known.
+func knownNameSource(ws *types.Workspace, name string, gone map[token.Pos]bool) string {
+	has := func(tn *gotypes.TypeName) bool {
+		iface, ok := tn.Type().Underlying().(*gotypes.Interface)
+		if !ok {
+			return false
 		}
 
-		for _, n := range pkg.Scope().Names() {
-			tn, ok := pkg.Scope().Lookup(n).(*gotypes.TypeName)
-			if !ok {
-				continue
+		for m := range iface.Methods() {
+			if m.Name() == name && !gone[m.Origin().Pos()] {
+				return true
 			}
+		}
 
-			iface, ok := tn.Type().Underlying().(*gotypes.Interface)
-			if !ok {
-				continue
-			}
-
-			for m := range iface.Methods() {
-				if m.Name() == name && !gone[m.Origin().Pos()] {
-					return "the interface " + pkg.Name() + "." + tn.Name()
+		return false
+	}
+	declaring := func(pkgs []*gotypes.Package, label func(*gotypes.Package) string) string {
+		for _, pkg := range pkgs {
+			for _, n := range pkg.Scope().Names() {
+				tn, ok := pkg.Scope().Lookup(n).(*gotypes.TypeName)
+				if ok && has(tn) {
+					return "the interface " + label(pkg) + "." + tn.Name() + " has a method named " + name
 				}
 			}
 		}
+
+		return ""
 	}
 
-	return "some interface of the workspace or one it imports"
+	var own []*gotypes.Package
+	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
+		if ws.Packages[key].TypesPkg != nil {
+			own = append(own, ws.Packages[key].TypesPkg)
+		}
+	}
+
+	imported := importedPackages(ws)
+	slices.SortFunc(imported, func(a, b *gotypes.Package) int { return cmp.Compare(a.Path(), b.Path()) })
+
+	// The interfaces of internal packages are named last.
+	public := slices.DeleteFunc(slices.Clone(imported), func(p *gotypes.Package) bool { return strings.Contains("/"+p.Path()+"/", "/internal/") })
+
+	for _, from := range []struct {
+		pkgs  []*gotypes.Package
+		label func(*gotypes.Package) string
+	}{{own, (*gotypes.Package).Name}, {public, (*gotypes.Package).Path}, {imported, (*gotypes.Package).Path}} {
+		found := declaring(from.pkgs, from.label)
+		if found != "" {
+			return found
+		}
+	}
+
+	switch {
+	case templateNames(ws)[name]:
+		return "a template selects the name " + name
+	case slices.Contains(wellKnownMethodNames, name) || slices.Contains([]string{"Is", "As", "Unwrap"}, name):
+		return name + " is a well-known name that the standard library calls through interfaces or finds by reflection"
+	}
+
+	return "an interface type of the workspace or of an imported package has a method named " + name
 }

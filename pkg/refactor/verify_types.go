@@ -369,12 +369,24 @@ func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map
 		goVersion := analysis.PackageGoVersion(ws, p.Dir)
 		inPackage, external := packageFileGroups(p)
 
+		// The package with its in-package test files, the plan applied.
+		withTests := over.over[p.ImportPath]
+
 		if !checked[p] {
-			record(verifyFileGroup(p.ImportPath, goVersion, inPackage, changesByFile, ser, importer, over))
+			res := verifyFileGroup(p.ImportPath, goVersion, inPackage, changesByFile, ser, importer, over)
+			record(res)
+
+			withTests = res.modified
 		}
 
 		if len(external) > 0 && (exhaustive[p] || slices.ContainsFunc(external, func(f *types.File) bool { return changesByFile[f.Path] != nil })) {
-			record(verifyFileGroup(p.ImportPath+"_test", goVersion, external, changesByFile, ser, importer, over))
+			var modImporter gotypes.Importer = over
+			if withTests != nil {
+				// External tests see the helpers its in-package tests export.
+				modImporter = &overlayImporter{base: over, over: map[string]*gotypes.Package{p.ImportPath: withTests}}
+			}
+
+			record(verifyFileGroup(p.ImportPath+"_test", goVersion, external, changesByFile, ser, importer, modImporter))
 		}
 	}
 

@@ -16,7 +16,7 @@ import (
 func markerMethods(ws *types.Workspace) map[token.Pos]bool {
 	impls := make(map[string][]implementation)
 
-	eachTypedFile(ws, func(file *types.File, info *gotypes.Info) {
+	eachTypedFile(ws, packageFiles, func(file *types.File, info *gotypes.Info) {
 		if file.AST == nil {
 			return
 		}
