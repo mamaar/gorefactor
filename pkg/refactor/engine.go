@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -643,9 +644,23 @@ func (e *DefaultEngine) InlineFunctionAcrossConfigs(req types.InlineFunctionRequ
 
 // SafeDeleteBlockingReferences reports what would block a SafeDeleteAcrossConfigs for req
 // under any build configuration covering the workspace, regardless of
-// req.Force and without deleting anything.
+// req.Force and without deleting anything. The type errors the delete would
+// cause are among them.
 func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest) ([]types.Blocker, error) {
-	return e.blockersAcrossConfigs(&safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}})
+	p := &safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}}
+
+	blockers, err := e.blockersAcrossConfigs(p)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, b := range p.typeErrorBlockers() {
+		if !slices.ContainsFunc(blockers, func(o types.Blocker) bool { return o.File == b.File && o.Line == b.Line }) {
+			blockers = append(blockers, b)
+		}
+	}
+
+	return blockers, nil
 }
 
 // SafeDeleteAcrossConfigs deletes a symbol, under every build
@@ -666,7 +681,9 @@ func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*t
 		return nil, err
 	}
 
-	if !req.Force {
+	if req.Force {
+		plan.SkippedSites = withNewSites(plan.SkippedSites, p.typeErrorSites())
+	} else {
 		p.reportTypeChecks(plan)
 	}
 

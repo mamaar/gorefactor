@@ -178,7 +178,7 @@ func compareUnused(a, b *UnusedSymbol) int { return compareSymbols(a.Symbol, b.S
 // interface type in the workspace, named or not, plus those of the interfaces
 // the type-checked packages import, well-known standard library ones and those
 // templates select. A method with such a name may be called through an
-// interface or by reflection. Interface methods among the deleted nodes do not count.
+// interface or by reflection. Interface methods in the deleted nodes do not count.
 func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool) map[string]bool {
 	names := make(map[string]bool)
 
@@ -250,6 +250,10 @@ type interfaceMethodCollector struct {
 }
 
 func (c *interfaceMethodCollector) Visit(n ast.Node) ast.Visitor {
+	if c.deleted[n] {
+		return nil
+	}
+
 	iface, ok := n.(*ast.InterfaceType)
 	if !ok || iface.Methods == nil {
 		return c

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/format"
 	"maps"
 	"slices"
 	"strings"
@@ -432,7 +431,7 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 	cut := make(map[ast.Node]bool)
 
 	for _, t := range targets {
-		if t.field == nil && cut[t.node] {
+		if t.field != nil || cut[t.node] {
 			continue
 		}
 
@@ -444,6 +443,15 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 		removals[t.file] = append(removals[t.file], change)
 		if !slices.Contains(plan.AffectedFiles, t.file.Path) {
 			plan.AffectedFiles = append(plan.AffectedFiles, t.file.Path)
+		}
+	}
+
+	for _, fc := range fieldChanges(ws, targets) {
+		plan.Changes = append(plan.Changes, fc.change)
+
+		removals[fc.file] = append(removals[fc.file], fc.change)
+		if !slices.Contains(plan.AffectedFiles, fc.file.Path) {
+			plan.AffectedFiles = append(plan.AffectedFiles, fc.file.Path)
 		}
 	}
 
@@ -589,14 +597,7 @@ func findFieldDeclaration(file *pkgtypes.File, symbol *pkgtypes.Symbol) *ast.Fie
 
 func (op *SafeDeleteOperation) generateRemovalChange(ws *pkgtypes.Workspace, t deletionTarget) pkgtypes.Change {
 	requested := t.root
-	var start, end int
-
-	var newText string
-	if t.field != nil {
-		start, end, newText = fieldRemoval(ws, t)
-	} else {
-		start, end = calculateRemovalRange(ws, t)
-	}
+	start, end := calculateRemovalRange(ws, t)
 
 	oldText := ""
 	if start >= 0 && end <= len(t.file.OriginalContent) && start <= end {
@@ -608,135 +609,13 @@ func (op *SafeDeleteOperation) generateRemovalChange(ws *pkgtypes.Workspace, t d
 		desc = fmt.Sprintf("Remove method %s.%s (deleted with type %s)", requested.Name, t.symbol.Name, requested.Name)
 	}
 
-	// "Replace" marks the change as a fragment for the syntax validator.
-	switch {
-	case t.field != nil && t.symbol.Kind == pkgtypes.MethodSymbol:
-		desc = fmt.Sprintf("Replace interface text after removing method %s.%s", t.symbol.Parent.Name, t.symbol.Name)
-	case t.field != nil:
-		desc = fmt.Sprintf("Replace struct text after removing field %s.%s", t.symbol.Parent.Name, t.symbol.Name)
-	}
-
 	return pkgtypes.Change{
 		File:        t.file.Path,
 		Start:       start,
 		End:         end,
 		OldText:     oldText,
-		NewText:     newText,
 		Description: desc,
 	}
-}
-
-// fieldRemoval returns the replacement for deleting one field name: the whole
-// line for a single-name field, only the name for `A, B T`. The file is then
-// gofmt'ed so struct column alignment is recomputed, and the change is trimmed
-// to the span that differs from the original.
-func fieldRemoval(ws *pkgtypes.Workspace, t deletionTarget) (int, int, string) {
-	content := t.file.OriginalContent
-	cutStart, cutEnd := fieldCutRange(ws, t)
-	edited := append(append([]byte{}, content[:cutStart]...), content[cutEnd:]...)
-
-	formatted, err := format.Source(edited)
-	if err != nil {
-		formatted = edited
-	}
-
-	prefix := 0
-	for prefix < len(content) && prefix < len(formatted) && content[prefix] == formatted[prefix] {
-		prefix++
-	}
-
-	suffix := 0
-	for suffix < len(content)-prefix && suffix < len(formatted)-prefix &&
-		content[len(content)-1-suffix] == formatted[len(formatted)-1-suffix] {
-		suffix++
-	}
-
-	return prefix, len(content) - suffix, string(formatted[prefix : len(formatted)-suffix])
-}
-
-func fieldCutRange(ws *pkgtypes.Workspace, t deletionTarget) (int, int) {
-	content := t.file.OriginalContent
-
-	f := t.field
-	if len(f.Names) > 1 {
-		for i, name := range f.Names {
-			if name.Pos() != t.symbol.Position {
-				continue
-			}
-
-			if i+1 < len(f.Names) {
-				return ws.FileSet.Position(name.Pos()).Offset, ws.FileSet.Position(f.Names[i+1].Pos()).Offset
-			}
-
-			return ws.FileSet.Position(f.Names[i-1].End()).Offset, ws.FileSet.Position(name.End()).Offset
-		}
-	}
-
-	first := f.Pos()
-	if f.Doc != nil {
-		first = f.Doc.Pos()
-	}
-
-	last := f.End()
-	if f.Comment != nil {
-		last = f.Comment.End()
-	}
-
-	start, end := ws.FileSet.Position(first).Offset, ws.FileSet.Position(last).Offset
-
-	lineStart := start
-	for lineStart > 0 && content[lineStart-1] != '\n' {
-		lineStart--
-	}
-
-	lineEnd := end
-	for lineEnd < len(content) && content[lineEnd] != '\n' {
-		lineEnd++
-	}
-
-	if len(bytes.TrimSpace(content[lineStart:start])) > 0 || len(bytes.TrimSpace(content[end:lineEnd])) > 0 {
-		return sameLineCutRange(content, start, end)
-	}
-
-	if end < len(content) && content[end] == '\r' {
-		end++
-	}
-
-	if end < len(content) && content[end] == '\n' {
-		end++
-	}
-
-	return lineStart, end
-}
-
-// sameLineCutRange widens the cut of content[start:end], a field that shares
-// its line with other code, over the semicolon that separates it from its
-// neighbour: the one after it, else the one before it.
-func sameLineCutRange(content []byte, start, end int) (int, int) {
-	next := end
-	for next < len(content) && (content[next] == ' ' || content[next] == '\t') {
-		next++
-	}
-
-	if next < len(content) && content[next] == ';' {
-		next++
-		for next < len(content) && (content[next] == ' ' || content[next] == '\t') {
-			next++
-		}
-
-		return start, next
-	}
-
-	prev := start
-	for prev > 0 && (content[prev-1] == ' ' || content[prev-1] == '\t') {
-		prev--
-	}
-
-	if prev > 0 && content[prev-1] == ';' {
-		return prev - 1, end
-	}
-
-	return start, end
 }
 
 // pastTrailingLineComment returns the offset after a // comment that follows

@@ -55,6 +55,12 @@ func (r *TypeCheckResult) OK() bool { return len(r.NewErrors) == 0 }
 // test in verify_types_test.go). imp may be nil when nothing has type-checked
 // ws yet; a fresh parser/importer is then built for this call only.
 func VerifyPlanTypesWithImporter(ws *types.Workspace, plan *types.RefactoringPlan, imp gotypes.Importer) *TypeCheckResult {
+	return verifyPlanTypes(ws, plan, imp)
+}
+
+// verifyPlanTypes is VerifyPlanTypesWithImporter that also checks the packages
+// in also, tests and external tests included, against the plan's API.
+func verifyPlanTypes(ws *types.Workspace, plan *types.RefactoringPlan, imp gotypes.Importer, also ...*types.Package) *TypeCheckResult {
 	if ws == nil {
 		return &TypeCheckResult{Skipped: "no workspace provided"}
 	}
@@ -80,7 +86,14 @@ func VerifyPlanTypesWithImporter(ws *types.Workspace, plan *types.RefactoringPla
 	fileToPkg := packagesByFile(ws)
 
 	touched := make(map[*types.Package]bool)
+	exhaustive := make(map[*types.Package]bool, len(also))
+
 	var untracked []string
+
+	for _, pkg := range also {
+		touched[pkg] = true
+		exhaustive[pkg] = true
+	}
 
 	for file := range changesByFile {
 		pkg, ok := fileToPkg[file]
@@ -130,7 +143,7 @@ func VerifyPlanTypesWithImporter(ws *types.Workspace, plan *types.RefactoringPla
 		// runs over the same plan (touched is a map).
 		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].ImportPath < pkgs[j].ImportPath })
 
-		result.NewErrors, result.unused, skipped = verifyTouched(ws, pkgs, changesByFile, importer)
+		result.NewErrors, result.unused, skipped = verifyTouched(ws, pkgs, changesByFile, importer, exhaustive)
 	}
 
 	if len(untracked) > 0 {
@@ -299,8 +312,10 @@ func orderVerification(ws *types.Workspace, touched []*types.Package, changesByF
 // verifyTouched checks the touched packages and returns the errors the plan
 // adds. Packages that change or import a changed package are checked first
 // against the plan's API, and the rest are checked against them. The own
-// errors of packages the plan does not edit are not counted.
-func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map[string][]types.Change, importer gotypes.Importer) (newErrors []string, unused []unusedName, skipped []string) {
+// errors of packages the plan does not edit are not counted. The external
+// tests of a package are checked only when the plan edits them or the package
+// is in exhaustive.
+func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map[string][]types.Change, importer gotypes.Importer, exhaustive map[*types.Package]bool) (newErrors []string, unused []unusedName, skipped []string) {
 	ser := NewSerializer()
 	over := &overlayImporter{base: importer, over: make(map[string]*gotypes.Package)}
 	order := orderVerification(ws, pkgs, changesByFile)
@@ -358,7 +373,7 @@ func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map
 			record(verifyFileGroup(p.ImportPath, goVersion, inPackage, changesByFile, ser, importer, over))
 		}
 
-		if slices.ContainsFunc(external, func(f *types.File) bool { return changesByFile[f.Path] != nil }) {
+		if len(external) > 0 && (exhaustive[p] || slices.ContainsFunc(external, func(f *types.File) bool { return changesByFile[f.Path] != nil })) {
 			record(verifyFileGroup(p.ImportPath+"_test", goVersion, external, changesByFile, ser, importer, over))
 		}
 	}

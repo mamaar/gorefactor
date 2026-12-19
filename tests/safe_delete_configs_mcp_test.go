@@ -228,8 +228,8 @@ func TestSafeDelete_SingleConfigRefusalAndResultAreUnchanged(t *testing.T) {
 	defer sess.Close()
 
 	res, text := callSafeDelete(context.Background(), t, sess, "f", "p/f.go", false, false)
-	if !res.IsError || text != wantExactBlockedError("f", 1) {
-		t.Errorf("error = %q (IsError %v), want %q", text, res.IsError, wantExactBlockedError("f", 1))
+	if !res.IsError || !strings.HasPrefix(text, wantExactBlockedError("f", 1)+"\n  ") || !strings.Contains(text, "use.go:3") {
+		t.Errorf("error = %q (IsError %v), want %q and the reference listed", text, res.IsError, wantExactBlockedError("f", 1))
 	}
 
 	for _, dryRun := range []bool{true, false} {

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"maps"
 	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -41,11 +42,12 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool {
 // does not count, and a deleted interface method no longer declares anything.
 func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos]ImplicitUse {
 	uses := make(map[token.Pos]ImplicitUse)
+	gone := deletedFields(deleted)
 	for pos, c := range collectConversions(ws, deleted).used {
-		uses[pos] = c.useOf(pos)
+		uses[pos] = c.useOf(ws, pos, gone)
 	}
 
-	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted), gone: deletedFields(deleted)}
+	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted), gone: gone}
 	for _, c := range tests.convs {
 		if !gotypes.IsInterface(c.src) {
 			tests.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
@@ -55,7 +57,7 @@ func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos
 	for pos, c := range tests.used {
 		_, ok := uses[pos]
 		if !ok {
-			uses[pos] = c.useOf(pos)
+			uses[pos] = c.useOf(ws, pos, gone)
 		}
 	}
 
@@ -113,6 +115,10 @@ type conversion struct {
 	src, dst gotypes.Type
 	at       token.Pos
 	file     *types.File
+	// method is set when the conversion keeps a method only because the value
+	// reaches an empty or outside interface and some known interface has a
+	// method of that name.
+	method string
 }
 
 // compareConversions orders conversions the same way in every run.
@@ -120,12 +126,19 @@ func compareConversions(a, b conversion) int {
 	return cmp.Or(cmp.Compare(a.file.Path, b.file.Path), cmp.Compare(a.at, b.at))
 }
 
-// useOf describes c as a use of the method whose name is at pos.
-func (c conversion) useOf(pos token.Pos) ImplicitUse {
+// useOf describes c as a use of the method whose name is at pos. The methods
+// at the positions in gone are deleted.
+func (c conversion) useOf(ws *types.Workspace, pos token.Pos, gone map[token.Pos]bool) ImplicitUse {
 	name := gotypes.TypeString(c.dst, (*gotypes.Package).Name)
 	reason := "the value converted to the interface " + name + " here may be used through the method"
 
-	for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface), nil) {
+	if c.method != "" {
+		reason = "the value converted to " + name + " here reaches an empty or outside interface, and " + declaringInterface(ws, c.method, gone) + " has a method named " + c.method
+
+		return ImplicitUse{Pos: c.at, File: c.file, Reason: reason}
+	}
+
+	for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface), gone) {
 		if f.Origin().Pos() == pos {
 			reason = "a value is converted to the interface " + name + " here, which needs the method"
 		}
@@ -209,6 +222,12 @@ func (g *usageGraph) addTestConversions(ws *types.Workspace) {
 // testConversions returns the conversions in the test files of ws outside the
 // deleted nodes.
 func testConversions(ws *types.Workspace, deleted map[ast.Node]bool) []conversion {
+	return conversionsIn(ws, deleted, func(pkg *types.Package) []*types.File { return sortedFiles(pkg.TestFiles) })
+}
+
+// conversionsIn returns the conversions in the files of each package that
+// files selects, outside the deleted nodes.
+func conversionsIn(ws *types.Workspace, deleted map[ast.Node]bool, files func(*types.Package) []*types.File) []conversion {
 	b := &conversionCollector{ws: ws, deleted: deleted, recvParams: make(map[*gotypes.TypeParam]*gotypes.TypeParam)}
 
 	for _, pkg := range ws.Packages {
@@ -216,7 +235,7 @@ func testConversions(ws *types.Workspace, deleted map[ast.Node]bool) []conversio
 			continue
 		}
 
-		for _, file := range pkg.TestFiles {
+		for _, file := range files(pkg) {
 			b.info = pkg.TypesInfo
 			if pkg.ExternalTestTypesInfo != nil && file.AST != nil && file.AST.Name.Name != pkg.Name {
 				b.info = pkg.ExternalTestTypesInfo
@@ -543,7 +562,7 @@ func (b *conversionCollector) add(src, dst gotypes.Type) {
 
 	_, ok = dst.Underlying().(*gotypes.Interface)
 	if ok {
-		b.convs = append(b.convs, conversion{src, dst, b.at, b.file})
+		b.convs = append(b.convs, conversion{src: src, dst: dst, at: b.at, file: b.file})
 	}
 }
 
@@ -662,6 +681,7 @@ func (b *conversionCollector) keepKnown(c conversion, t gotypes.Type, seen map[g
 
 	for method := range ms.Methods() {
 		if b.names[method.Obj().Name()] {
+			c.method = method.Obj().Name()
 			b.keep(c, method.Obj())
 		}
 	}
@@ -700,21 +720,55 @@ func (b *conversionCollector) keep(c conversion, obj gotypes.Object) {
 	}
 }
 
-// deletedFields returns the positions of the names of the fields among the
+// deletedFields returns the positions of the names of the fields in the
 // deleted nodes: struct fields and interface methods.
 func deletedFields(deleted map[ast.Node]bool) map[token.Pos]bool {
 	gone := make(map[token.Pos]bool)
 
 	for n := range deleted {
-		field, ok := n.(*ast.Field)
-		if !ok {
-			continue
-		}
+		ast.Inspect(n, func(n ast.Node) bool {
+			field, ok := n.(*ast.Field)
+			if ok {
+				for _, name := range field.Names {
+					gone[name.Pos()] = true
+				}
+			}
 
-		for _, name := range field.Names {
-			gone[name.Pos()] = true
-		}
+			return true
+		})
 	}
 
 	return gone
+}
+
+// declaringInterface describes an interface that declares a method called name,
+// not one of the deleted at the positions in gone: a named one of the workspace
+// if there is one.
+func declaringInterface(ws *types.Workspace, name string, gone map[token.Pos]bool) string {
+	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
+		pkg := ws.Packages[key].TypesPkg
+		if pkg == nil {
+			continue
+		}
+
+		for _, n := range pkg.Scope().Names() {
+			tn, ok := pkg.Scope().Lookup(n).(*gotypes.TypeName)
+			if !ok {
+				continue
+			}
+
+			iface, ok := tn.Type().Underlying().(*gotypes.Interface)
+			if !ok {
+				continue
+			}
+
+			for m := range iface.Methods() {
+				if m.Name() == name && !gone[m.Origin().Pos()] {
+					return "the interface " + pkg.Name() + "." + tn.Name()
+				}
+			}
+		}
+	}
+
+	return "some interface of the workspace or one it imports"
 }

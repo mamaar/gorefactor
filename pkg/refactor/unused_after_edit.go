@@ -23,11 +23,13 @@ type unusedName struct {
 
 // verifyWithoutUnused type-checks plan in v, after adding the removal of the
 // local variables and imports that its changes leave unused. Calls whose
-// result nothing reads are kept. What cannot be removed stays a new error.
-func verifyWithoutUnused(v *analysis.View, plan *types.RefactoringPlan) *TypeCheckResult {
+// result nothing reads are kept. What cannot be removed stays a new error. The
+// packages in also are checked too, which a plan does not otherwise do for
+// those it does not edit.
+func verifyWithoutUnused(v *analysis.View, plan *types.RefactoringPlan, also ...*types.Package) *TypeCheckResult {
 	planned := plan.Changes
 	check := func() *TypeCheckResult {
-		return VerifyPlanTypesWithImporter(v.Workspace, plan, v.Parser.Importer())
+		return verifyPlanTypes(v.Workspace, plan, v.Parser.Importer(), also...)
 	}
 
 	first := check()

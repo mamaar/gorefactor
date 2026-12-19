@@ -1,10 +1,16 @@
 package refactor
 
 import (
+	"bytes"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -96,4 +102,152 @@ func assertionUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 	}
 
 	return out
+}
+
+// verifyAlso is verify that also checks the packages in also.
+func (p *planTypeChecks) verifyAlso(v *analysis.View, plan *types.RefactoringPlan, also []*types.Package) *TypeCheckResult {
+	check := viewTypeCheck{view: v, result: verifyWithoutUnused(v, plan, also...)}
+
+	i := slices.IndexFunc(p.checks, func(c viewTypeCheck) bool { return c.view == v })
+	if i < 0 {
+		p.checks = append(p.checks, check)
+	} else {
+		p.checks[i] = check
+	}
+
+	return check.result
+}
+
+// packagesLosingMethods returns the packages that declare an interface method
+// among targets and every workspace package that depends on one of them, which
+// can break without naming the method.
+func packagesLosingMethods(ws *types.Workspace, targets []deletionTarget) []*types.Package {
+	var out []*types.Package
+
+	for _, t := range targets {
+		pkg := findPackageForFile(ws, t.file.Path)
+		if !t.isInterfaceMethod() || pkg == nil {
+			continue
+		}
+
+		for _, p := range append([]*types.Package{pkg}, dependentsOf(ws, pkg)...) {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+
+	return out
+}
+
+// dependentsOf returns the workspace packages that import pkg, directly or
+// through other packages, tests and external tests included.
+func dependentsOf(ws *types.Workspace, pkg *types.Package) []*types.Package {
+	byImport := packagesByImportPath(ws)
+
+	var out []*types.Package
+
+	for _, g := range groupsSeeing(ws, pkg) {
+		p := byImport[strings.TrimSuffix(g.path, "_test")]
+		if p != nil && p != pkg && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// typeErrorPos splits a type error into file, line, column and message.
+var typeErrorPos = regexp.MustCompile(`^(.+?):(\d+):(\d+): (.*)$`)
+
+// recordTypeErrors keeps the new type errors of plan, as checked in v, to list
+// them when the delete is forced or confirmed.
+func (p *safeDeletePlanner) recordTypeErrors(v *analysis.View, plan *types.RefactoringPlan, result *TypeCheckResult) {
+	if p.typeSites == nil {
+		p.typeSites = make(map[*analysis.View][]types.SkippedSite)
+	}
+
+	p.typeSites[v] = nil
+
+	for _, e := range result.NewErrors {
+		file, line, msg := originalTypeError(v.Workspace, plan, e)
+		p.typeSites[v] = append(p.typeSites[v], types.SkippedSite{File: file, Line: line, Reason: "type error after the deletion: " + msg})
+	}
+}
+
+// typeErrorSites returns the type errors the latest plans would cause, as
+// skipped sites.
+func (p *safeDeletePlanner) typeErrorSites() []types.SkippedSite {
+	var out []types.SkippedSite
+
+	for _, sites := range p.typeSites {
+		out = append(out, sites...)
+	}
+
+	slices.SortFunc(out, func(a, b types.SkippedSite) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
+	})
+
+	return slices.Compact(out)
+}
+
+// typeErrorBlockers returns the type errors the latest plans would cause, as
+// blockers.
+func (p *safeDeletePlanner) typeErrorBlockers() []types.Blocker {
+	var out []types.Blocker
+
+	for _, site := range p.typeErrorSites() {
+		out = append(out, types.Blocker{Reference: types.Reference{File: site.File, Line: site.Line}, Implicit: site.Reason})
+	}
+
+	return out
+}
+
+// originalTypeError splits the type error e of the files with plan applied
+// into file, line and message, with the line the error's code has before it.
+// An error in code the plan wrote keeps its line in the edited file.
+func originalTypeError(ws *types.Workspace, plan *types.RefactoringPlan, e string) (file string, line int, msg string) {
+	m := typeErrorPos.FindStringSubmatch(e)
+	if m == nil {
+		return "", 0, e
+	}
+
+	file, msg = m[1], m[4]
+	line, _ = strconv.Atoi(m[2])
+	col, _ := strconv.Atoi(m[3])
+
+	f, _, err := ws.FindFile(file)
+	if err != nil {
+		return file, line, msg
+	}
+
+	changes := slices.DeleteFunc(slices.Clone(plan.Changes), func(c types.Change) bool { return c.File != file })
+
+	edited, err := NewSerializer().ApplyChangesToContent(f.OriginalContent, changes)
+	if err != nil {
+		return file, line, msg
+	}
+
+	offset := 0
+	for range line - 1 {
+		offset += bytes.IndexByte(edited[offset:], '\n') + 1
+	}
+
+	before, ok := offsetBefore(changes, unusedName{file: file, offset: offset + col - 1})
+	if !ok {
+		return file, line, msg
+	}
+
+	return file, 1 + bytes.Count(f.OriginalContent[:before], []byte("\n")), msg
+}
+
+// withNewSites appends the sites that are not at a file and line sites has one at.
+func withNewSites(sites, more []types.SkippedSite) []types.SkippedSite {
+	for _, m := range more {
+		if !slices.ContainsFunc(sites, func(s types.SkippedSite) bool { return s.File == m.File && s.Line == m.Line }) {
+			sites = append(sites, m)
+		}
+	}
+
+	return sites
 }

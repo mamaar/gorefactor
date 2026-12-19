@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -29,6 +30,11 @@ type safeDeletePlanner struct {
 	// first error that resolving it gave.
 	found      []bool
 	lookupErrs []error
+	// propagating holds the keys of the methods whose closure goes with them,
+	// under any configuration.
+	propagating types.SymbolKeySet
+	// typeSites holds the type errors of each view's latest plan.
+	typeSites map[*analysis.View][]types.SkippedSite
 }
 
 // requestedRoots holds the symbols a view is asked to delete. When there are
@@ -90,10 +96,59 @@ func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeyS
 			return requestedRoots{}, p.stepError(i, err)
 		}
 
-		roots = append(roots, members...)
+		roots = withMembers(roots, members)
+		p.propagate(members)
 	}
 
-	return requestedRoots{withLinkedSymbols(ws, roots, linked), notFound}, nil
+	requested := len(roots)
+
+	roots = withLinkedSymbols(ws, roots, linked)
+	for _, sym := range slices.Clone(roots[requested:]) {
+		if !p.propagating.Has(symbolKeyOrZero(sym)) {
+			continue
+		}
+
+		members, err := propagatedSymbols(ws, sym)
+		if err != nil {
+			return requestedRoots{}, err
+		}
+
+		roots = withMembers(roots, members)
+		p.propagate(members)
+	}
+
+	return requestedRoots{roots, notFound}, nil
+}
+
+// propagate records that the closure of the methods goes with them.
+func (p *safeDeletePlanner) propagate(members []*types.Symbol) {
+	if p.propagating == nil {
+		p.propagating = make(types.SymbolKeySet)
+	}
+
+	for _, m := range members {
+		addSymbolKey(p.propagating, m)
+	}
+}
+
+func symbolKeyOrZero(sym *types.Symbol) types.SymbolKey {
+	key, _ := symbolKeyOf(sym)
+	return key
+}
+
+// withMembers appends the members that symbols do not cover yet.
+func withMembers(symbols, members []*types.Symbol) []*types.Symbol {
+	have := keysOf(symbols)
+
+	for _, m := range members {
+		key, ok := symbolKeyOf(m)
+		if ok && !have.Has(key) {
+			symbols = append(symbols, m)
+			have[key] = struct{}{}
+		}
+	}
+
+	return symbols
 }
 
 func (p *safeDeletePlanner) stepError(i int, err error) error {
@@ -178,7 +233,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	}
 
 	if len(keys) > 0 || hasInterfaceMethod {
-		p.verify(v, plan)
+		p.recordTypeErrors(v, plan, p.verifyAlso(v, plan, packagesLosingMethods(ws, targets)))
 	}
 
 	op.dropAnalysis()
@@ -345,25 +400,30 @@ func (p *safeDeletePlanner) wrap(err error) error {
 	return fmt.Errorf("%s: %w", p.errPrefix, err)
 }
 
-// blockerNotes lists the blockers that only some configurations see or that
-// could not be type-checked, one per line. It is empty when there are none.
+// blockerNotes lists the blockers, one per line: the references first, then
+// what only some configurations see, could not be type-checked or is an
+// implicit use.
 func blockerNotes(blockers []types.Blocker) string {
-	var b strings.Builder
-	listed := 0
-
-	for _, blocker := range blockers {
-		note := blocker.Note()
-		if note == "" {
-			continue
+	implicit := func(b types.Blocker) int {
+		if b.Implicit != "" {
+			return 1
 		}
 
-		if listed++; listed <= maxListedBlockers {
-			fmt.Fprintf(&b, "\n  %s:%d%s", blocker.File, blocker.Line, note)
-		}
+		return 0
 	}
+	ordered := slices.SortedStableFunc(slices.Values(blockers), func(a, b types.Blocker) int {
+		return cmp.Compare(implicit(a), implicit(b))
+	})
 
-	if listed > maxListedBlockers {
-		fmt.Fprintf(&b, "\n  …and %d more", listed-maxListedBlockers)
+	var b strings.Builder
+
+	for i, blocker := range ordered {
+		if i == maxListedBlockers {
+			fmt.Fprintf(&b, "\n  …and %d more", len(ordered)-maxListedBlockers)
+			break
+		}
+
+		fmt.Fprintf(&b, "\n  %s:%d%s", blocker.File, blocker.Line, blocker.Note())
 	}
 
 	return b.String()

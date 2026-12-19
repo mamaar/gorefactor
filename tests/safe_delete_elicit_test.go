@@ -92,7 +92,7 @@ func readTmpMain(t *testing.T, dir string) string {
 // false: pkg/refactor/safe_delete.go's Validate builds "cannot safely
 // delete %s: found %d references (use --force to delete anyway)", which
 // pkg/refactor/engine.go's SafeDelete wraps with "safe delete operation
-// validation failed: %w".
+// validation failed: %w", and then lists the references one per line.
 func wantExactBlockedError(symbol string, refCount int) string {
 	return "safe delete operation validation failed: cannot safely delete " + symbol +
 		": found " + strconv.Itoa(refCount) + " references (use --force to delete anyway)"
@@ -281,7 +281,7 @@ func TestSafeDeleteElicit_URLOnlyClient_ExactError(t *testing.T) {
 			result, text := callSafeDelete(ctx, t, sess, "deprecatedHelper", "main.go", false, false)
 
 			want := wantExactBlockedError("deprecatedHelper", 2)
-			if !result.IsError || text != want {
+			if !result.IsError || !strings.HasPrefix(text, want+"\n  ") {
 				t.Fatalf("IsError = %v, text = %q, want refusal %q", result.IsError, text, want)
 			}
 
@@ -386,7 +386,7 @@ func TestSafeDeleteElicit_NoHandler_ExactError(t *testing.T) {
 	}
 
 	want := wantExactBlockedError("deprecatedHelper", 2)
-	if text != want {
+	if !strings.HasPrefix(text, want+"\n  ") {
 		t.Fatalf("error text mismatch:\n got:  %q\n want: %q", text, want)
 	}
 
