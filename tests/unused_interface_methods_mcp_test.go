@@ -696,3 +696,28 @@ func TestUnused_InterfaceMethodOfAnUnexportedInterfaceTheAPIExposesIsExported(t 
 		})
 	}
 }
+
+// A constraint that names itself (type Ord[T Ord[T]]) reaches itself again
+// through its type parameter; the walk ends and the method counts as exposed.
+func TestUnused_InterfaceMethodOfASelfReferringConstraintIsExported(t *testing.T) {
+	const src = `package p
+
+type Ord[T Ord[T]] interface {
+	Less(T) bool
+	Unused()
+}
+
+func Sort[T Ord[T]](xs []T) {
+	for _, x := range xs {
+		_ = x.Less(x)
+	}
+}
+`
+
+	got, _ := callUnused(t, nil, map[string]string{"p/p.go": src})
+	for _, it := range got.Unused {
+		if it.Name == "Unused" {
+			t.Errorf("Unused reported: %s", it.Reason)
+		}
+	}
+}

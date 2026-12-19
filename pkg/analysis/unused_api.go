@@ -13,7 +13,7 @@ import (
 // signature, its exported and embedded fields, and the exported methods of the
 // types met on the way. Test files declare no API.
 func exposedInterfaces(ws *types.Workspace) map[token.Pos]bool {
-	e := &exposure{ws: ws, named: make(map[*gotypes.Interface][]*gotypes.Named), seen: make(map[*gotypes.Named]bool), out: make(map[token.Pos]bool)}
+	e := &exposure{ws: ws, named: make(map[*gotypes.Interface][]*gotypes.Named), seen: make(map[*gotypes.Named]bool), params: make(map[*gotypes.TypeParam]bool), out: make(map[token.Pos]bool)}
 
 	eachNamedInterface(ws, func(n *gotypes.Named, iface *gotypes.Interface) {
 		e.named[iface] = append(e.named[iface], n)
@@ -42,7 +42,9 @@ type exposure struct {
 	// which a defined type shares with the type it is defined from.
 	named map[*gotypes.Interface][]*gotypes.Named
 	seen  map[*gotypes.Named]bool
-	out   map[token.Pos]bool
+	// params ends the walk of constraints that name their own parameter.
+	params map[*gotypes.TypeParam]bool
+	out    map[token.Pos]bool
 }
 
 func (e *exposure) reach(t gotypes.Type) {
@@ -112,6 +114,11 @@ func (e *exposure) reach(t gotypes.Type) {
 			e.reach(v.Type())
 		}
 	case *gotypes.TypeParam:
+		if e.params[t] {
+			return
+		}
+
+		e.params[t] = true
 		e.reach(t.Constraint())
 	case *gotypes.Union:
 		for i := range t.Len() {
