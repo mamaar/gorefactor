@@ -165,6 +165,16 @@ type ChangeSignatureOperation struct {
 	// forwards a removed result in another build configuration; RemovedReturnIndex
 	// is then given.
 	forwardedSeed bool
+	// peers are the other declarations of this view that change in the same
+	// operation, because another build configuration changes them.
+	peers []signaturePeer
+}
+
+// signaturePeer is a declaration changed in the operation of another one.
+// named is set when it is changed as requested, not because it forwards.
+type signaturePeer struct {
+	fn    *gotypes.Func
+	named bool
 }
 
 // AlteredDecl is a declaration whose signature a ChangeSignatureOperation rewrites.

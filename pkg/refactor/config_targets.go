@@ -3,6 +3,7 @@ package refactor
 import (
 	"fmt"
 	"go/ast"
+	gotypes "go/types"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,6 +102,7 @@ type funcTarget struct {
 	name string // as ChangeSignatureOperation names it: "f" or "Type.Method"
 	file string
 	ft   *ast.FuncType
+	fn   *gotypes.Func
 }
 
 // funcTargetsByKey returns the functions and interface methods ws declares.
@@ -118,7 +120,7 @@ func funcTargetsByKey(ws *types.Workspace) map[types.SymbolKey]funcTarget {
 			ft = decl.Decl.Type
 		}
 
-		targets[key] = funcTarget{key: key, name: qualifiedName(key), file: decl.File.Path, ft: ft}
+		targets[key] = funcTarget{key: key, name: qualifiedName(key), file: decl.File.Path, ft: ft, fn: fn}
 	}
 
 	return targets
@@ -160,6 +162,9 @@ type signatureRun struct {
 	covered types.SymbolKeySet
 	altered []AlteredDecl
 	decls   map[types.SymbolKey]funcTarget
+	// linked holds the targets the view declares for keys linked from other
+	// views, in key order.
+	linked []funcTarget
 }
 
 // execute runs op, adds its plan and returns the declarations it altered.
@@ -193,12 +198,6 @@ type signatureStrategy interface {
 	complete(r *signatureRun)
 }
 
-// targetRanker is a signatureStrategy that plans some linked declarations
-// before others: a lower rank first.
-type targetRanker interface {
-	rank(key types.SymbolKey) int
-}
-
 // planVerifier is a signatureStrategy that checks each view's plan before the
 // view's type information is released.
 type planVerifier interface {
@@ -224,12 +223,8 @@ func planSignatureView(c *viewIndexes, s signatureStrategy, v *analysis.View, li
 		declared[key] = struct{}{}
 	}
 
-	targets := linkedFuncTargets(decls, linked)
-
-	ranker, ok := s.(targetRanker)
-	if ok {
-		slices.SortStableFunc(targets, func(a, b funcTarget) int { return ranker.rank(a.key) - ranker.rank(b.key) })
-	}
+	linkedTargets := linkedFuncTargets(decls, linked)
+	targets := linkedTargets
 
 	if requested != nil {
 		targets = append([]funcTarget{*requested}, targets...)
@@ -240,7 +235,7 @@ func planSignatureView(c *viewIndexes, s signatureStrategy, v *analysis.View, li
 		return configResult{absent: notFound, declared: declared}, nil
 	}
 
-	run := &signatureRun{view: v, idx: idx, covered: make(types.SymbolKeySet), decls: decls}
+	run := &signatureRun{view: v, idx: idx, covered: make(types.SymbolKeySet), decls: decls, linked: linkedTargets}
 
 	for i, t := range targets {
 		isRequested := i == 0 && requested != nil

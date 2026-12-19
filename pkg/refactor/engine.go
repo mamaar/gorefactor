@@ -700,16 +700,25 @@ func (e *DefaultEngine) SafeDeleteWithBlockers(req types.SafeDeleteRequest) (*ty
 // plan. A declaration with the same key as a changed one is changed under every
 // configuration that declares it.
 func (e *DefaultEngine) ChangeSignatureAcrossConfigs(req ChangeSignatureRequest) (*types.RefactoringPlan, error) {
+	plan, _, err := e.changeSignatureAcrossConfigs(req)
+
+	return plan, err
+}
+
+// changeSignatureAcrossConfigs is ChangeSignatureAcrossConfigs that also
+// reports whether the change was refused because a function that returns a call
+// whole would have to lose the result too, which propagate allows.
+func (e *DefaultEngine) changeSignatureAcrossConfigs(req ChangeSignatureRequest) (plan *types.RefactoringPlan, needsPropagate bool, err error) {
 	p := &changeSignaturePlanner{engine: e, req: req}
 
-	plan, err := e.planAcrossConfigs(p)
+	plan, err = e.planAcrossConfigs(p)
 	if err != nil {
-		return nil, err
+		return nil, p.needsPropagate, err
 	}
 
 	p.reportTypeChecks(plan)
 
-	return plan, nil
+	return plan, false, nil
 }
 
 // ValidateRefactoring validates a complete refactoring plan

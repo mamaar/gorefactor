@@ -2,6 +2,7 @@ package refactor
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -57,6 +58,7 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 		declaredIn: make(map[declSite][]string),
 		declViews:  make(map[declKey]int),
 		nilViews:   make(map[declKey]int),
+		plans:      make(map[declKey][]string),
 		calls:      make(map[declKey]map[token.Pos]bool),
 		logger:     e.logger,
 	}
@@ -105,14 +107,22 @@ func (r *alwaysNilRun) confirmAcrossConfigs(e *DefaultEngine, views []*analysis.
 	}
 
 	for _, d := range r.decls {
-		if d.Reason != "" || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" {
+		if d.Reason != "" || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" || r.viewsAgree(d.key) {
 			continue
 		}
 
-		plan, err := e.ChangeSignatureAcrossConfigs(ChangeSignatureRequest{
+		req := ChangeSignatureRequest{
 			FunctionName: d.key.displayName(), SourceFile: d.File, Subcommand: "remove_return",
 			NewReturns: d.keep, PropagateToInterface: d.Propagate,
-		})
+		}
+
+		plan, needsPropagate, err := e.changeSignatureAcrossConfigs(req)
+		if err != nil && needsPropagate && !d.Propagate {
+			// Another configuration's function returns this one's call whole.
+			d.Propagate, req.PropagateToInterface = true, true
+			plan, _, err = e.changeSignatureAcrossConfigs(req)
+		}
+
 		if err == nil {
 			err = GeneratedFileEdits(plan.Changes)
 		}
@@ -123,6 +133,15 @@ func (r *alwaysNilRun) confirmAcrossConfigs(e *DefaultEngine, views []*analysis.
 			d.Reason = err.Error()
 		}
 	}
+}
+
+// viewsAgree reports whether every view that declares key made the same plan
+// for it: nothing a view lacks, a declaration, a forwarder or a caller, can
+// change what the views' own judgements found.
+func (r *alwaysNilRun) viewsAgree(key declKey) bool {
+	plans := r.plans[key]
+
+	return len(plans) == r.declViews[key] && !slices.ContainsFunc(plans, func(p string) bool { return p != plans[0] })
 }
 
 // typeErrorsOf returns why plan, which change_signature made, cannot be
@@ -163,6 +182,9 @@ type alwaysNilRun struct {
 	// which every return of it is nil.
 	declViews map[declKey]int
 	nilViews  map[declKey]int
+	// plans holds the fingerprint of the plan each view made for a function it
+	// accepted.
+	plans map[declKey][]string
 	// calls is keyed by Lparen, which every link of a method chain shares.
 	calls  map[declKey]map[token.Pos]bool
 	logger *slog.Logger
@@ -200,6 +222,11 @@ func (r *alwaysNilRun) visit(v *analysis.View) error {
 
 		r.nilViews[key]++
 		j := r.judge(v, idx, decls, survey, fn, key, decl)
+
+		if j.reason == "" {
+			r.plans[key] = append(r.plans[key], j.fingerprint)
+		}
+
 		r.add(v, fn, decl, key, j)
 
 		if r.calls[key] == nil {
@@ -222,6 +249,21 @@ func (r *alwaysNilRun) visit(v *analysis.View) error {
 type nilJudgement struct {
 	reason    string
 	propagate bool
+	// fingerprint identifies the plan that was accepted.
+	fingerprint string
+}
+
+// fingerprintOf identifies the changes of plan, whatever their order.
+func fingerprintOf(plan *types.RefactoringPlan) string {
+	ids := make([]string, len(plan.Changes))
+	for i, c := range plan.Changes {
+		ids[i] = fmt.Sprintf("%#v", identityOf(c))
+	}
+
+	slices.Sort(ids)
+	sum := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+
+	return string(sum[:])
 }
 
 // judge runs the remove_return operation that changes fn, the way change_signature
@@ -296,7 +338,7 @@ func (r *alwaysNilRun) judge(v *analysis.View, idx *analysis.ReferenceIndex, dec
 		return nilJudgement{reason: "the change could not be type-checked and is unverified: " + check.Skipped}
 	}
 
-	return nilJudgement{propagate: propagate}
+	return nilJudgement{propagate: propagate, fingerprint: fingerprintOf(plan)}
 }
 
 // propagatedRefusal returns why propagate cannot change the method m, which fn

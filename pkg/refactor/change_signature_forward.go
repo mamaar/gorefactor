@@ -41,10 +41,11 @@ func forwardOf(site analysis.CallSite) (*ast.ReturnStmt, *ast.FuncDecl) {
 	return ret, decl
 }
 
-// withForwarders returns targets plus, with propagate, the functions that
-// forward a target's results with `return target()`, their interface methods and
-// implementations, and the forwarders of those in turn. It adds the
-// result change of each to plan and records the forwarding returns in op.forwards.
+// withForwarders returns targets plus op.peers and, with propagate, the
+// functions that forward a target's results with `return target()`, their
+// interface methods and implementations, and the forwarders of those in turn.
+// It adds the result change of each to plan and records the forwarding returns
+// in op.forwards.
 func (op *ChangeSignatureOperation) withForwarders(
 	ws *pkgtypes.Workspace, idx *analysis.ReferenceIndex, targets []*gotypes.Func, plan *pkgtypes.RefactoringPlan,
 ) ([]*gotypes.Func, error) {
@@ -60,6 +61,19 @@ func (op *ChangeSignatureOperation) withForwarders(
 	op.forwards = make(map[*ast.ReturnStmt]bool)
 	op.forwarded = make(map[*ast.FuncDecl]bool)
 	all := slices.Clone(targets)
+
+	for _, peer := range op.peers {
+		if survey == nil {
+			survey = surveyInterfaces(ws)
+		}
+
+		added, err := op.addPeer(ws, survey, decls, peer, in, plan)
+		if err != nil {
+			return nil, err
+		}
+
+		all = append(all, added...)
+	}
 
 	for i := 0; i < len(all); i++ { // all grows as forwarders are found
 		for _, site := range idx.CallSitesOf(all[i]) {
@@ -117,6 +131,50 @@ func (op *ChangeSignatureOperation) addForwarder(
 		}
 	}
 
+	return op.addGroup(ws, decls, group, in, plan, true)
+}
+
+// addPeer adds the result change of the declaration another build
+// configuration changes, and of the methods that change with it. A named peer is
+// changed as requested, with the interface rules of the request.
+func (op *ChangeSignatureOperation) addPeer(
+	ws *pkgtypes.Workspace, survey *ifaceSurvey, decls map[*gotypes.Func]*funcDecl, peer signaturePeer,
+	in map[*gotypes.Func]bool, plan *pkgtypes.RefactoringPlan,
+) ([]*gotypes.Func, error) {
+	f := canonicalFunc(peer.fn)
+	if in[f] {
+		return nil, nil
+	}
+
+	if !peer.named {
+		return op.addForwarder(ws, survey, decls, f, in, plan)
+	}
+
+	group := []*gotypes.Func{f}
+
+	if f.Signature().Recv() != nil {
+		d := decls[f]
+		if d == nil {
+			return op.addGroup(ws, decls, group, in, plan, false) // reports the missing declaration
+		}
+
+		members, err := op.signatureMembers(ws, d.Pkg, d.File, receiverNamed(f).Obj().Name(), f.Name(), d.IfaceField != nil)
+		if err != nil {
+			return nil, err
+		}
+
+		group = append(group, members...)
+	}
+
+	return op.addGroup(ws, decls, group, in, plan, false)
+}
+
+// addGroup adds the result change of each function of group not yet in in, and
+// returns them. forwarded says they change because they forward a removed result.
+func (op *ChangeSignatureOperation) addGroup(
+	ws *pkgtypes.Workspace, decls map[*gotypes.Func]*funcDecl, group []*gotypes.Func,
+	in map[*gotypes.Func]bool, plan *pkgtypes.RefactoringPlan, forwarded bool,
+) ([]*gotypes.Func, error) {
 	var added []*gotypes.Func
 
 	for _, f := range group {
@@ -144,7 +202,11 @@ func (op *ChangeSignatureOperation) addForwarder(
 
 		in[f] = true
 		added = append(added, f)
-		op.addResultChange(ws, d, f, plan)
+		key := op.addResultChange(ws, d, f, plan, forwarded)
+
+		if !forwarded {
+			op.named[key] = struct{}{}
+		}
 	}
 
 	return added, nil
@@ -170,21 +232,35 @@ func (op *ChangeSignatureOperation) refuseForwarder(ws *pkgtypes.Workspace, d *f
 }
 
 // addResultChange adds to plan the removal of the result from the signature of
-// d, the declaration of f, and records it as altered and as changed by forwarding.
-func (op *ChangeSignatureOperation) addResultChange(ws *pkgtypes.Workspace, d *funcDecl, f *gotypes.Func, plan *pkgtypes.RefactoringPlan) {
+// d, the declaration of f, records it as altered, and as changed by forwarding
+// when forwarded. It returns the key of the declaration.
+func (op *ChangeSignatureOperation) addResultChange(ws *pkgtypes.Workspace, d *funcDecl, f *gotypes.Func, plan *pkgtypes.RefactoringPlan, forwarded bool) pkgtypes.SymbolKey {
 	var recv string
 
 	if d.Decl == nil {
 		recv = receiverNamed(f).Obj().Name()
 	} else {
 		recv = receiverTypeName(d.Decl)
-		op.forwarded[d.Decl] = true
 	}
 
-	plan.Changes = append(plan.Changes, op.removedResultChange(ws, d.File, d.FuncType(), fmt.Sprintf("Remove result of %s, which forwards a removed result", funcLabel(f))))
+	key := pkgtypes.SymbolKey{PkgPath: d.Pkg.ImportPath, Recv: recv, Name: f.Name()}
+	what := "which forwards a removed result"
+
+	if forwarded {
+		if d.Decl != nil {
+			op.forwarded[d.Decl] = true
+		}
+
+		op.forwardedKeys = append(op.forwardedKeys, key)
+	} else {
+		what = "which another build configuration changes"
+	}
+
+	plan.Changes = append(plan.Changes, op.removedResultChange(ws, d.File, d.FuncType(), fmt.Sprintf("Remove result of %s, %s", funcLabel(f), what)))
 	op.recordAltered(d.Pkg, recv, f.Name(), d.File.Path)
-	op.forwardedKeys = append(op.forwardedKeys, pkgtypes.SymbolKey{PkgPath: d.Pkg.ImportPath, Recv: recv, Name: f.Name()})
 	addAffected(plan, d.File.Path)
+
+	return key
 }
 
 // removedResultChange returns the change that drops the removed result from the

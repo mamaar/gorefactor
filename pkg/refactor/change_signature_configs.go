@@ -31,6 +31,9 @@ type changeSignaturePlanner struct {
 	forwarded, named types.SymbolKeySet
 	// removedIdx is the index of the removed result of the requested function.
 	removedIdx int
+	// needsPropagate is set when a view refused because a function that returns
+	// a call whole would have to lose the result too.
+	needsPropagate bool
 }
 
 // planTypeChecks holds the latest type check of each view's plan, in planning
@@ -212,18 +215,33 @@ func (p *changeSignaturePlanner) operation(name, file string) *ChangeSignatureOp
 
 // run changes t to the requested signature. A linked declaration that already
 // has it is left alone, and one whose signature differs from that of the
-// declaration the change was planned against aborts the run.
+// declaration the change was planned against aborts the run. A removed result
+// changes every declaration of the view that changes under any configuration
+// in one operation, so that each plan knows all of them.
 func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bool) error {
 	ws := r.view.Workspace
 
-	op := p.operation(t.name, t.file)
-	if !requested {
+	var peers []signaturePeer
+
+	if p.req.Subcommand == "remove_return" {
+		var err error
+
+		t, peers, err = p.group(r, t, requested)
+		if err != nil || t.name == "" {
+			return err
+		}
+	} else if !requested {
 		skip, err := p.checkLinked(t)
 		if skip || err != nil {
 			return err
 		}
+	}
 
-		err = op.Validate(ws)
+	op := p.operation(t.name, t.file)
+	op.peers = peers
+
+	if !requested {
+		err := op.Validate(ws)
 		if err != nil {
 			return fmt.Errorf("change signature operation validation failed: %w", err)
 		}
@@ -238,6 +256,8 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 	op.Importer = r.view.Parser.Importer()
 
 	altered, err := r.execute(op)
+	p.needsPropagate = p.needsPropagate || op.forwardRefused
+
 	if err != nil {
 		return fmt.Errorf("failed to generate change signature plan: %w", err)
 	}
@@ -312,14 +332,56 @@ func (p *changeSignaturePlanner) satisfiedBy(cur declSignature) bool {
 	return true
 }
 
-// rank plans the declarations changed as requested before those changed because
-// they forward: a forwarder needs the function it forwards to change in the same operation.
-func (p *changeSignaturePlanner) rank(key types.SymbolKey) int {
-	if p.named.Has(key) {
-		return 0
+// group returns the declaration that the operation of a removed result
+// starts from, and the other linked declarations of the view that change in it,
+// both without those that already have the new signature. The requested
+// function starts it; otherwise a declaration changed as requested does, so the
+// outcome does not depend on the order of keys. An empty name means nothing is left to change.
+func (p *changeSignaturePlanner) group(r *signatureRun, t funcTarget, requested bool) (funcTarget, []signaturePeer, error) {
+	var pending []funcTarget
+
+	if !requested {
+		pending = append(pending, t)
 	}
 
-	return 1
+	for _, o := range r.linked {
+		if !r.covered.Has(o.key) && (o.name != t.name || o.file != t.file) {
+			pending = append(pending, o)
+		}
+	}
+
+	var todo []funcTarget
+
+	for _, o := range pending {
+		skip, err := p.checkLinked(o)
+		if err != nil {
+			return funcTarget{}, nil, err
+		}
+
+		if !skip {
+			todo = append(todo, o)
+		}
+	}
+
+	if requested {
+		todo = append([]funcTarget{t}, todo...)
+	}
+
+	if len(todo) == 0 {
+		return funcTarget{}, nil, nil
+	}
+
+	if !requested {
+		first := max(slices.IndexFunc(todo, func(o funcTarget) bool { return p.named.Has(o.key) }), 0)
+		todo[0], todo[first] = todo[first], todo[0]
+	}
+
+	peers := make([]signaturePeer, len(todo)-1)
+	for i, o := range todo[1:] {
+		peers[i] = signaturePeer{fn: o.fn, named: p.named.Has(o.key)}
+	}
+
+	return todo[0], peers, nil
 }
 
 // complete imports the packages of the new parameter and return types in each

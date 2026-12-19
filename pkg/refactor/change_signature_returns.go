@@ -351,7 +351,8 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 // body still reads or writes the name after the rewrite: the use would have
 // nothing to refer to. A use the rewrite deletes is none: the value in the
 // dropped slot of a return, the variable of a call that loses its result, the
-// source a fold deletes.
+// source a fold deletes. Nor is one that follows a `:=` among the body's own
+// statements that gives the name its type back: that declares the variable now.
 func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace, d *funcDecl, n int, lost map[*ast.AssignStmt]bool, dropped func(token.Pos) bool) {
 	info := d.Pkg.TypesInfo
 
@@ -379,6 +380,9 @@ func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace,
 		}
 	})
 
+	redefined := redefinitionOf(info, d.Decl.Body, result)
+	inLiteral := make(map[*ast.Ident]bool)
+
 	ast.Inspect(d.Decl.Body, func(x ast.Node) bool {
 		assign, ok := x.(*ast.AssignStmt)
 		if ok && lost[assign] && op.RemovedReturnIndex < len(assign.Lhs) {
@@ -387,13 +391,61 @@ func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace,
 			}
 		}
 
-		id, ok := x.(*ast.Ident)
-		if ok && info.Uses[id] == result && !gone[id] && !dropped(id.Pos()) {
-			op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and uses it here, so the use would have nothing to refer to", d.Decl.Name.Name, result.Name()))
+		lit, ok := x.(*ast.FuncLit)
+		if ok {
+			ast.Inspect(lit.Body, func(y ast.Node) bool {
+				if id, ok := y.(*ast.Ident); ok {
+					inLiteral[id] = true
+				}
+
+				return true
+			})
 		}
+
+		id, ok := x.(*ast.Ident)
+		if !ok || info.Uses[id] != result || gone[id] || dropped(id.Pos()) {
+			return true
+		}
+
+		// A closure may run after the return, where it sees the returned value.
+		if redefined != nil && !inLiteral[id] && (id.Pos() >= redefined.End() || slices.Contains(redefined.Lhs, ast.Expr(id))) {
+			return true
+		}
+
+		op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and uses it here, so the use would have nothing to refer to", d.Decl.Name.Name, result.Name()))
 
 		return true
 	})
+}
+
+// redefinitionOf returns the first `:=` among the statements of body that
+// assigns the named result and gives it its own type, or nil. Once the result is
+// gone that `:=` declares the variable; it is nil in a body with a goto, which
+// can reach a use before the declaration.
+func redefinitionOf(info *gotypes.Info, body *ast.BlockStmt, result *gotypes.Var) *ast.AssignStmt {
+	if stmtfacts.HasGoto(body.List) {
+		return nil
+	}
+
+	for _, stmt := range body.List {
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.DEFINE {
+			continue
+		}
+
+		for _, l := range assign.Lhs {
+			id, ok := l.(*ast.Ident)
+			if ok && info.Uses[id] == result {
+				if defineKeepsType(info, assign, result) {
+					return assign
+				}
+
+				return nil
+			}
+		}
+	}
+
+	return nil
 }
 
 // finalReturnSpan returns the span to delete for ret when it is the last
