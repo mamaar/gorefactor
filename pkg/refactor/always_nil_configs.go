@@ -60,6 +60,7 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 		nilViews:   make(map[declKey]int),
 		plans:      make(map[declKey][]string),
 		methods:    make(map[string][]methodDecl),
+		closures:   make(map[string][][]types.SymbolKey),
 		calls:      make(map[declKey]map[token.Pos]bool),
 		logger:     e.logger,
 	}
@@ -182,26 +183,10 @@ func (r *alwaysNilRun) refuseSharedMethods(views []*analysis.View) {
 // sharedGroup returns the methods that change with key under any view: the
 // closure of each declaration of the name, joined where two share a member.
 func (r *alwaysNilRun) sharedGroup(key declKey) map[types.SymbolKey]bool {
-	closures := make([][]types.SymbolKey, 0, len(r.methods[key.Name]))
-
-	for _, m := range r.methods[key.Name] {
-		members, err := propagatedMembers(m.survey, m.fn, func(f *gotypes.Func, ext ifaceCandidate) error {
-			return externalInterfaceError("change", f, ext)
-		})
-		if err != nil {
-			continue
-		}
-
-		keys := []types.SymbolKey{m.key.SymbolKey}
-
-		for _, f := range members {
-			k, ok := types.SymbolKeyOf(f)
-			if ok {
-				keys = append(keys, k)
-			}
-		}
-
-		closures = append(closures, keys)
+	closures := r.closures[key.Name]
+	if closures == nil {
+		closures = r.methodClosures(key.Name)
+		r.closures[key.Name] = closures
 	}
 
 	group := map[types.SymbolKey]bool{key.SymbolKey: true}
@@ -222,6 +207,34 @@ func (r *alwaysNilRun) sharedGroup(key declKey) map[types.SymbolKey]bool {
 	}
 
 	return group
+}
+
+// methodClosures returns, for each method of the name that a view declares, the
+// keys of the methods that change with it in that view, itself included.
+func (r *alwaysNilRun) methodClosures(name string) [][]types.SymbolKey {
+	closures := make([][]types.SymbolKey, 0, len(r.methods[name]))
+
+	for _, m := range r.methods[name] {
+		members, err := propagatedMembers(m.survey, m.fn, func(f *gotypes.Func, ext ifaceCandidate) error {
+			return externalInterfaceError("change", f, ext)
+		})
+		if err != nil {
+			continue
+		}
+
+		keys := []types.SymbolKey{m.key.SymbolKey}
+
+		for _, f := range members {
+			k, ok := types.SymbolKeyOf(f)
+			if ok {
+				keys = append(keys, k)
+			}
+		}
+
+		closures = append(closures, keys)
+	}
+
+	return closures
 }
 
 // typeErrorsOf returns why plan, which change_signature made, cannot be
@@ -270,6 +283,8 @@ type alwaysNilRun struct {
 	plans map[declKey][]string
 	// methods holds, by name, each method with a body that any view declares.
 	methods map[string][]methodDecl
+	// closures caches methodClosures by method name.
+	closures map[string][][]types.SymbolKey
 	// calls is keyed by Lparen, which every link of a method chain shares.
 	calls  map[declKey]map[token.Pos]bool
 	logger *slog.Logger
