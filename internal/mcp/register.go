@@ -1,6 +1,8 @@
 package mcp
 
-import mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+import (
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
 
 // RegisterAllTools wires every gorefactor tool into the MCP server.
 func RegisterAllTools(s *mcpsdk.Server, state *MCPServer) {
@@ -29,4 +31,64 @@ func RegisterAllTools(s *mcpsdk.Server, state *MCPServer) {
 	registerAdjacentLiteralsTools(s, state)
 	registerTouchTools(s, state)
 	registerMutationTools(s, state)
+}
+
+func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
+	registerAnalyzeSymbol(s, state)
+
+	registerFindImplementations(s, state)
+
+	registerComplexity(s, state)
+
+	registerUnused(s, state)
+
+	registerReachableReferences(s, state)
+
+	registerDetectVariadics(s, state)
+
+	registerDetectUnusedParams(s, state)
+
+	registerDependencyUsage(s, state)
+
+	registerExtractionCandidates(s, state)
+
+	registerDetectAlwaysNilErrors(s, state)
+
+	registerDetectIfInitAssignments(s, state)
+
+	registerFixIfInitAssignments(s, state)
+
+	registerDetectMissingContextParams(s, state)
+
+	registerDetectNilReceiverChecks(s, state)
+
+	registerDetectNilNilReturns(s, state)
+
+	registerDetectBooleanBranching(s, state)
+
+	registerFixBooleanBranching(s, state)
+
+	registerDetectDeepIfElseChains(s, state)
+
+	registerFixDeepIfElseChains(s, state)
+
+	registerDetectSwitchableIfChains(s, state)
+
+	registerFixSwitchableIfChains(s, state)
+
+	registerDetectEarlyReturns(s, state)
+
+	registerFixEarlyReturns(s, state)
+
+	registerDetectRedundantNegations(s, state)
+
+	registerFixRedundantNegations(s, state)
+
+	registerDetectImproperErrorWrapping(s, state)
+
+	registerFixErrorWrapping(s, state)
+
+	registerDetectEnvironmentBooleans(s, state)
+
+	registerAnalyzeDependencies(s, state)
 }

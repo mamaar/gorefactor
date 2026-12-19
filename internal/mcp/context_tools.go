@@ -8,6 +8,8 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/mamaar/gorefactor/pkg/analyzers"
+	"github.com/mamaar/gorefactor/pkg/analyzers/missingctx"
 	pkgtypes "github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -118,4 +120,59 @@ func planAddContextParameter(state *MCPServer, in AddContextParameterInput) (*pk
 	})
 
 	return plan, fmt.Sprintf("add context parameter: %s", in.FunctionName), err
+}
+
+type DetectMissingContextInput struct {
+	Package string `json:"package,omitempty" jsonschema:"specific package to analyze"`
+}
+
+type MissingContextViolationItem struct {
+	File         string   `json:"file"`
+	Line         int      `json:"line"`
+	Column       int      `json:"column"`
+	FunctionName string   `json:"function_name"`
+	Signature    string   `json:"signature"`
+	ContextCalls []string `json:"context_calls"`
+}
+
+func registerDetectMissingContextParams(s *mcpsdk.Server, state *MCPServer) {
+	mcpsdk.AddTool(s, &mcpsdk.Tool{
+		Name:        "detect_missing_context_params",
+		Description: "Detect functions that should accept ctx context.Context as a parameter but instead create context internally via context.TODO() or context.Background().",
+	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in DetectMissingContextInput) (*mcpsdk.CallToolResult, any, error) {
+		state.RLock()
+		defer state.RUnlock()
+
+		ws, err := state.GetWorkspace()
+		if err != nil {
+			return errResult(err), nil, nil
+		}
+
+		rr, err := analyzers.Run(ws, missingctx.Analyzer, in.Package)
+		if err != nil {
+			return errResult(err), nil, nil
+		}
+
+		var items []MissingContextViolationItem
+
+		results, ok := rr.Result.([]*missingctx.Result)
+		if ok {
+			items = make([]MissingContextViolationItem, len(results))
+			for i, v := range results {
+				items[i] = MissingContextViolationItem{
+					File:         v.File,
+					Line:         v.Line,
+					Column:       v.Column,
+					FunctionName: v.FunctionName,
+					Signature:    v.Signature,
+					ContextCalls: v.ContextCalls,
+				}
+			}
+		}
+
+		return textResult(map[string]any{
+			"violations":  items,
+			"total_count": len(items),
+		}), nil, nil
+	})
 }
