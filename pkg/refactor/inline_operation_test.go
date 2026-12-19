@@ -12,7 +12,7 @@ func TestInlineMethodOperation_Type(t *testing.T) {
 	op := &InlineMethodOperation{
 		MethodName:   "inlineMe",
 		SourceStruct: "TestStruct",
-		TargetFile:   "test.go",
+		TargetFiles:  []string{"test.go"},
 	}
 
 	if op.Type() != types.InlineOperation {
@@ -31,7 +31,7 @@ func TestInlineMethodOperation_Validate(t *testing.T) {
 			op: &InlineMethodOperation{
 				MethodName:   "inlineMe",
 				SourceStruct: "TestStruct",
-				TargetFile:   "test.go",
+				TargetFiles:  []string{"test.go"},
 			},
 			wantErr: false,
 		},
@@ -40,7 +40,7 @@ func TestInlineMethodOperation_Validate(t *testing.T) {
 			op: &InlineMethodOperation{
 				MethodName:   "",
 				SourceStruct: "TestStruct",
-				TargetFile:   "test.go",
+				TargetFiles:  []string{"test.go"},
 			},
 			wantErr: true,
 		},
@@ -49,16 +49,7 @@ func TestInlineMethodOperation_Validate(t *testing.T) {
 			op: &InlineMethodOperation{
 				MethodName:   "inlineMe",
 				SourceStruct: "",
-				TargetFile:   "test.go",
-			},
-			wantErr: true,
-		},
-		{
-			name: "invalid - empty target file",
-			op: &InlineMethodOperation{
-				MethodName:   "inlineMe",
-				SourceStruct: "TestStruct",
-				TargetFile:   "",
+				TargetFiles:  []string{"test.go"},
 			},
 			wantErr: true,
 		},
@@ -80,12 +71,12 @@ func TestInlineMethodOperation_Description(t *testing.T) {
 	op := &InlineMethodOperation{
 		MethodName:   "inlineMe",
 		SourceStruct: "TestStruct",
-		TargetFile:   "test.go",
+		TargetFiles:  []string{"test.go"},
 	}
 
 	desc := op.Description()
 
-	expectedDesc := "Inline method 'inlineMe' from TestStruct into test.go"
+	expectedDesc := "Inline method 'inlineMe' from TestStruct into [test.go]"
 	if desc != expectedDesc {
 		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
 	}

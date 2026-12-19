@@ -190,7 +190,7 @@ type ExtractVariableRequest struct {
 type InlineMethodRequest struct {
 	MethodName   string
 	SourceStruct string
-	TargetFile   string
+	TargetFile   string     // the file to inline in, empty for every file
 	CallSites    []CallSite // Specific call sites to inline, empty means all
 }
 

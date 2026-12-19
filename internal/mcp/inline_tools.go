@@ -14,7 +14,7 @@ import (
 type InlineMethodInput struct {
 	MethodName   string `json:"method_name" jsonschema:"name of the method to inline"`
 	SourceStruct string `json:"source_struct" jsonschema:"name of the struct the method belongs to"`
-	TargetFile   string `json:"target_file,omitempty" jsonschema:"specific file to inline in (empty for all call sites)"`
+	TargetFile   string `json:"target_file,omitempty" jsonschema:"file whose calls to inline; empty for every call in the workspace, test files included"`
 	DryRun       bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
@@ -72,11 +72,11 @@ func planInlineFunction(state *MCPServer, in InlineFunctionInput) (*types.Refact
 func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "inline_method",
-		Description: "Inline a method: replace its call sites in the target file with the method body; the method declaration is kept, and the receiver name in the body becomes the call's receiver expression. " +
+		Description: "Inline a method: replace its call sites, in target_file or without one in the whole workspace, with the method body; the method declaration is kept, and the receiver name in the body becomes the call's receiver expression. " +
 			"The meaning is kept: an argument is written in place only where that gives the same, otherwise it is bound to a variable or the call becomes one of a function literal; a body that cannot act the same at a call is refused (an early return, defer, recover, a used variadic parameter, a name that means something else there). " +
 			"A call inside another call of it is left with a warning: run again. A local variable or import that only the calls used is removed, keeping a call that gave the variable its value; skipped_sites lists one that cannot be. " +
-			"When several packages declare a struct of that name, the target file's calls decide which one is meant; calls to more than one are refused. " +
-			"The target file is planned under every build configuration (GOOS/GOARCH variants, custom build tags) that includes it; the inline is refused when those configurations declare the method with different bodies.",
+			"When several packages declare a struct of that name, the calls in the target file, or in the workspace, decide which one is meant; calls to more than one are refused. " +
+			"It is planned under every build configuration (GOOS/GOARCH variants, custom build tags), or every one that includes the target file; the inline is refused when those configurations declare the method with different bodies.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineMethodInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.

@@ -82,3 +82,70 @@ func TestInlineMethod_RefusesABodyTheTargetPackageCannotHold(t *testing.T) {
 
 	assertFileUnchanged(t, dir, "registry/registry_test.go", test)
 }
+
+func TestInlineMethod_WithoutATargetFileInlinesEveryCall(t *testing.T) {
+	files := map[string]string{
+		"p/t.go":        "package p\n\ntype T struct{ N int }\n\nfunc (t T) Get(d int) int { return t.N + d }\n\nfunc Own(t T) int { return t.Get(1) }\n",
+		"p/t_test.go":   "package p\n\nimport \"testing\"\n\nfunc TestIn(t *testing.T) { println(T{}.Get(2)) }\n",
+		"p/ext_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/threadmcp/p\"\n)\n\nfunc TestExt(t *testing.T) {\n\tv := p.T{}\n\tprintln(v.Get(3))\n}\n",
+		"q/q.go":        "package q\n\nimport \"example.com/threadmcp/p\"\n\ntype Getter interface{ Get(d int) int }\n\nvar _ Getter = p.T{}\n\nfunc Use(v p.T) int { return v.Get(4) }\n",
+		"q/tagx.go":     "//go:build tagx\n\npackage q\n\nimport \"example.com/threadmcp/p\"\n\nfunc UseX(v p.T) int { return v.Get(5) }\n",
+	}
+	dir := writeInlineWorkspace(t, files)
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	callJSON(t, sess, "inline_method", map[string]any{"method_name": "Get", "source_struct": "T"})
+
+	for file, want := range map[string]string{
+		"p/t.go":        "func Own(t T) int { return t.N + 1 }",
+		"p/t_test.go":   "println((T{}).N + 2)",
+		"p/ext_test.go": "println(v.N + 3)",
+		"q/q.go":        "return v.N + 4 }",
+		"q/tagx.go":     "return v.N + 5 }",
+	} {
+		assertFileContains(t, dir, file, want)
+	}
+
+	assertFileContains(t, dir, "p/t.go", "func (t T) Get(d int) int { return t.N + d }")
+	goVets(t, dir, "", "tagx")
+}
+
+func TestInlineMethod_WithoutATargetFileRefusesWhenTwoStructsAreCalled(t *testing.T) {
+	app := func(pkg string) string {
+		return "package " + pkg + "\n\ntype App struct{ N int }\n\nfunc (a App) Get() int { return a.N }\n"
+	}
+	use := func(pkg string) string { return "package " + pkg + "\n\nfunc Use(a App) int { return a.Get() }\n" }
+
+	dir := writeInlineWorkspace(t, map[string]string{"a/app.go": app("a"), "b/app.go": app("b"), "a/use.go": use("a"), "b/use.go": use("b")})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	args := map[string]any{"method_name": "Get", "source_struct": "App"}
+
+	res, text := sdCall(t, sess, "inline_method", args)
+	if !res.IsError || !strings.Contains(text, "a/app.go and b/app.go") || !strings.Contains(text, "target_file") {
+		t.Errorf("want a refusal naming both methods and target_file, got %v %s", res.IsError, text)
+	}
+
+	args["target_file"] = "b/use.go"
+	callJSON(t, sess, "inline_method", args)
+	assertFileContains(t, dir, "b/use.go", "return a.N }")
+	assertFileUnchanged(t, dir, "a/use.go", use("a"))
+}
+
+func TestInlineMethod_WithoutATargetFileIgnoresASameNamedStructNobodyCalls(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"a/app.go": "package a\n\ntype App struct{}\n\nfunc (a App) Get() int { return 1 }\n",
+		"b/app.go": "package b\n\ntype App struct{}\n\nfunc (a App) Get() int { return 2 }\n",
+		"b/use.go": "//go:build tagx\n\npackage b\n\nfunc Use(a App) int { return a.Get() }\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	callJSON(t, sess, "inline_method", map[string]any{"method_name": "Get", "source_struct": "App"})
+	assertFileContains(t, dir, "b/use.go", "return 2 }")
+}

@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -200,7 +201,7 @@ func linkedFunction(ws *types.Workspace, linked types.SymbolKeySet, name string)
 }
 
 // inlineMethodPlanner plans inline_method in one view that includes the
-// target file.
+// target file, or without one in every file of the view.
 type inlineMethodPlanner struct {
 	viewIndexes
 	inlineDecls
@@ -213,7 +214,7 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 	op := &InlineMethodOperation{
 		MethodName:   p.req.MethodName,
 		SourceStruct: p.req.SourceStruct,
-		TargetFile:   p.req.TargetFile,
+		TargetFiles:  p.targetFiles(ws),
 		Parser:       v.Parser,
 	}
 	p.indexOf(v) // type-checks the view
@@ -240,7 +241,10 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
 	}
 
-	p.record(v, sym.File, declText(ws, sym))
+	if len(plan.Changes) > 0 { // without a call sym may be another struct's method
+		p.record(v, sym.File, declText(ws, sym))
+	}
+
 	p.verify(v, plan)
 	op.dropAnalysis()
 	p.planned(v, plan)
@@ -251,6 +255,28 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		reach:    reachOf(plan, []string{op.MethodName}),
 		declared: types.SymbolKeySet{},
 	}, nil
+}
+
+// targetFiles returns the request's target file, or without one every file of
+// ws, test files included, that names the method.
+func (p *inlineMethodPlanner) targetFiles(ws *types.Workspace) []string {
+	if p.req.TargetFile != "" {
+		return []string{p.req.TargetFile}
+	}
+
+	var files []string
+
+	for _, pkg := range ws.Packages {
+		for _, f := range packageAllFiles(pkg) {
+			if bytes.Contains(f.OriginalContent, []byte(p.req.MethodName)) {
+				files = append(files, f.Path)
+			}
+		}
+	}
+
+	slices.Sort(files)
+
+	return files
 }
 
 // declText returns the source of the function or method sym, or "".
