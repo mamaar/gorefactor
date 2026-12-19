@@ -58,10 +58,18 @@ func symbolName(f refactor.UnusedFinding) string {
 }
 
 func advice(m *module.Module, f refactor.UnusedFinding, name string) string {
-	switch f.Cause {
-	case wsanalysis.CauseOnlyTests:
+	interfaceMethod := f.Symbol.Parent != nil && f.Symbol.Parent.Kind == types.InterfaceSymbol
+
+	var lead string
+
+	switch {
+	case f.Cause == wsanalysis.CauseOnlyTests && interfaceMethod:
+		lead = "is only used by tests"
+	case f.Cause == wsanalysis.CauseOnlyTests:
 		return "is only used by its package's tests: unexport it, or delete it with them"
-	case wsanalysis.CauseOnlyUnusedCode:
+	case f.Cause == wsanalysis.CauseOnlyUnusedCode && interfaceMethod:
+		lead = "is only used by unused code"
+	case f.Cause == wsanalysis.CauseOnlyUnusedCode:
 		return "is only used by unused code: delete them together"
 	}
 
@@ -69,9 +77,14 @@ func advice(m *module.Module, f refactor.UnusedFinding, name string) string {
 		{Name: "symbol", Value: name},
 		{Name: "source_file", Value: m.Rel(f.Symbol.File)},
 	}
-	if f.Symbol.Parent != nil && f.Symbol.Parent.Kind == types.InterfaceSymbol {
+	if interfaceMethod {
 		args = append(args, toolcall.Arg{Name: "propagate", Value: true})
 	}
 
-	return "is not used in the module: delete it with " + toolcall.Format("safe_delete", args...)
+	call := toolcall.Format("safe_delete", args...)
+	if lead != "" {
+		return lead + ": once they are gone, delete it with " + call
+	}
+
+	return "is not used in the module: delete it with " + call
 }

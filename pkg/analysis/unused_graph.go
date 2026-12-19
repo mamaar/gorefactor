@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"go/ast"
 	"go/token"
+	gotypes "go/types"
 	"slices"
 	"strings"
 
@@ -28,6 +29,8 @@ type usageNode struct {
 	methods []*usageNode // on a type node
 	// ifaceMethod is set on a method an interface type declares itself.
 	ifaceMethod bool
+	// embeddedBy holds, on an interface type node, the interface types that embed it.
+	embeddedBy []*usageNode
 
 	out     []*usageNode // declarations this one references (counted edges only)
 	testOut []*usageNode // non-test declarations a test declaration references
@@ -39,13 +42,38 @@ type usageNode struct {
 }
 
 // exported reports whether the declaration is visible outside its package: an
-// interface method also needs an exported interface.
+// interface method also needs the interface, or one that embeds it at any
+// depth, to be exported.
 func (n *usageNode) exported() bool {
 	if !n.ifaceMethod {
 		return n.symbol.Exported
 	}
 
-	return n.symbol.Exported && n.recv.symbol != nil && n.recv.symbol.Exported
+	return n.symbol.Exported && len(n.exposers()) > 0
+}
+
+// exposers returns the exported interface types among the interface of the
+// interface method n and those that embed it at any depth.
+func (n *usageNode) exposers() []*usageNode {
+	var out []*usageNode
+
+	var visit func(t *usageNode)
+
+	visit = func(t *usageNode) {
+		if t.symbol != nil && t.symbol.Exported {
+			out = append(out, t)
+		}
+
+		for _, e := range t.embeddedBy {
+			visit(e)
+		}
+	}
+
+	if n.recv != nil {
+		visit(n.recv)
+	}
+
+	return out
 }
 
 // declSpan is the extent of one top-level declaration or spec.
@@ -287,10 +315,31 @@ func (g *usageGraph) enclosing(pos token.Pos) []*usageNode {
 	return g.spans[i].owners
 }
 
+// linkEmbeddedInterfaces records on each interface type node the interface
+// types of the workspace that embed it.
+func (g *usageGraph) linkEmbeddedInterfaces(ws *types.Workspace) {
+	eachNamedInterface(ws, func(named *gotypes.Named, iface *gotypes.Interface) {
+		outer := g.nodes[named.Obj().Pos()]
+
+		for i := range iface.NumEmbeddeds() {
+			embedded, ok := gotypes.Unalias(iface.EmbeddedType(i)).(*gotypes.Named)
+			if !ok || outer == nil {
+				continue
+			}
+
+			inner := g.nodes[embedded.Origin().Obj().Pos()]
+			if inner != nil && inner != outer {
+				inner.embeddedBy = append(inner.embeddedBy, outer)
+			}
+		}
+	})
+}
+
 // buildUsageGraph returns the usage graph of ws with its reference edges. Symbol
 // tables must be built; idx must index the same workspace.
 func buildUsageGraph(ws *types.Workspace, resolver *SymbolResolver, idx *ReferenceIndex) *usageGraph {
 	g := newUsageGraph(ws)
+	g.linkEmbeddedInterfaces(ws)
 	typed := g.addTypedEdges(idx.workspaceIdx)
 	g.addNameEdges(resolver, idx, typed)
 	g.addEmbeddedEdges(ws, resolver, idx.workspaceIdx)

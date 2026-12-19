@@ -3,6 +3,7 @@ package refactor
 import (
 	"cmp"
 	"fmt"
+	"go/token"
 	"math"
 	"path/filepath"
 	"slices"
@@ -141,6 +142,7 @@ func (r *unusedRun) visit(v *analysis.View) {
 	}
 
 	a.SetIndex(r.indexOf(v))
+	a.SetMethodCheck(methodCheck(v))
 
 	unused := a.FindUnusedSymbols()
 
@@ -179,6 +181,43 @@ func (r *unusedRun) visit(v *analysis.View) {
 
 	r.markUnresolved(v, unused, unresolvedMentions(v, names))
 	r.planned(v, nil)
+}
+
+// methodCheck returns the check of interface methods in v: where type-checking
+// the files without the method, and the packages that depend on its package,
+// finds errors, as safe_delete checks it.
+func methodCheck(v *analysis.View) analysis.MethodCheck {
+	return func(sym *types.Symbol) ([]token.Pos, bool) {
+		ws := v.Workspace
+		op := &SafeDeleteOperation{SymbolName: sym.Name, SourceFile: sym.File, Scope: types.WorkspaceScope}
+
+		targets, err := op.targetsOf(ws, []*types.Symbol{sym})
+		if err != nil {
+			return nil, false
+		}
+
+		plan := op.removalPlan(ws, targets, nil)
+
+		result := verifyWithoutUnused(v, plan, packagesLosingMethods(ws, targets)...)
+		if result.Skipped != "" {
+			return nil, false
+		}
+
+		var sites []token.Pos
+
+		for _, e := range result.NewErrors {
+			file, line, _ := originalTypeError(ws, plan, e)
+
+			f, _, err := ws.FindFile(file)
+			if err != nil || f.AST == nil {
+				return nil, false
+			}
+
+			sites = append(sites, ws.FileSet.File(f.AST.Pos()).LineStart(line))
+		}
+
+		return sites, true
+	}
 }
 
 // markUnresolved records, for each declaration v reports unused, the first of

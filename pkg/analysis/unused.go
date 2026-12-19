@@ -66,6 +66,19 @@ type UnusedAnalyzer struct {
 	keepTestSupport bool
 	index           *ReferenceIndex
 	within          *types.SymbolKey
+	methodCheck     MethodCheck
+}
+
+// MethodCheck returns the places that stop type-checking when the interface
+// method sym is dropped from its interface. ok is false when that could not be
+// checked.
+type MethodCheck func(sym *types.Symbol) (sites []token.Pos, ok bool)
+
+// SetMethodCheck gives the analyzer the check that judges the interface methods
+// no reference needs: one that stays whatever the references say is used. Without
+// it interface methods are not reported.
+func (ua *UnusedAnalyzer) SetMethodCheck(check MethodCheck) {
+	ua.methodCheck = check
 }
 
 // SetWithin limits ReachableSites and ReachedFuncsWithin to what the declaration
@@ -120,11 +133,15 @@ func (ua *UnusedAnalyzer) FindUnusedSymbols() []*UnusedSymbol {
 	m.followMarkedTests(g)
 	m.markFrom(g, m.isRoot)
 
-	r := &unusedReport{ua: ua, graph: g, runtime: m.runtime, idx: idx, live: m.live, outside: outsideCallers(g, m.live), callers: deadCallers(g, m.live)}
+	r := &unusedReport{ua: ua, graph: g, marker: m, runtime: m.runtime, idx: idx, live: m.live, outside: outsideCallers(g, m.live), callers: deadCallers(g, m.live)}
 	var unused []*UnusedSymbol
 
 	for _, n := range g.nodes {
 		u := r.symbolOf(n)
+		if u != nil && n.ifaceMethod {
+			u = r.judged(n, u)
+		}
+
 		if u != nil {
 			unused = append(unused, u)
 		}
@@ -162,7 +179,7 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 		from:             make(map[*usageNode]*usageNode),
 		includeExported:  ua.includeExported,
 		ifaceMethodNames: interfaceMethodNames(ua.workspace, nil),
-		conversions:      &InterfaceConversions{used: conversions.used, forwarded: conversions.forwarded},
+		conversions:      &InterfaceConversions{used: conversions.used},
 		asserted:         InterfaceAssertions(ua.workspace, nil),
 		markers:          markerMethods(ua.workspace),
 		runtime:          conversions.runtimeValues(),
@@ -388,7 +405,7 @@ func (m *marker) visit(n *usageNode) {
 	}
 
 	for _, target := range n.testOut {
-		if m.followTests || m.followed[n] || (m.ua.keepTestSupport && target.pkg != n.pkg) {
+		if m.testKeeps(n, target) {
 			m.mark(target, n)
 		}
 	}
@@ -400,6 +417,12 @@ func (m *marker) visit(n *usageNode) {
 			m.mark(method, n)
 		}
 	}
+}
+
+// testKeeps reports whether the use of target in the test declaration n keeps
+// it alive.
+func (m *marker) testKeeps(n, target *usageNode) bool {
+	return m.followTests || m.followed[n] || (m.ua.keepTestSupport && target.pkg != n.pkg)
 }
 
 // isRoot reports whether n is live regardless of references.
@@ -434,7 +457,15 @@ func (m *marker) isRoot(n *usageNode) bool {
 // its file is embedded.
 func (m *marker) keepsExported(n *usageNode) bool {
 	_, embedded := m.embedded[n.symbol.File]
-	return !m.includeExported || embedded || slices.Contains(m.ua.rootPackages, n.pkg.ImportPath)
+	if !m.includeExported || embedded {
+		return true
+	}
+
+	if !n.ifaceMethod {
+		return slices.Contains(m.ua.rootPackages, n.pkg.ImportPath)
+	}
+
+	return slices.ContainsFunc(n.exposers(), func(t *usageNode) bool { return slices.Contains(m.ua.rootPackages, t.pkg.ImportPath) })
 }
 
 // isKeptMethod reports whether the method n is live whenever its receiver type
@@ -463,19 +494,20 @@ func (m *marker) isKeptMethod(n *usageNode) bool {
 }
 
 // keepsInterfaceMethod reports whether the interface method n stays whatever
-// calls it: it cannot be judged, or removing it would change what a conversion
-// or a type assertion accepts or what a tagged type is.
+// calls it: it cannot be judged, or removing it would change what a type
+// assertion accepts or what a tagged type is.
 func (m *marker) keepsInterfaceMethod(n *usageNode) bool {
 	pos := n.symbol.Position
 	_, asserted := m.asserted[pos]
 
-	return n.test || n.pkg.TypesInfo == nil || asserted || m.markers[pos] || m.conversions.KeepsInterfaceMethod(pos)
+	return n.test || n.pkg.TypesInfo == nil || m.ua.methodCheck == nil || asserted || m.markers[pos]
 }
 
 // unusedReport turns the dead nodes of a graph into findings.
 type unusedReport struct {
 	ua      *UnusedAnalyzer
 	graph   *usageGraph
+	marker  *marker
 	runtime *RuntimeValues
 	idx     *ReferenceIndex
 	live    map[*usageNode]bool
@@ -551,7 +583,7 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 		reportedAs := *s
 		reportedAs.Exported = n.exported()
 		s = &reportedAs
-		reason += "; safe_delete with propagate removes it with its implementations"
+		reason += interfaceMethodHint
 	}
 
 	return &UnusedSymbol{
@@ -564,6 +596,55 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 		UnusedCallers: r.unusedCallersOf(n),
 		Generated:     n.generated,
 	}
+}
+
+// interfaceMethodHint is appended to the reason of an interface method.
+const interfaceMethodHint = "; safe_delete removes it from the interface, and with propagate also the implementations nothing else uses"
+
+// judged completes the finding u for the interface method n with what the type
+// check of the workspace without it finds, or returns nil when live code needs
+// the method. Where the check fails only in tests or unused code, those are the
+// cause.
+func (r *unusedReport) judged(n *usageNode, u *UnusedSymbol) *UnusedSymbol {
+	sites, ok := r.ua.methodCheck(n.symbol)
+	if !ok {
+		return nil
+	}
+
+	judged := *u
+
+	for _, pos := range sites {
+		owners := r.graph.enclosing(pos)
+		if len(owners) == 0 {
+			return nil
+		}
+
+		for _, owner := range owners {
+			switch {
+			case owner.test && r.marker.testKeeps(owner, n):
+				return nil
+			case owner.test:
+				judged.Cause = max(judged.Cause, CauseOnlyTests)
+			case r.live[owner]:
+				return nil
+			default:
+				judged.Cause = max(judged.Cause, CauseOnlyUnusedCode)
+
+				if owner.symbol != nil && !slices.Contains(judged.UnusedCallers, owner.symbol) {
+					judged.UnusedCallers = append(judged.UnusedCallers, owner.symbol)
+				}
+			}
+
+			if owner.symbol != nil && len(judged.Referrers) < MaxReferrers && !slices.Contains(judged.Referrers, owner.symbol) {
+				judged.Referrers = append(judged.Referrers, owner.symbol)
+			}
+		}
+	}
+
+	judged.Reason = judged.Cause.String() + interfaceMethodHint
+	judged.SafeToDelete = judged.SafeToDelete && judged.Cause <= CauseOnlyDeclarations
+
+	return &judged
 }
 
 // runtimeValueOf returns the first site in live code where a run-time value may

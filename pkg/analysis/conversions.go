@@ -17,17 +17,6 @@ import (
 // declares them.
 type InterfaceConversions struct {
 	used map[token.Pos]conversion
-	// forwarded holds the interface methods whose interface value becomes
-	// another interface that declares a method of its own with the name.
-	forwarded map[token.Pos]conversion
-}
-
-// KeepsInterfaceMethod reports whether a value of the interface declaring the
-// method at pos is converted to an interface that declares one of its own with
-// the same name, which the conversion does not compile without.
-func (c *InterfaceConversions) KeepsInterfaceMethod(pos token.Pos) bool {
-	_, ok := c.forwarded[pos]
-	return ok
 }
 
 // KeepsMethod reports whether the method declared at pos is reachable through
@@ -81,9 +70,7 @@ func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[to
 // element, keeps what was converted to it the same way. A converted type also
 // keeps the methods of every interface the workspace asserts to that it implements.
 func CollectInterfaceConversions(ws *types.Workspace) *InterfaceConversions {
-	c := collectConversions(ws, nil)
-
-	return &InterfaceConversions{used: c.used, forwarded: c.forwarded}
+	return &InterfaceConversions{used: collectConversions(ws, nil).used}
 }
 
 // collectConversions walks the type-checked, non-test code of ws outside the
@@ -96,7 +83,6 @@ func collectConversions(ws *types.Workspace, deleted map[ast.Node]bool) *convers
 		gone:        deletedFields(deleted),
 		inWorkspace: make(map[string]bool),
 		used:        make(map[token.Pos]conversion),
-		forwarded:   make(map[token.Pos]conversion),
 		recvParams:  make(map[*gotypes.TypeParam]*gotypes.TypeParam),
 	}
 	for _, pkg := range ws.Packages {
@@ -163,7 +149,6 @@ type conversionCollector struct {
 	asserted    []*gotypes.Interface
 	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
 	used        map[token.Pos]conversion
-	forwarded   map[token.Pos]conversion
 	deleted     map[ast.Node]bool  // not walked
 	gone        map[token.Pos]bool // positions of the names of deleted fields and interface methods
 
@@ -575,13 +560,7 @@ func (b *conversionCollector) resolve() {
 	slices.SortStableFunc(b.convs, compareConversions)
 
 	for _, c := range b.convs {
-		if !gotypes.IsInterface(c.src) {
-			continue
-		}
-
-		b.keepForwarded(c)
-
-		if b.broad(c.dst) {
+		if gotypes.IsInterface(c.src) && b.broad(c.dst) {
 			b.escape(c.src)
 		}
 	}
@@ -615,24 +594,6 @@ func (b *conversionCollector) resolve() {
 			if !gotypes.IsInterface(c.src) && gotypes.Identical(c.dst, iface) {
 				b.keepKnown(c, c.src, seen)
 			}
-		}
-	}
-}
-
-// keepForwarded keeps the methods of the interface c converts whose name the
-// target interface declares at another position.
-func (b *conversionCollector) keepForwarded(c conversion) {
-	ms := gotypes.NewMethodSet(c.src)
-
-	for want := range c.dst.Underlying().(*gotypes.Interface).Methods() {
-		sel := ms.Lookup(want.Pkg(), want.Name())
-		if sel == nil {
-			continue
-		}
-
-		f, ok := sel.Obj().(*gotypes.Func)
-		if ok && f.Origin().Pos() != want.Origin().Pos() && !b.gone[f.Origin().Pos()] {
-			b.forwarded[f.Origin().Pos()] = c
 		}
 	}
 }
