@@ -134,6 +134,10 @@ func (op *ChangeSignatureOperation) subcommandName() string {
 	switch {
 	case op.GroupParams:
 		return "group_params"
+	case op.NarrowParam:
+		return "narrow_param"
+	case op.NarrowReturn:
+		return "narrow_return"
 	case op.RemoveParam:
 		return "remove_param"
 	case op.NewReturnPosition >= 0:

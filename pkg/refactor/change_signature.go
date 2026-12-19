@@ -38,7 +38,8 @@ type ChangeSignatureRequest struct {
 	CachedIndex          *analysis.ReferenceIndex
 
 	// Subcommand distinguishes the operations: add_param, remove_param,
-	// add_return, remove_return, deref_param, group_params. The engine uses it to:
+	// add_return, remove_return, deref_param, group_params, narrow_param,
+	// narrow_return. The engine uses it to:
 	//   - preserve existing params when subcommand is add_return or remove_return
 	//   - set NewReturnPosition / RemovedReturnIndex / DefaultReturnValue automatically
 	Subcommand string
@@ -90,6 +91,8 @@ func (req ChangeSignatureRequest) operation(logger *slog.Logger) *ChangeSignatur
 		DerefParam:           deref,
 		RemoveParam:          removeParam,
 		GroupParams:          req.Subcommand == "group_params",
+		NarrowParam:          req.Subcommand == "narrow_param",
+		NarrowReturn:         req.Subcommand == "narrow_return",
 		CachedIndex:          req.CachedIndex,
 		Logger:               logger,
 	}
@@ -127,6 +130,11 @@ type ChangeSignatureOperation struct {
 	// GroupParams moves the parameters NewParams lacks into a new struct, the
 	// type of the one parameter that only NewParams has.
 	GroupParams bool
+
+	// NarrowParam and NarrowReturn change the one parameter or result whose
+	// type differs from an interface to a concrete type that implements it.
+	NarrowParam, NarrowReturn bool
+	Importer                  gotypes.Importer // type-checked the workspace; only narrowing needs it
 
 	altered       []AlteredDecl
 	derefIdx      int
@@ -369,6 +377,19 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 		}
 
 		return op.planGroup(ws, idx, &funcDecl{Decl: decl, Pkg: sourcePackage, File: sourceFile}, funcs[0])
+	}
+
+	if op.NarrowParam || op.NarrowReturn {
+		if isIface || op.PropagateToInterface {
+			return nil, fmt.Errorf("%s: interface methods and propagate are not supported", op.subcommandName())
+		}
+
+		funcs, err := op.changedFuncs(sourcePackage, sourceFile, typeName, methodName, isIface, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		return op.planNarrow(ws, idx, &funcDecl{Decl: decl, Pkg: sourcePackage, File: sourceFile}, funcs[0])
 	}
 
 	if op.RemoveParam {

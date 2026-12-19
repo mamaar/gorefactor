@@ -44,7 +44,7 @@ func (op *ChangeSignatureOperation) planGroup(ws *pkgtypes.Workspace, idx *analy
 		return nil, err
 	}
 
-	err = checkGroupInterfaces(ws, fn)
+	err = op.checkUntiedMethod(ws, fn)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +237,8 @@ func isMember(obj gotypes.Object) bool {
 	return false
 }
 
-// checkGroupInterfaces refuses a method whose signature an interface fixes.
-func checkGroupInterfaces(ws *pkgtypes.Workspace, fn *gotypes.Func) error {
+// checkUntiedMethod refuses a method whose signature an interface fixes.
+func (op *ChangeSignatureOperation) checkUntiedMethod(ws *pkgtypes.Workspace, fn *gotypes.Func) error {
 	if fn.Signature().Recv() == nil {
 		return nil
 	}
@@ -257,7 +257,7 @@ func checkGroupInterfaces(ws *pkgtypes.Workspace, fn *gotypes.Func) error {
 
 	satisfied := survey.expansionOf(fn)
 	if len(satisfied) > 0 {
-		return fmt.Errorf("group_params: %s satisfies the interface method %s, and interface methods are not supported", funcLabel(fn), labelsOf(satisfied))
+		return fmt.Errorf("%s: %s satisfies the interface method %s, and interface methods are not supported", op.subcommandName(), funcLabel(fn), labelsOf(satisfied))
 	}
 
 	return nil

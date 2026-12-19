@@ -221,6 +221,8 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 		}
 	}
 
+	op.Importer = r.view.Parser.Importer()
+
 	altered, err := r.execute(op)
 	if err != nil {
 		return fmt.Errorf("failed to generate change signature plan: %w", err)

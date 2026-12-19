@@ -211,33 +211,42 @@ type verifyOrder struct {
 	changed map[*types.Package]bool
 }
 
-// orderVerification follows the imports of non-test files from the touched
-// packages, and those of every file for the touched packages themselves.
-func orderVerification(ws *types.Workspace, touched []*types.Package, changesByFile map[string][]types.Change) verifyOrder {
+func packagesByImportPath(ws *types.Workspace) map[string]*types.Package {
 	byImport := make(map[string]*types.Package, len(ws.Packages))
 	for _, p := range ws.Packages {
 		byImport[p.ImportPath] = p
 	}
 
-	importsOf := func(files []*types.File) []*types.Package {
-		var out []*types.Package
+	return byImport
+}
 
-		for _, f := range files {
-			if f.AST == nil {
-				continue
-			}
+// workspaceImports returns the packages of byImport that files import.
+func workspaceImports(byImport map[string]*types.Package, files []*types.File) []*types.Package {
+	var out []*types.Package
 
-			for _, imp := range f.AST.Imports {
-				path, err := strconv.Unquote(imp.Path.Value)
-				if err == nil && byImport[path] != nil {
-					out = append(out, byImport[path])
-				}
-			}
+	for _, f := range files {
+		if f.AST == nil {
+			continue
 		}
 
-		return out
+		for _, imp := range f.AST.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err == nil && byImport[path] != nil {
+				out = append(out, byImport[path])
+			}
+		}
 	}
-	prodImports := func(p *types.Package) []*types.Package { return importsOf(slices.Collect(maps.Values(p.Files))) }
+
+	return out
+}
+
+// orderVerification follows the imports of non-test files from the touched
+// packages, and those of every file for the touched packages themselves.
+func orderVerification(ws *types.Workspace, touched []*types.Package, changesByFile map[string][]types.Change) verifyOrder {
+	byImport := packagesByImportPath(ws)
+	prodImports := func(p *types.Package) []*types.Package {
+		return workspaceImports(byImport, slices.Collect(maps.Values(p.Files)))
+	}
 
 	o := verifyOrder{needed: make(map[*types.Package]bool), changed: make(map[*types.Package]bool)}
 	for _, p := range touched {
@@ -267,7 +276,7 @@ func orderVerification(ws *types.Workspace, touched []*types.Package, changesByF
 		}
 	}
 	for _, p := range touched {
-		for _, d := range importsOf(allFilesOf(p)) {
+		for _, d := range workspaceImports(byImport, allFilesOf(p)) {
 			o.needed[d] = true
 			visit(d)
 		}
@@ -403,7 +412,7 @@ func verifyFileGroup(importPath, goVersion string, files []*types.File, changesB
 		return packageVerifyResult{skipped: fmt.Sprintf("package %s: baseline content unexpectedly failed to parse: %v", importPath, err)}
 	}
 
-	_, baseErrs := checkPackageErrors(baseFset, importer, importPath, goVersion, baseFiles)
+	_, _, baseErrs := checkPackageErrors(baseFset, importer, importPath, goVersion, baseFiles)
 	baseline := normalizeErrorSet(baseErrs)
 
 	modContents, err := applyPlanToFiles(files, changesByFile, ser)
@@ -431,7 +440,7 @@ func verifyFileGroup(importPath, goVersion string, files []*types.File, changesB
 		return packageVerifyResult{newErrors: []string{fmt.Sprintf("package %s: plan produces invalid Go source: %v", importPath, err)}}
 	}
 
-	modPkg, modErrs := checkPackageErrors(modFset, modImporter, importPath, goVersion, modFiles)
+	modPkg, _, modErrs := checkPackageErrors(modFset, modImporter, importPath, goVersion, modFiles)
 
 	var newErrs []string
 
@@ -523,7 +532,7 @@ func parseAll(fset *token.FileSet, contents map[string][]byte) ([]*ast.File, err
 // error Config.Check happens to return, whereas a baseline diff needs the
 // complete error set on both sides to avoid mistaking "baseline had error A,
 // modified has error A and B" for "everything's new".
-func checkPackageErrors(fset *token.FileSet, importer gotypes.Importer, importPath, goVersion string, files []*ast.File) (*gotypes.Package, []error) {
+func checkPackageErrors(fset *token.FileSet, importer gotypes.Importer, importPath, goVersion string, files []*ast.File) (*gotypes.Package, *gotypes.Info, []error) {
 	var errs []error
 	conf := analysis.NewTypesConfig(importer, goVersion, func(err error) { errs = append(errs, err) })
 	info := &gotypes.Info{
@@ -536,7 +545,7 @@ func checkPackageErrors(fset *token.FileSet, importer gotypes.Importer, importPa
 	// callback is set), so it is intentionally discarded here.
 	pkg, _ := conf.Check(importPath, fset, files, info)
 
-	return pkg, errs
+	return pkg, info, errs
 }
 
 // normalizeTypeError reduces a type-checking error to (key, full): full is

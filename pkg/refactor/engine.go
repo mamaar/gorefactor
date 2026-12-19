@@ -953,6 +953,7 @@ func (e *DefaultEngine) SafeDelete(ws *types.Workspace, req types.SafeDeleteRequ
 func (e *DefaultEngine) ChangeSignature(ws *types.Workspace, req ChangeSignatureRequest) (*types.RefactoringPlan, error) {
 	operation := req.operation(e.logger)
 	e.EnsureTypeChecked(ws)
+	operation.Importer = e.Importer(ws)
 
 	err := operation.Validate(ws)
 	if err != nil {
