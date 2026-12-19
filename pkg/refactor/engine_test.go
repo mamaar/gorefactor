@@ -17,12 +17,6 @@ func TestCreateEngine(t *testing.T) {
 	if engine == nil {
 		t.Fatal("Expected CreateEngine to return a non-nil engine")
 	}
-
-	// Test that it implements the Engine interface
-	_, ok := engine, true
-	if !ok {
-		t.Error("Expected CreateEngine to return a DefaultEngine")
-	}
 }
 
 func TestDefaultEngine_ValidateRefactoring(t *testing.T) {
@@ -170,12 +164,7 @@ func Standalone() int {
 `,
 	})
 
-	de, ok := engine, true
-	if !ok {
-		t.Fatalf("engine is not *DefaultEngine")
-	}
-
-	de.EnsureTypeCheckedPackage(ws, "example.com/m/user")
+	engine.EnsureTypeCheckedPackage(ws, "example.com/m/user")
 
 	userPkg := findPackageByName(t, ws, "user")
 	depPkg := findPackageByName(t, ws, "dep")

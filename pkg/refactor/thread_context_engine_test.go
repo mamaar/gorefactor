@@ -135,12 +135,7 @@ func main() {
 	}
 }
 
-// TestThreadContext_Engine_ThreadContextRequestInInterface confirms
-// ThreadContext is reachable through the RefactorEngine interface (not just
-// on the *DefaultEngine concrete type), since callers such as
-// internal/mcp/context_tools.go hold a *DefaultEngine directly, but
-// tests/helpers_test.go's createEngine and other callers hold the interface.
-func TestThreadContext_Engine_ThreadContextRequestInInterface(t *testing.T) {
+func TestThreadContext_Engine_PlanHasOneOperation(t *testing.T) {
 	dir := writeThreadContextWorkspace(t, map[string]string{
 		"main.go": `package main
 

@@ -16,12 +16,7 @@ func buildScopeWorkspace(t *testing.T, files map[string]string) *pkgtypes.Worksp
 	t.Helper()
 	engine, ws := writeRenameFieldWorkspace(t, files)
 
-	de, ok := engine, true
-	if !ok {
-		t.Fatalf("engine is not *DefaultEngine")
-	}
-
-	de.EnsureTypeChecked(ws)
+	engine.EnsureTypeChecked(ws)
 
 	return ws
 }
