@@ -59,6 +59,8 @@ type typeEntry struct {
 type typeArgument struct {
 	param *gotypes.TypeParam
 	arg   gotypes.Type
+	at    token.Pos
+	file  *types.File
 }
 
 func (b *conversionCollector) enter(t gotypes.Type, reason string) {
@@ -115,7 +117,7 @@ func (b *conversionCollector) instantiated(id *ast.Ident) {
 	}
 
 	for i := range min(params.Len(), inst.TypeArgs.Len()) {
-		b.typeArgs = append(b.typeArgs, typeArgument{params.At(i), inst.TypeArgs.At(i)})
+		b.typeArgs = append(b.typeArgs, typeArgument{params.At(i), inst.TypeArgs.At(i), b.at, b.file})
 	}
 }
 

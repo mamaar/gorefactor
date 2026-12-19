@@ -661,7 +661,16 @@ func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*t
 		return nil, p.wrap(err)
 	}
 
-	return e.planAcrossConfigs(p)
+	plan, err := e.planAcrossConfigs(p)
+	if err != nil {
+		return nil, err
+	}
+
+	if !req.Force {
+		p.reportTypeChecks(plan)
+	}
+
+	return plan, nil
 }
 
 // ChangeSignatureAcrossConfigs changes a signature, under

@@ -20,6 +20,7 @@ const maxListedBlockers = 10
 // declarations as blockers.
 type safeDeletePlanner struct {
 	viewIndexes
+	planTypeChecks
 	reqs []types.SafeDeleteRequest
 	// errPrefix wraps every error of the run when set.
 	errPrefix string
@@ -107,10 +108,24 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 		return configResult{}, p.wrap(err)
 	}
 
-	blocking = outsideFiles(blocking, v.ExcludedTestFiles())
+	keys, blocking := splitFieldKeys(v, outsideFiles(blocking, v.ExcludedTestFiles()))
 
 	plan := op.removalPlan(ws, targets, blocking)
 	plan.Operations = []types.Operation{op}
+
+	implicit := append(interfaceUses(ws, targets), embeddedUses(ws, targets)...)
+
+	if len(keys) > 0 {
+		for _, f := range keys {
+			plan.Changes = append(plan.Changes, f.removals()...)
+			addAffected(plan, f.file.Path)
+		}
+
+		plan.Impact.AffectedFiles = plan.AffectedFiles
+		plan.Impact.AffectedPackages = op.getAffectedPackages(ws, plan.AffectedFiles)
+
+		implicit = append(implicit, fieldReads(ws, targets)...)
+	}
 
 	res := configResult{
 		plan:     plan,
@@ -131,7 +146,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	res.blockers = append(res.blockers, unresolvedUses(v, targets)...)
 	res.blockers = append(res.blockers, runtimeValueUses(ws, targets)...)
 
-	for _, b := range append(interfaceUses(ws, targets), embeddedUses(ws, targets)...) {
+	for _, b := range implicit {
 		res.blockers = append(res.blockers, b)
 
 		if op.Force {
@@ -142,10 +157,30 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 		}
 	}
 
+	if len(keys) > 0 {
+		p.verify(v, plan)
+	}
+
 	op.dropAnalysis()
 	p.planned(v, plan)
 
 	return res, nil
+}
+
+// fieldReads returns, for each field among targets, a blocker at a place that
+// may read it without naming it.
+func fieldReads(ws *types.Workspace, targets []deletionTarget) []types.Blocker {
+	var out []types.Blocker
+	reads := analysis.ImplicitFieldReads(ws)
+
+	for _, t := range targets {
+		use, ok := reads[t.symbol.Position]
+		if ok && t.field != nil {
+			out = append(out, implicitUseBlocker(ws, t.symbol, use))
+		}
+	}
+
+	return out
 }
 
 // runtimeValueUses returns, for each constant among targets, a blocker at the

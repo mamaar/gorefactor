@@ -115,7 +115,6 @@ func TestSafeDelete_FieldDryRunMatchesApply(t *testing.T) {
 func TestSafeDelete_FieldReferencedIsBlocked(t *testing.T) {
 	for _, tc := range []struct{ symbol, name string }{
 		{"Widget.Used", "selector"},
-		{"Widget.Lit", "composite literal key"},
 		{"Base.Promoted", "promoted access"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

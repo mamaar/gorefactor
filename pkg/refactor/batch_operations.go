@@ -290,6 +290,8 @@ func (e *DefaultEngine) planSteps(ws *types.Workspace, steps []string) (*types.R
 			return nil, fmt.Errorf("plan safe deletes: %w", err)
 		}
 
+		deletes.reportTypeChecks(plan)
+
 		plans = append(plans, plan)
 	}
 

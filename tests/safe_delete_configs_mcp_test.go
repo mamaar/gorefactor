@@ -199,11 +199,11 @@ func TestSafeDelete_TypeTakesMethodDeclaredOnlyUnderTag(t *testing.T) {
 	goVets(t, dir, "", "tagx")
 }
 
-func TestSafeDelete_FieldReferencedOnlyInTaggedKeyedLiteralBlocks(t *testing.T) {
+func TestSafeDelete_FieldReadOnlyUnderATagBlocks(t *testing.T) {
 	const model = "package p\n\ntype T struct {\n\tA int\n\tB int\n}\n\nfunc Get(t T) int { return t.A }\n"
 	dir := writeInlineWorkspace(t, map[string]string{
 		"p/t.go":        model,
-		"p/lit_tagx.go": "//go:build tagx\n\npackage p\n\nvar V = T{B: 1}\n",
+		"p/get_tagx.go": "//go:build tagx\n\npackage p\n\nfunc GetB(t T) int { return t.B }\n",
 	})
 
 	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
@@ -211,8 +211,8 @@ func TestSafeDelete_FieldReferencedOnlyInTaggedKeyedLiteralBlocks(t *testing.T) 
 
 	res, text := callSafeDelete(context.Background(), t, sess, "T.B", "p/t.go", false, false)
 
-	if !res.IsError || !strings.Contains(text, "found 1 references") || !strings.Contains(text, "p/lit_tagx.go:5 [tags=tagx]") {
-		t.Errorf("result = %q (IsError %v), want the tagged literal key to block", text, res.IsError)
+	if !res.IsError || !strings.Contains(text, "found 1 references") || !strings.Contains(text, "p/get_tagx.go:5 [tags=tagx]") {
+		t.Errorf("result = %q (IsError %v), want the tagged read to block", text, res.IsError)
 	}
 
 	assertFileUnchanged(t, dir, "p/t.go", model)
