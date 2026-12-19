@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"reflect"
-	"sort"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
@@ -109,10 +108,6 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 				Level:                level,
 			})
 		}
-
-		sort.Slice(results, func(i, j int) bool {
-			return results[i].CyclomaticComplexity > results[j].CyclomaticComplexity
-		})
 
 		return results, nil
 	}

@@ -826,7 +826,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "complexity",
-		Description: "Analyze cyclomatic and cognitive complexity of functions. Returns functions exceeding the threshold, sorted by complexity.",
+		Description: "Analyze cyclomatic and cognitive complexity of functions. Returns functions exceeding the threshold, highest cyclomatic complexity first.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ComplexityInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -852,6 +852,10 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 		results, ok := rr.Result.([]*complexity.Result)
 		if ok {
+			slices.SortStableFunc(results, func(a, b *complexity.Result) int {
+				return cmp.Compare(b.CyclomaticComplexity, a.CyclomaticComplexity)
+			})
+
 			items = make([]ComplexityResultItem, len(results))
 			for i, r := range results {
 				items[i] = ComplexityResultItem{
