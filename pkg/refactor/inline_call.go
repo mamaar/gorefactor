@@ -737,26 +737,37 @@ func (c *inlineCall) typeText(expr ast.Expr, typ gotypes.Type) (text, why string
 // convertsTo reports whether the expression at c is passed to a parameter of
 // type typ, which converts it.
 func convertsTo(info *gotypes.Info, c inspector.Cursor, typ gotypes.Type) bool {
-	kind, i := c.ParentEdge()
-	if kind != edge.CallExpr_Args {
+	if c.ParentEdgeKind() != edge.CallExpr_Args {
 		return false
 	}
 
-	call := c.Parent().Node().(*ast.CallExpr)
+	param := paramTypeOf(info, c)
+
+	return param != nil && gotypes.Identical(param, typ)
+}
+
+// paramTypeOf returns the type of the parameter that gets the argument at arg,
+// or nil for a builtin, a conversion or a slice spread over a variadic one.
+func paramTypeOf(info *gotypes.Info, arg inspector.Cursor) gotypes.Type {
+	_, i := arg.ParentEdge()
+	call := arg.Parent().Node().(*ast.CallExpr)
 
 	sig, ok := info.TypeOf(call.Fun).(*gotypes.Signature)
 	if !ok || info.Types[call.Fun].IsBuiltin() {
-		return false
+		return nil
 	}
 
 	last := sig.Params().Len() - 1
 	if !sig.Variadic() || i < last {
-		return gotypes.Identical(sig.Params().At(i).Type(), typ)
+		return sig.Params().At(i).Type()
 	}
 
 	slice, ok := sig.Params().At(last).Type().(*gotypes.Slice)
+	if !ok || call.Ellipsis.IsValid() {
+		return nil
+	}
 
-	return ok && !call.Ellipsis.IsValid() && gotypes.Identical(slice.Elem(), typ)
+	return slice.Elem()
 }
 
 // statements writes the body as statements in place of the call. An argument

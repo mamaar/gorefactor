@@ -47,6 +47,51 @@ func TestChangeSignature_RemoveParamPutsTheConstantOfEveryCallInTheBody(t *testi
 			[]string{"func f() int {\n\tvar o *opts\n", "if o != nil"}, "",
 		},
 		{
+			"nil passed on and returned", "type T struct{ a int }\n\nfunc g(*T, int) {}\n\nfunc f(o *T) *T { g(o, 1); return o }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"func f() *T { g(nil, 1); return nil }"}, "",
+		},
+		{
+			"nil stored", "type T struct{ a int }\n\ntype S struct{ t *T }\n\nfunc f(o *T) (S, []*T, map[int]*T) {\n\tvar s S\n\ts.t = o\n\tvar p *T = o\n\ts.t = p\n\n\treturn S{t: o}, []*T{o}, map[int]*T{1: o}\n}" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"s.t = nil", "var p *T = nil", "return S{t: nil}, []*T{nil}, map[int]*T{1: nil}"}, "",
+		},
+		{
+			"nil interface passed on as an interface", "func g(any) {}\n\nfunc f(e error) { g(e) }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"func f() { g(nil) }"}, "",
+		},
+		{
+			"nil pointer that an interface would hold", "type T struct{ a int }\n\nfunc g(any) {}\n\nfunc f(o *T) { g(o) }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"var o *T\n", "g(o)"}, "",
+		},
+		{
+			"nil pointer returned as an interface", "type T struct{}\n\nfunc (*T) Error() string { return \"e\" }\n\nfunc f(o *T) error { return o }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"var o *T\n", "return o"}, "",
+		},
+		{
+			"nil a generic call takes its type from", "func g[E any](xs []E) int { return len(xs) }\n\nfunc f(xs []int) int { return g(xs) }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"var xs []int\n", "g(xs)"}, "",
+		},
+		{
+			"nil that declares a variable", "type T struct{ a int }\n\nfunc f(o *T) *T {\n\tp := o\n\n\treturn p\n}" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"var o *T\n", "p := o"}, "",
+		},
+		{
+			"nil spread over a variadic parameter", "func g(xs ...int) {}\n\nfunc f(xs []int) { g(xs...) }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"var xs []int\n", "g(xs...)"}, "",
+		},
+		{
+			"nil as one variadic argument", "func g(xs ...[]int) {}\n\nfunc f(xs []int) { g(nil, xs) }" + use + "\tf(nil)\n}\n",
+			nil,
+			[]string{"g(nil, nil)"}, "",
+		},
+		{
 			"assigned in the body", "func f(s string) string {\n\ts += \"x\"\n\n\treturn s\n}" + use + "\tf(\"a\")\n}\n",
 			nil,
 			[]string{"s := \"a\"", "s += \"x\""}, "",

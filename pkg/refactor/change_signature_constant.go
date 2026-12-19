@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/ast/edge"
+	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
@@ -208,10 +210,15 @@ func (op *ChangeSignatureOperation) writeConstant(
 
 		uses := slices.DeleteFunc(idx.NonCallUsesOf(p.obj), func(u analysis.ValueUse) bool { return args.handedOn[u.Ident] })
 
-		replaceable := len(uses) == len(p.uses) && c.typ != nil && gotypes.Identical(c.typ, p.obj.Type())
+		takes := takesConstant
+		if c.typ == nil {
+			takes = takesNil
+		}
+
+		replaceable := len(uses) == len(p.uses) && (c.typ == nil || gotypes.Identical(c.typ, p.obj.Type()))
 		for _, u := range uses {
 			inCall := slices.ContainsFunc(args.calls, func(call *ast.CallExpr) bool { return within(call, u.Pos) })
-			replaceable = replaceable && !inCall && takesConstant(u, p.obj.Type()) && !p.hidesAny(c.names, u.Pos)
+			replaceable = replaceable && !inCall && takes(u, p.obj.Type()) && !p.hidesAny(c.names, u.Pos)
 		}
 
 		if replaceable {
@@ -367,6 +374,87 @@ func takesConstant(u analysis.ValueUse, typ gotypes.Type) bool {
 	}
 
 	return false
+}
+
+// takesNil reports whether nil can replace the value of type typ read at u with
+// the same meaning: a nil pointer in an interface is not a nil interface.
+func takesNil(u analysis.ValueUse, typ gotypes.Type) bool {
+	dst := destinationType(u.Pkg.TypesInfo, u.Cursor)
+
+	return dst != nil && (gotypes.IsInterface(typ) || !gotypes.IsInterface(dst))
+}
+
+// destinationType returns the type that the expression at c is assigned to, or
+// nil when no declared type gives the expression its own.
+func destinationType(info *gotypes.Info, c inspector.Cursor) gotypes.Type {
+	kind, i := c.ParentEdge()
+
+	switch parent := c.Parent().Node().(type) {
+	case *ast.CallExpr:
+		if kind == edge.CallExpr_Args && !isGenericFunc(info, parent.Fun) {
+			return paramTypeOf(info, c)
+		}
+	case *ast.ReturnStmt:
+		var fn gotypes.Type
+
+		switch f := enclosingFunc(c).(type) {
+		case *ast.FuncDecl:
+			fn = info.Defs[f.Name].Type()
+		case *ast.FuncLit:
+			fn = info.TypeOf(f)
+		}
+
+		return fn.(*gotypes.Signature).Results().At(i).Type()
+	case *ast.AssignStmt:
+		if kind == edge.AssignStmt_Rhs && parent.Tok == token.ASSIGN && !isBlank(parent.Lhs[i]) {
+			return info.TypeOf(parent.Lhs[i])
+		}
+	case *ast.ValueSpec:
+		if parent.Type != nil {
+			return info.TypeOf(parent.Type)
+		}
+	case *ast.KeyValueExpr:
+		if kind == edge.KeyValueExpr_Value {
+			return elementType(info, c.Parent(), parent.Key)
+		}
+	case *ast.CompositeLit:
+		return elementType(info, c, nil)
+	}
+
+	return nil
+}
+
+// isGenericFunc reports whether fun, which a call calls, has type parameters.
+func isGenericFunc(info *gotypes.Info, fun ast.Expr) bool {
+	fn, ok := typeutil.Callee(info, &ast.CallExpr{Fun: fun}).(*gotypes.Func)
+
+	return ok && fn.Signature().TypeParams().Len() > 0
+}
+
+// elementType returns the type of the element at elt, with the given key, of a
+// composite literal.
+func elementType(info *gotypes.Info, elt inspector.Cursor, key ast.Expr) gotypes.Type {
+	lit := info.TypeOf(elt.Parent().Node().(*ast.CompositeLit)).Underlying()
+
+	ptr, ok := lit.(*gotypes.Pointer) // the & is left out in []*T{{...}}
+	if ok {
+		lit = ptr.Elem().Underlying()
+	}
+
+	switch t := lit.(type) {
+	case *gotypes.Struct:
+		if key != nil {
+			return info.TypeOf(key)
+		}
+
+		_, i := elt.ParentEdge()
+
+		return t.Field(i).Type()
+	case interface{ Elem() gotypes.Type }: // an array, slice or map
+		return t.Elem()
+	}
+
+	return nil
 }
 
 // replaceUses returns the changes that put c in place of uses, joined with the
