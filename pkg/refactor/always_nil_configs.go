@@ -59,6 +59,7 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 		declViews:  make(map[declKey]int),
 		nilViews:   make(map[declKey]int),
 		plans:      make(map[declKey][]string),
+		methods:    make(map[string][]methodDecl),
 		calls:      make(map[declKey]map[token.Pos]bool),
 		logger:     e.logger,
 	}
@@ -68,6 +69,7 @@ func (e *DefaultEngine) AlwaysNilErrorsAcrossConfigs(req AlwaysNilErrorsRequest)
 		return nil, err
 	}
 
+	run.refuseSharedMethods(views)
 	run.confirmAcrossConfigs(e, views)
 
 	return run.report(views), nil
@@ -107,7 +109,7 @@ func (r *alwaysNilRun) confirmAcrossConfigs(e *DefaultEngine, views []*analysis.
 	}
 
 	for _, d := range r.decls {
-		if d.Reason != "" || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" || r.viewsAgree(d.key) {
+		if d.Reason != "" || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" || r.viewsAgree(d.key, len(views)) {
 			continue
 		}
 
@@ -135,13 +137,89 @@ func (r *alwaysNilRun) confirmAcrossConfigs(e *DefaultEngine, views []*analysis.
 	}
 }
 
-// viewsAgree reports whether every view that declares key made the same plan
-// for it: nothing a view lacks, a declaration, a forwarder or a caller, can
-// change what the views' own judgements found.
-func (r *alwaysNilRun) viewsAgree(key declKey) bool {
+// viewsAgree reports whether every one of the n views declares key and made
+// the same plan for it: nothing a view lacks, a declaration, a forwarder or a
+// caller, can change what the views' own judgements found.
+func (r *alwaysNilRun) viewsAgree(key declKey, n int) bool {
 	plans := r.plans[key]
 
-	return len(plans) == r.declViews[key] && !slices.ContainsFunc(plans, func(p string) bool { return p != plans[0] })
+	return r.declViews[key] == n && len(plans) == n && !slices.ContainsFunc(plans, func(p string) bool { return p != plans[0] })
+}
+
+// methodDecl is a method with a body, as one view declares it.
+type methodDecl struct {
+	key    declKey
+	fn     *gotypes.Func
+	survey *ifaceSurvey
+}
+
+// refuseSharedMethods marks the findings of methods that change together with a
+// method returning an error, which a view that lacks that method cannot see. It
+// joins the interface closures of every view, then judges each group as one view
+// judges its members.
+func (r *alwaysNilRun) refuseSharedMethods(views []*analysis.View) {
+	if len(views) < 2 {
+		return
+	}
+
+	for _, d := range r.decls {
+		if d.Reason != "" || d.key.Recv == "" {
+			continue
+		}
+
+		group := r.sharedGroup(d.key)
+		for _, m := range r.methods[d.key.Name] {
+			if r.nilViews[m.key] != r.declViews[m.key] && group[m.key.SymbolKey] {
+				d.Reason = fmt.Sprintf("%s does not always return nil, so propagate would drop its error result", funcLabel(m.fn))
+				break
+			}
+		}
+	}
+}
+
+// sharedGroup returns the methods that change with key under any view: the
+// closure of each declaration of the name, joined where two share a member.
+func (r *alwaysNilRun) sharedGroup(key declKey) map[types.SymbolKey]bool {
+	closures := make([][]types.SymbolKey, 0, len(r.methods[key.Name]))
+
+	for _, m := range r.methods[key.Name] {
+		members, err := propagatedMembers(m.survey, m.fn, func(f *gotypes.Func, ext ifaceCandidate) error {
+			return externalInterfaceError("change", f, ext)
+		})
+		if err != nil {
+			continue
+		}
+
+		keys := []types.SymbolKey{m.key.SymbolKey}
+
+		for _, f := range members {
+			k, ok := types.SymbolKeyOf(f)
+			if ok {
+				keys = append(keys, k)
+			}
+		}
+
+		closures = append(closures, keys)
+	}
+
+	group := map[types.SymbolKey]bool{key.SymbolKey: true}
+
+	for grew := true; grew; {
+		grew = false
+
+		for _, keys := range closures {
+			if !slices.ContainsFunc(keys, func(k types.SymbolKey) bool { return group[k] }) {
+				continue
+			}
+
+			for _, k := range keys {
+				grew = grew || !group[k]
+				group[k] = true
+			}
+		}
+	}
+
+	return group
 }
 
 // typeErrorsOf returns why plan, which change_signature made, cannot be
@@ -185,6 +263,8 @@ type alwaysNilRun struct {
 	// plans holds the fingerprint of the plan each view made for a function it
 	// accepted.
 	plans map[declKey][]string
+	// methods holds, by name, each method with a body that any view declares.
+	methods map[string][]methodDecl
 	// calls is keyed by Lparen, which every link of a method chain shares.
 	calls  map[declKey]map[token.Pos]bool
 	logger *slog.Logger
@@ -201,7 +281,7 @@ func (r *alwaysNilRun) visit(v *analysis.View) error {
 	survey := surveyInterfaces(ws)
 
 	for fn, decl := range decls {
-		if decl.Decl == nil || decl.Decl.Body == nil || decl.File.Generated || !r.wanted(decl.Pkg) {
+		if decl.Decl == nil || decl.Decl.Body == nil {
 			continue
 		}
 
@@ -211,16 +291,30 @@ func (r *alwaysNilRun) visit(v *analysis.View) error {
 		}
 
 		key := declKey{symbol, fn.Pkg().Name()}
-		site := declSite{File: decl.File.Path, Pos: fn.Pos()}
-		r.declaredIn[site] = append(r.declaredIn[site], v.Config.String())
-		r.declViews[key]++
-		r.recordSignature(key, declShape(decl))
 
-		if !alwaysNilError(decl.Pkg.TypesInfo, fn, decl.Decl) {
+		if fn.Signature().Recv() != nil {
+			r.methods[fn.Name()] = append(r.methods[fn.Name()], methodDecl{key, fn, survey})
+		}
+
+		nilHere := alwaysNilError(decl.Pkg.TypesInfo, fn, decl.Decl)
+
+		r.declViews[key]++
+		if nilHere {
+			r.nilViews[key]++
+		}
+
+		if decl.File.Generated || !r.wanted(decl.Pkg) {
 			continue
 		}
 
-		r.nilViews[key]++
+		site := declSite{File: decl.File.Path, Pos: fn.Pos()}
+		r.declaredIn[site] = append(r.declaredIn[site], v.Config.String())
+		r.recordSignature(key, declShape(decl))
+
+		if !nilHere {
+			continue
+		}
+
 		j := r.judge(v, idx, decls, survey, fn, key, decl)
 
 		if j.reason == "" {
