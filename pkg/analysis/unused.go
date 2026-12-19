@@ -3,6 +3,7 @@ package analysis
 import (
 	"cmp"
 	"go/ast"
+	"go/token"
 	gotypes "go/types"
 	"log/slog"
 	"slices"
@@ -161,7 +162,9 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 		from:             make(map[*usageNode]*usageNode),
 		includeExported:  ua.includeExported,
 		ifaceMethodNames: interfaceMethodNames(ua.workspace, nil),
-		conversions:      &InterfaceConversions{used: conversions.used},
+		conversions:      &InterfaceConversions{used: conversions.used, forwarded: conversions.forwarded},
+		asserted:         InterfaceAssertions(ua.workspace, nil),
+		markers:          markerMethods(ua.workspace),
 		runtime:          conversions.runtimeValues(),
 		embedded:         embeddedSources(ua.workspace),
 	}
@@ -296,6 +299,8 @@ type marker struct {
 	followed         map[*usageNode]bool // test nodes whose test-to-production edges count
 	ifaceMethodNames map[string]bool     // for test methods and packages that are not type-checked
 	conversions      *InterfaceConversions
+	asserted         map[token.Pos]ImplicitUse // interface methods a type assertion or type switch case names
+	markers          map[token.Pos]bool        // interface methods that only tag a type
 	runtime          *RuntimeValues
 	embedded         map[string]ImplicitUse // Go files embedded by non-test code
 }
@@ -434,8 +439,12 @@ func (m *marker) isKeptMethod(n *usageNode) bool {
 		return false
 	}
 
-	if s.Exported && m.keepsExported(n) {
+	if n.exported() && m.keepsExported(n) {
 		return true
+	}
+
+	if n.ifaceMethod {
+		return m.keepsInterfaceMethod(n)
 	}
 
 	if n.test || n.pkg.TypesInfo == nil {
@@ -443,6 +452,16 @@ func (m *marker) isKeptMethod(n *usageNode) bool {
 	}
 
 	return m.conversions.KeepsMethod(s.Position)
+}
+
+// keepsInterfaceMethod reports whether the interface method n stays whatever
+// calls it: it cannot be judged, or removing it would change what a conversion
+// or a type assertion accepts or what a tagged type is.
+func (m *marker) keepsInterfaceMethod(n *usageNode) bool {
+	pos := n.symbol.Position
+	_, asserted := m.asserted[pos]
+
+	return n.test || n.pkg.TypesInfo == nil || asserted || m.markers[pos] || m.conversions.KeepsInterfaceMethod(pos)
 }
 
 // unusedReport turns the dead nodes of a graph into findings.
@@ -508,19 +527,31 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 		return nil
 	}
 
-	if s.Exported && !r.ua.includeExported {
+	if n.exported() && !r.ua.includeExported {
 		return nil
+	}
+
+	if n.ifaceMethod && !r.live[n.recv] {
+		return nil // the interface is reported
 	}
 
 	cause := r.causeOf(n)
 	runtimeValue := r.runtimeValueOf(s)
+	reason := cause.String()
+
+	if n.ifaceMethod {
+		reportedAs := *s
+		reportedAs.Exported = n.exported()
+		s = &reportedAs
+		reason += "; safe_delete with propagate removes it with its implementations"
+	}
 
 	return &UnusedSymbol{
 		Symbol:        s,
-		SafeToDelete:  !s.Exported && cause <= CauseOnlyDeclarations && runtimeValue == nil,
+		SafeToDelete:  !n.exported() && cause <= CauseOnlyDeclarations && runtimeValue == nil,
 		RuntimeValue:  runtimeValue,
 		Cause:         cause,
-		Reason:        cause.String(),
+		Reason:        reason,
 		Referrers:     r.referrersOf(n),
 		UnusedCallers: r.unusedCallersOf(n),
 		Generated:     n.generated,

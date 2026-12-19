@@ -24,8 +24,10 @@ type usageNode struct {
 	generated bool // declared in a file with a generated-code header
 
 	aliasOf string       // for a type alias, the name of the type it denotes
-	recv    *usageNode   // receiver type of a method; nil otherwise or when unresolved
+	recv    *usageNode   // receiver type of a method, or the interface of an interface method; nil otherwise or when unresolved
 	methods []*usageNode // on a type node
+	// ifaceMethod is set on a method an interface type declares itself.
+	ifaceMethod bool
 
 	out     []*usageNode // declarations this one references (counted edges only)
 	testOut []*usageNode // non-test declarations a test declaration references
@@ -34,6 +36,16 @@ type usageNode struct {
 	// uncounted ones from a test declaration to a non-test one.
 	prodRefs, testRefs int
 	referrers          []*usageNode // first few inbound referrers
+}
+
+// exported reports whether the declaration is visible outside its package: an
+// interface method also needs an exported interface.
+func (n *usageNode) exported() bool {
+	if !n.ifaceMethod {
+		return n.symbol.Exported
+	}
+
+	return n.symbol.Exported && n.recv.symbol != nil && n.recv.symbol.Exported
 }
 
 // declSpan is the extent of one top-level declaration or spec.
@@ -163,6 +175,7 @@ func (b fileNodes) addGenDecl(d *ast.GenDecl, clause string) {
 
 			b.typeNodes[receiverKey{b.pkg, clause, s.Name.Name}] = n
 			b.addSpan(s.Pos(), s.End(), n)
+			b.addInterfaceMethods(s, n)
 		case *ast.ValueSpec:
 			owners := make([]*usageNode, 0, len(s.Names))
 			for _, name := range s.Names {
@@ -170,6 +183,22 @@ func (b fileNodes) addGenDecl(d *ast.GenDecl, clause string) {
 			}
 
 			b.addSpan(s.Pos(), s.End(), owners...)
+		}
+	}
+}
+
+// addInterfaceMethods gives each method the interface type spec declares a node.
+func (b fileNodes) addInterfaceMethods(spec *ast.TypeSpec, typ *usageNode) {
+	iface, ok := spec.Type.(*ast.InterfaceType)
+	if !ok || spec.Assign.IsValid() {
+		return
+	}
+
+	for _, field := range iface.Methods.List {
+		for _, name := range field.Names {
+			m := b.newNode(name)
+			m.recv, m.ifaceMethod = typ, true
+			typ.methods = append(typ.methods, m)
 		}
 	}
 }

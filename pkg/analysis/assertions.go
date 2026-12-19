@@ -17,6 +17,16 @@ import (
 func InterfaceAssertions(ws *types.Workspace, deleted map[ast.Node]bool) map[token.Pos]ImplicitUse {
 	uses := make(map[token.Pos]ImplicitUse)
 
+	eachTypedFile(ws, func(file *types.File, info *gotypes.Info) {
+		assertionsIn(file, info, deleted, uses)
+	})
+
+	return uses
+}
+
+// eachTypedFile calls visit for every file of the type-checked packages of ws,
+// tests included, with the type information of the package clause it belongs to.
+func eachTypedFile(ws *types.Workspace, visit func(*types.File, *gotypes.Info)) {
 	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
 		pkg := ws.Packages[key]
 		if pkg.TypesInfo == nil {
@@ -29,11 +39,9 @@ func InterfaceAssertions(ws *types.Workspace, deleted map[ast.Node]bool) map[tok
 				info = pkg.ExternalTestTypesInfo
 			}
 
-			assertionsIn(file, info, deleted, uses)
+			visit(file, info)
 		}
 	}
-
-	return uses
 }
 
 func sortedFiles(files map[string]*types.File) []*types.File {

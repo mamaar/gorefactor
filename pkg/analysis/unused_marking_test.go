@@ -195,7 +195,7 @@ func TestFindUnusedSymbols_InterfaceNamedMethodOfUnusedTypeIsReported(t *testing
 
 func TestFindUnusedSymbols_InterfaceNamedMethodOfLiveTypeKeepsItsCalleesAlive(t *testing.T) {
 	facts := typedUnusedFacts(t, map[string]string{
-		"p/a.go": ifaceSource + "func (t) run() { helper() }\n\nfunc helper() {}\n\nfunc main() { var _ I = t{} }\n",
+		"p/a.go": ifaceSource + "func (t) run() { helper() }\n\nfunc helper() {}\n\nfunc main() { var i I = t{}; i.run() }\n",
 	}, false)
 	assertNotReported(t, facts, "a.go:t", "a.go:run", "a.go:helper")
 }
@@ -386,7 +386,7 @@ func TestFindUnusedSymbols_TypesReachedThroughEmbeddingCascadeAreNotReported(t *
 	assertNotReported(t, untypedUnusedFacts(t, map[string]string{"a.go": src}), "a.go:y", "a.go:z")
 }
 
-const aliasSource = "package p\n\ntype b struct{}\n\ntype a = b\n\nfunc (a) m() { leaf() }\n\nfunc leaf() {}\n\ntype I interface{ m() }\n\nfunc Run() I { return b{} }\n\nfunc main() { _ = Run() }\n"
+const aliasSource = "package p\n\ntype b struct{}\n\ntype a = b\n\nfunc (a) m() { leaf() }\n\nfunc leaf() {}\n\ntype I interface{ m() }\n\nfunc Run() I { return b{} }\n\nfunc main() { Run().m() }\n"
 
 func TestFindUnusedSymbols_MethodDeclaredOnAliasIsLiveWhenAliasedTypeIsLive(t *testing.T) {
 	assertNotReported(t, typedUnusedFacts(t, map[string]string{"p/a.go": aliasSource}, false), "a.go:a", "a.go:m", "a.go:leaf")
@@ -395,7 +395,7 @@ func TestFindUnusedSymbols_MethodDeclaredOnAliasIsLiveWhenAliasedTypeIsLive(t *t
 
 func TestFindUnusedSymbols_MethodDeclaredOnAliasChainIsLiveWhenAliasedTypeIsLive(t *testing.T) {
 	src := "package p\n\ntype b struct{}\n\ntype a1 = b\n\ntype a2 = a1\n\nfunc (a2) m() { leaf() }\n\nfunc leaf() {}\n\n" +
-		"type I interface{ m() }\n\nfunc main() { var _ I = b{} }\n"
+		"type I interface{ m() }\n\nfunc main() { var i I = b{}; i.m() }\n"
 	assertNotReported(t, typedUnusedFacts(t, map[string]string{"p/a.go": src}, false), "a.go:a1", "a.go:a2", "a.go:m", "a.go:leaf")
 }
 
@@ -568,7 +568,7 @@ func TestFindUnusedSymbols_InterfaceMethodDeclaredInTestFileIsNotReported(t *tes
 	assertNotReported(t, typedUnusedFacts(t, files, true), "a_test.go:Foo")
 }
 
-const tupleSource = "package p\n\ntype I interface{ run() }\n\ntype t struct{}\n\nfunc (t) run() { helper() }\n\nfunc helper() {}\n\nfunc mk() (t, error) { return t{}, nil }\n\n"
+const tupleSource = "package p\n\ntype I interface{ run() }\n\ntype t struct{}\n\nfunc (t) run() { helper() }\n\nfunc helper() {}\n\nfunc mk() (t, error) { return t{}, nil }\n\nfunc call(i I) { i.run() }\n\nvar _ = call\n\n"
 
 func TestFindUnusedSymbols_ConcreteTypeSpreadFromMultiValueExpressionIntoInterfaceKeepsItsMethods(t *testing.T) {
 	for name, use := range map[string]string{

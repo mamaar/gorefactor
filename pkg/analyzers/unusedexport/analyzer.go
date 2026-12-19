@@ -11,6 +11,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 	"github.com/mamaar/gorefactor/pkg/analyzers/toolcall"
 	"github.com/mamaar/gorefactor/pkg/refactor"
+	"github.com/mamaar/gorefactor/pkg/types"
 )
 
 // Analyzer reports exported declarations that nothing live in the module uses
@@ -64,8 +65,13 @@ func advice(m *module.Module, f refactor.UnusedFinding, name string) string {
 		return "is only used by unused code: delete them together"
 	}
 
-	return "is not used in the module: delete it with " + toolcall.Format("safe_delete",
-		toolcall.Arg{Name: "symbol", Value: name},
-		toolcall.Arg{Name: "source_file", Value: m.Rel(f.Symbol.File)},
-	)
+	args := []toolcall.Arg{
+		{Name: "symbol", Value: name},
+		{Name: "source_file", Value: m.Rel(f.Symbol.File)},
+	}
+	if f.Symbol.Parent != nil && f.Symbol.Parent.Kind == types.InterfaceSymbol {
+		args = append(args, toolcall.Arg{Name: "propagate", Value: true})
+	}
+
+	return "is not used in the module: delete it with " + toolcall.Format("safe_delete", args...)
 }

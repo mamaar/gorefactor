@@ -5,7 +5,7 @@ type Session struct{}
 
 func Dial() *Session { return nil }
 
-type Closer interface{ Shut() error }
+type Closer interface{ Shut() error } // want `exported method Closer.Shut is not used in the module`
 
 // Conn is converted to Closer in a test of another package only.
 type Conn struct{}

@@ -86,7 +86,9 @@ func registerUnused(s *mcpsdk.Server, state *MCPServer) {
 			"safe_to_delete is true only for an unexported symbol with no references outside its own declaration. When referenced_from is present, those tests or unused callers must go first and safe_delete refuses while they exist. Exported symbols are never marked safe, because use outside the workspace is not visible. " +
 			"A symbol that a file no configuration type-checks mentions, or that is named unresolved in a file with a type error, is listed under possibly_used instead. " +
 			"So is a constant of a defined type that live code may give an equal value at run time, by a non-constant conversion (Color(s)) or by decoding (a pointer holding the type passed as an empty interface, as to json.Unmarshal); possible_use is that site. " +
-			"A symbol declared in a file with a generated-code header is listed under generated instead: change its generator to remove it.",
+			"A symbol declared in a file with a generated-code header is listed under generated instead: change its generator to remove it. " +
+			"A method declared in a named workspace interface is reported when no live non-test code calls or mentions it through the interface, an embedding interface or a type parameter constrained by it; it counts as exported when the interface is too. " +
+			"It is kept when a value of the interface is converted in live code to an interface that declares a method of its own with that name, when the interface or one embedding it is the target of a type assertion or type switch case, and when it is a marker (no parameters, no results, empty bodies in all its implementations). Its reason names safe_delete with propagate, which removes it with its implementations; the implementations are judged as before.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in UnusedInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the report exists: a watcher batch
 		// takes the write lock and may drop a view being analysed.

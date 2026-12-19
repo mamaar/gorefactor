@@ -93,7 +93,7 @@ These have no `detect_*` tool of their own:
 | `resultcount` | Functions with more than 3 results; `-resultcount.max`, or `max_results` of `lint`, sets another limit | By hand |
 | `singleimpliface` | Interfaces declared in the package of their only implementation, test fakes counted | `move_symbol` if a single other package uses the interface, else by hand |
 | `singleuserfunc` | Exported functions only one other package uses, unless their signature or body ties them to their package | `move_symbol` |
-| `unusedexport` | Exported declarations the module does not use, or only in the tests of their package; those in a Go file the module embeds count as used | `safe_delete`, or unexport by hand |
+| `unusedexport` | Exported declarations the module does not use, or only in the tests of their package, interface methods nothing calls through the interface included; those in a Go file the module embeds count as used | `safe_delete` (with `propagate` for an interface method), or unexport by hand |
 | `unusedparam` | Parameters no body reads, or every one of at least two calls passes the same constant for | `change_signature`, or rename to `_` where the signature has to stay |
 
 A message names the MCP tool that fixes the finding, with its arguments, if there is one.
@@ -149,7 +149,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 | `dependency_usage` | Count references to each go.mod module (with package and symbol breakdown, tests counted separately), to find dependencies with few call sites; `max_references` keeps the modules at or below N, and `0` lists unused direct requirements; `other_majors` / `multiple_majors` find modules used at several major versions. Merged across build configurations |
 | `extraction_candidates` | List the declarations of one package as candidates to move out, each with the in-package declarations it drags along (`symbols` is the `move_symbol` argument; `tier` is how many), sorted lowest tier first, then largest; `max_dependencies` keeps tier at or below N, and `limit` is how many to return (default 50; `total_count` counts all). Also `used_by` and `needs_export` (unexported members staying code or tests reference). Each candidate lists `blockers`, the cheap-to-detect reasons `move_symbol` would refuse the set (test-file method, unexported field used by staying code and listed once, split interface, generated file, default-config-only code), and blocked candidates sort after unblocked ones of a tier. Tests add no dependencies; union over build configurations |
 | `complexity` | Compute the cyclomatic and cognitive complexity of functions, closures included |
-| `unused` | Find symbols that no build configuration uses; references from tests and from unused code do not count |
+| `unused` | Find symbols that no build configuration uses; references from tests and from unused code do not count. Also finds methods of a named interface that no live code calls through it; `safe_delete` with `propagate` removes them with their implementations. A method stays when its interface value is converted to an interface declaring its own method of that name, when the interface is asserted to, or when it is a marker with empty implementations |
 
 ### Code Quality Detection & Auto-Fix
 
