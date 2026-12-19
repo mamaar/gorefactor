@@ -240,3 +240,88 @@ func TestChangeSignature_RemoveReturnKeepsTrailingCommentOnTheFinalReturn(t *tes
 	assertFileContains(t, dir, "p/f.go", "\tprintln(1)\n\treturn // done\n")
 	goVets(t, dir, "")
 }
+
+func TestChangeSignature_RemoveReturnFoldsErrorDeclaredInsideALoopBody(t *testing.T) {
+	const h = "func h() (int, error) { return 1, nil }\n\n"
+
+	cases := map[string]struct {
+		use  string
+		want []string
+		omit []string
+	}{
+		"for body": {
+			use:  "package p\n\n" + h + "func Use(n int) int {\n\ts := 0\n\tfor i := 0; i < n; i++ {\n\t\ta, err := f()\n\t\tif err != nil {\n\t\t\treturn -1\n\t\t}\n\t\tb, err := f()\n\t\tif err != nil {\n\t\t\treturn -2\n\t\t}\n\t\ts += a + b\n\t}\n\treturn s\n}\n",
+			want: []string{"a := f()\n", "b := f()\n"},
+			omit: []string{"err :=", "err !="},
+		},
+		"range body": {
+			use:  "package p\n\n" + h + "func Use(xs []int) int {\n\ts := 0\n\tfor _, v := range xs {\n\t\ta, err := f()\n\t\tif err != nil {\n\t\t\tcontinue\n\t\t}\n\t\tb, err := f()\n\t\tif err != nil {\n\t\t\tbreak\n\t\t}\n\t\ts += a + b + v\n\t}\n\treturn s\n}\n",
+			want: []string{"a := f()\n", "b := f()\n"},
+			omit: []string{"err :=", "err !="},
+		},
+		"inner loop body of nested loops": {
+			use:  "package p\n\n" + h + "func Use(n int) int {\n\ts := 0\n\tfor i := 0; i < n; i++ {\n\t\tfor j := 0; j < n; j++ {\n\t\t\ta, err := f()\n\t\t\tif err != nil {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tb, err := f()\n\t\t\tif err != nil {\n\t\t\t\tbreak\n\t\t\t}\n\t\t\ts += a + b\n\t\t}\n\t}\n\treturn s\n}\n",
+			want: []string{"a := f()\n", "b := f()\n"},
+			omit: []string{"err :=", "err !="},
+		},
+		"switch case": {
+			use:  "package p\n\n" + h + "func Use(n int) int {\n\tswitch n {\n\tcase 1:\n\t\ta, err := f()\n\t\tif err != nil {\n\t\t\tbreak\n\t\t}\n\t\tb, err := f()\n\t\tif err != nil {\n\t\t\treturn -2\n\t\t}\n\t\tn += a + b\n\t}\n\treturn n\n}\n",
+			want: []string{"a := f()\n", "b := f()\n"},
+			omit: []string{"err :=", "err !="},
+		},
+		"select case": {
+			use:  "package p\n\n" + h + "func Use(ch chan int) int {\n\tselect {\n\tcase v := <-ch:\n\t\ta, err := f()\n\t\tif err != nil {\n\t\t\tbreak\n\t\t}\n\t\tb, err := f()\n\t\tif err != nil {\n\t\t\treturn -2\n\t\t}\n\t\tprintln(a + b + v)\n\t}\n\treturn 0\n}\n",
+			want: []string{"a := f()\n", "b := f()\n"},
+			omit: []string{"err :=", "err !="},
+		},
+		"third write by an unrelated call keeps its check": {
+			use:  "package p\n\n" + h + "func Use(xs []int) (int, error) {\n\ts := 0\n\tfor range xs {\n\t\ta, err := f()\n\t\tif err != nil {\n\t\t\treturn 0, err\n\t\t}\n\t\tb, err := f()\n\t\tif err != nil {\n\t\t\treturn 0, err\n\t\t}\n\t\tc, err := h()\n\t\tif err != nil {\n\t\t\treturn 0, err\n\t\t}\n\t\ts += a + b + c\n\t}\n\treturn s, nil\n}\n",
+			want: []string{"a := f()\n", "b := f()\n", "c, err := h()\n"},
+		},
+		"read before the call of a variable declared in the body": {
+			use:  "package p\n\n" + h + "func Use(xs []int) int {\n\ts := 0\n\tfor range xs {\n\t\tvar err error\n\t\t_, err = h()\n\t\tif err != nil {\n\t\t\treturn -1\n\t\t}\n\t\tvar x int\n\t\tx, err = f()\n\t\tif err != nil {\n\t\t\treturn -2\n\t\t}\n\t\ts += x\n\t}\n\treturn s\n}\n",
+			want: []string{"x = f()\n", "return -1"},
+			omit: []string{"x, err = f()", "return -2"},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := removeErrorFolds(t, c.use)
+			for _, w := range c.want {
+				assertFileContains(t, dir, "p/use.go", w)
+			}
+
+			for _, o := range c.omit {
+				assertFileOmits(t, dir, "p/use.go", o)
+			}
+		})
+	}
+}
+
+func TestChangeSignature_RemoveReturnRefusesErrorThatOutlivesTheLoopBody(t *testing.T) {
+	const h = "func h() error { return nil }\n\n"
+
+	cases := map[string]string{
+		"declared in the for header":                     "package p\n\n" + h + "func Use() {\n\tfor err := error(nil); err == nil; {\n\t\tvar x int\n\t\tx, err = f()\n\t\tif x > 0 {\n\t\t\tcontinue\n\t\t}\n\t\terr = h()\n\t}\n}\n",
+		"declared in the outer body, call in the inner":  "package p\n\n" + h + "func Use(n int) error {\n\tfor i := 0; i < n; i++ {\n\t\tvar err error\n\t\tfor j := 0; j < n; j++ {\n\t\t\tvar x int\n\t\t\tx, err = f()\n\t\t\tif x > 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\terr = h()\n\t\t}\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\treturn nil\n}\n",
+		"read before the call, declared outside a range": "package p\n\nfunc Use(xs []int) int {\n\tvar err error\n\ts := 0\n\tfor range xs {\n\t\tif err != nil {\n\t\t\treturn -1\n\t\t}\n\t\tvar x int\n\t\tx, err = f()\n\t\ts += x\n\t}\n\treturn s\n}\n",
+		"declared before a switch":                       "package p\n\n" + h + "func Use(n int) error {\n\tvar err error\n\tswitch n {\n\tcase 1:\n\t\tvar x int\n\t\tx, err = f()\n\t\tif x > 0 {\n\t\t\tbreak\n\t\t}\n\t\terr = h()\n\t}\n\treturn err\n}\n",
+	}
+	for name, use := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := writeInlineWorkspace(t, map[string]string{"p/f.go": foldF, "p/use.go": use})
+
+			sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+			defer sess.Close()
+
+			res := changeSig(t, sess, returnArgs("f", "p/f.go", "remove_return", "int"))
+
+			if !res.IsError || !strings.Contains(errText(res), "use.go:") || strings.Contains(errText(res), "type errors") {
+				t.Errorf("want a refusal naming use.go, got IsError=%v %q", res.IsError, errText(res))
+			}
+
+			assertFileUnchanged(t, dir, "p/f.go", foldF)
+			assertFileUnchanged(t, dir, "p/use.go", use)
+		})
+	}
+}

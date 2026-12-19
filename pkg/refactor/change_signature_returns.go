@@ -466,7 +466,7 @@ func removedResultFold(info *gotypes.Info, refs *analysis.ReferenceIndex, site a
 
 	var kill *ast.AssignStmt
 	if private {
-		kill = killingWrite(site.Cursor, uses)
+		kill = killingWrite(site.Cursor, obj, uses)
 	}
 
 	var plan foldPlan
@@ -561,7 +561,7 @@ func reassignedResultFold(info *gotypes.Info, site analysis.CallSite, assign *as
 	for _, u := range uses {
 		switch {
 		case isAssignTarget(u.Cursor):
-		case cannotReach(site.Cursor, u.Cursor), kill != nil && u.Pos >= kill.End():
+		case cannotReach(site.Cursor, u.Cursor, obj), kill != nil && u.Pos >= kill.End():
 		case checked && check.Cond.Pos() <= u.Pos && u.Pos < check.Cond.End():
 			reads = append(reads, returnRefusal{Pos: u.Pos, Reason: readReason(obj), Read: &u})
 		default:
@@ -596,9 +596,9 @@ func checkingIf(assign inspector.Cursor) (*ast.IfStmt, bool) {
 }
 
 // cannotReach reports whether the call at from never runs before use, a read
-// in the same function: the read comes first, no loop holds both, and the
-// function has no goto.
-func cannotReach(from, use inspector.Cursor) bool {
+// of obj in the same function: the read comes first, no loop that holds both
+// also carries obj from one iteration to the next, and the function has no goto.
+func cannotReach(from, use inspector.Cursor, obj gotypes.Object) bool {
 	if use.Node().Pos() >= from.Node().Pos() {
 		return false
 	}
@@ -606,7 +606,7 @@ func cannotReach(from, use inspector.Cursor) bool {
 	for c := range from.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil), (*ast.ForStmt)(nil), (*ast.RangeStmt)(nil)) {
 		switch n := c.Node().(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
-			if n.Pos() <= use.Node().Pos() {
+			if n.Pos() <= use.Node().Pos() && !declaredWithin(obj, scopeBody(n)) {
 				return false
 			}
 		default:
@@ -615,6 +615,30 @@ func cannotReach(from, use inspector.Cursor) bool {
 	}
 
 	return false
+}
+
+// scopeBody returns the body of a loop, switch or select statement, or nil.
+func scopeBody(n ast.Node) *ast.BlockStmt {
+	switch n := n.(type) {
+	case *ast.ForStmt:
+		return n.Body
+	case *ast.RangeStmt:
+		return n.Body
+	case *ast.SwitchStmt:
+		return n.Body
+	case *ast.TypeSwitchStmt:
+		return n.Body
+	case *ast.SelectStmt:
+		return n.Body
+	}
+
+	return nil
+}
+
+// declaredWithin reports whether obj is declared inside body, so every execution
+// of body has a variable of its own.
+func declaredWithin(obj gotypes.Object, body *ast.BlockStmt) bool {
+	return body.Lbrace < obj.Pos() && obj.Pos() < body.Rbrace
 }
 
 // enclosingFunc returns the innermost function declaration or literal around c.
@@ -626,30 +650,34 @@ func enclosingFunc(c inspector.Cursor) ast.Node {
 	return nil
 }
 
-// killingWrite returns the first assignment (= or :=) to a local variable in the
-// same block as the call's assignment and after it. Whenever a later read
+// killingWrite returns the first assignment (= or :=) to a local variable obj
+// in the same block as the call's assignment and after it. Whenever a later read
 // executes after the call, this assignment has run in between, so the read
 // never sees the call's value. It is nil when a loop, switch or select holds the
-// call or the function has a goto, where a break, continue or jump could skip it.
-func killingWrite(call inspector.Cursor, uses []analysis.ValueUse) *ast.AssignStmt {
+// call and obj outlives its body, or the function has a goto, where a break,
+// continue or jump could skip it.
+func killingWrite(call inspector.Cursor, obj gotypes.Object, uses []analysis.ValueUse) *ast.AssignStmt {
 	block := call.Parent().Parent().Node()
 
-	_, ok := block.(*ast.BlockStmt)
-	if !ok {
+	switch block.(type) {
+	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+	default:
 		return nil
 	}
 
 	for c := range call.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil), (*ast.ForStmt)(nil), (*ast.RangeStmt)(nil), (*ast.SwitchStmt)(nil), (*ast.TypeSwitchStmt)(nil), (*ast.SelectStmt)(nil)) {
-		switch c.Node().(type) {
-		case *ast.FuncDecl, *ast.FuncLit:
+		body := scopeBody(c.Node())
+		if body == nil {
 			if stmtfacts.HasGoto(funcBody(c.Node()).List) {
 				return nil
 			}
-		default:
-			return nil
+
+			break
 		}
 
-		break
+		if !declaredWithin(obj, body) {
+			return nil
+		}
 	}
 
 	var best *ast.AssignStmt
