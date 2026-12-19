@@ -60,36 +60,6 @@ func TestValidator_ValidatePlan_EmptyPlan(t *testing.T) {
 	}
 }
 
-func TestValidator_ValidatePlan_WithOperations(t *testing.T) {
-	validator := NewValidator(slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	// Create a rename operation
-	renameOp := &RenameSymbolOperation{
-		Request: refactorTypes.RenameSymbolRequest{
-			SymbolName: "TestFunc",
-			NewName:    "RenamedFunc",
-			Package:    "test/package",
-		},
-	}
-
-	plan := &refactorTypes.RefactoringPlan{
-		Operations:    []refactorTypes.Operation{renameOp},
-		Changes:       make([]refactorTypes.Change, 0),
-		AffectedFiles: make([]string, 0),
-		Reversible:    true,
-	}
-
-	err := validator.ValidatePlanWithConfig(plan, nil)
-	if err != nil {
-		t.Errorf("Expected no error with valid rename operation, got %v", err)
-	}
-
-	// Check that impact analysis was created (issues might be empty for valid operations)
-	if plan.Impact == nil {
-		t.Error("Expected Impact to be created")
-	}
-}
-
 func TestValidator_validateChanges(t *testing.T) {
 	validator := NewValidator(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
@@ -164,34 +134,6 @@ func TestValidator_validateChanges_InvalidBounds(t *testing.T) {
 
 	if errorCount < 2 {
 		t.Errorf("Expected at least 2 errors for invalid bounds, got %d", errorCount)
-	}
-}
-
-func TestValidator_isValidGoIdentifier(t *testing.T) {
-	validator := NewValidator(slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	testCases := []struct {
-		name     string
-		expected bool
-	}{
-		{"ValidName", true},
-		{"validName", true},
-		{"_validName", true},
-		{"Valid123", true},
-		{"123Invalid", false},
-		{"invalid-name", false},
-		{"invalid.name", false},
-		{"", false},
-		{"validName_123", true},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			result := validator.isValidGoIdentifier(tc.name)
-			if result != tc.expected {
-				t.Errorf("Expected isValidGoIdentifier('%s') to be %v, got %v", tc.name, tc.expected, result)
-			}
-		})
 	}
 }
 

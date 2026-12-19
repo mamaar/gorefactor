@@ -25,15 +25,6 @@ type ExtractInterfaceOperation struct {
 	Parser        *analysis.GoParser
 }
 
-func (op *ExtractInterfaceOperation) Type() types.OperationType {
-	return types.ExtractOperation
-}
-
-func (op *ExtractInterfaceOperation) Description() string {
-	return fmt.Sprintf("Extract interface '%s' from %s with methods [%s] to package %s",
-		op.InterfaceName, op.SourceStruct, strings.Join(op.Methods, " "), op.TargetPackage)
-}
-
 func (op *ExtractInterfaceOperation) Validate(ws *types.Workspace) error {
 	if op.SourceStruct == "" {
 		return op.refuse("source struct cannot be empty")

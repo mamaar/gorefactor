@@ -442,7 +442,7 @@ func BenchmarkFindReferencesIndexed_ObjectPath(b *testing.B) {
 	b.ReportAllocs()
 
 	for range b.N {
-		_, _ = resolver.FindReferencesIndexed(symbol, idx)
+		_ = resolver.FindReferencesIndexed(symbol, idx)
 	}
 }
 
@@ -474,7 +474,7 @@ func BenchmarkFindReferencesIndexed_NamePath(b *testing.B) {
 	b.ReportAllocs()
 
 	for range b.N {
-		_, _ = resolver.FindReferencesIndexed(symbol, idx)
+		_ = resolver.FindReferencesIndexed(symbol, idx)
 	}
 }
 
@@ -536,7 +536,7 @@ func BenchmarkFindReferencesIndexed_TypeIndexPath(b *testing.B) {
 	b.ReportAllocs()
 
 	for range b.N {
-		_, _ = resolver.FindReferencesIndexed(symbol, idx)
+		_ = resolver.FindReferencesIndexed(symbol, idx)
 	}
 }
 

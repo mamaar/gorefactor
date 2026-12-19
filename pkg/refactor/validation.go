@@ -7,7 +7,6 @@ import (
 	"go/types"
 	"log/slog"
 	"strings"
-	"unicode"
 
 	refactorTypes "github.com/mamaar/gorefactor/pkg/types"
 )
@@ -41,15 +40,6 @@ func (v *Validator) ValidatePlanWithConfig(plan *refactorTypes.RefactoringPlan, 
 
 	var allIssues []refactorTypes.Issue
 
-	// Validate each operation
-	for i, operation := range plan.Operations {
-		issues := v.validateOperation(operation)
-		for _, issue := range issues {
-			issue.Description = fmt.Sprintf("Operation %d: %s", i+1, issue.Description)
-			allIssues = append(allIssues, issue)
-		}
-	}
-
 	// Validate changes for conflicts and consistency
 	conflictIssues := v.validateChanges(plan.Changes)
 	allIssues = append(allIssues, conflictIssues...)
@@ -77,37 +67,6 @@ func (v *Validator) ValidatePlanWithConfig(plan *refactorTypes.RefactoringPlan, 
 }
 
 // Helper methods for validation
-
-func (v *Validator) validateOperation(operation refactorTypes.Operation) []refactorTypes.Issue {
-	var issues []refactorTypes.Issue
-
-	switch op := operation.(type) {
-	case *MoveSymbolOperation:
-		// Note: This would need access to workspace, simplified for now
-		issues = append(issues, refactorTypes.Issue{
-			Type:        refactorTypes.IssueCompilationError,
-			Description: fmt.Sprintf("Move operation for symbol: %s", refNames(op.Request.Refs())),
-			Severity:    refactorTypes.Info,
-		})
-	case *RenameSymbolOperation:
-		// Basic validation of rename request
-		if !v.isValidGoIdentifier(op.Request.NewName) {
-			issues = append(issues, refactorTypes.Issue{
-				Type:        refactorTypes.IssueCompilationError,
-				Description: fmt.Sprintf("invalid identifier: %s", op.Request.NewName),
-				Severity:    refactorTypes.Error,
-			})
-		}
-	default:
-		issues = append(issues, refactorTypes.Issue{
-			Type:        refactorTypes.IssueCompilationError,
-			Description: fmt.Sprintf("unsupported operation type: %T", operation),
-			Severity:    refactorTypes.Warning,
-		})
-	}
-
-	return issues
-}
 
 func (v *Validator) validateChanges(changes []refactorTypes.Change) []refactorTypes.Issue {
 	var issues []refactorTypes.Issue
@@ -206,27 +165,6 @@ func (v *Validator) validateCompilation(plan *refactorTypes.RefactoringPlan) []r
 	}
 
 	return issues
-}
-
-func (v *Validator) isValidGoIdentifier(name string) bool {
-	if len(name) == 0 {
-		return false
-	}
-
-	// First character must be letter or underscore
-	first := rune(name[0])
-	if !unicode.IsLetter(first) && first != '_' {
-		return false
-	}
-
-	// Remaining characters must be letters, digits, or underscores
-	for _, r := range name[1:] {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
-			return false
-		}
-	}
-
-	return true
 }
 
 func (v *Validator) validateGoSyntax(code string) error {

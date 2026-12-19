@@ -27,10 +27,6 @@ type ExtractConstantOperation struct {
 	Sources *analysis.SourceTree
 }
 
-func (op *ExtractConstantOperation) Type() pkgtypes.OperationType {
-	return pkgtypes.ExtractOperation
-}
-
 func (op *ExtractConstantOperation) Validate(ws *pkgtypes.Workspace) error {
 	req := op.Request
 	switch {
@@ -175,10 +171,6 @@ func (op *ExtractConstantOperation) replaceEqualLiterals(files []*pkgtypes.File,
 			plan.AffectedFiles = append(plan.AffectedFiles, file.Path)
 		}
 	}
-}
-
-func (op *ExtractConstantOperation) Description() string {
-	return fmt.Sprintf("Extract constant %s from %s", op.Request.ConstantName, op.Request.SourceFile)
 }
 
 func invalidExtractConstant(format string, args ...any) error {

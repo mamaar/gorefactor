@@ -43,10 +43,6 @@ type deletionTarget struct {
 	field  *ast.Field // set when the target is a struct field; node is the field
 }
 
-func (op *SafeDeleteOperation) Type() pkgtypes.OperationType {
-	return pkgtypes.InlineOperation // Reuse inline operation type for now
-}
-
 func (op *SafeDeleteOperation) Validate(ws *pkgtypes.Workspace) error {
 	err := op.validateRequest()
 	if err != nil {
@@ -116,10 +112,7 @@ func (op *SafeDeleteOperation) BlockingReferences(ws *pkgtypes.Workspace) ([]pkg
 		return nil, err
 	}
 
-	blocking, err := op.blockingAmong(ws, targets)
-	if err != nil {
-		return nil, err
-	}
+	blocking := op.blockingAmong(ws, targets)
 
 	op.blocking, op.blockingDone = blocking, true
 
@@ -190,7 +183,7 @@ func wholeGroups(targets []deletionTarget) []deletionTarget {
 
 // blockingAmong returns the references to targets from outside the
 // declarations being deleted. The result is empty, not nil, when there are none.
-func (op *SafeDeleteOperation) blockingAmong(ws *pkgtypes.Workspace, targets []deletionTarget) ([]pkgtypes.Reference, error) {
+func (op *SafeDeleteOperation) blockingAmong(ws *pkgtypes.Workspace, targets []deletionTarget) []pkgtypes.Reference {
 	resolver := quietResolver(ws)
 
 	idx := op.CachedIndex
@@ -201,13 +194,7 @@ func (op *SafeDeleteOperation) blockingAmong(ws *pkgtypes.Workspace, targets []d
 	blocking := make([]pkgtypes.Reference, 0)
 
 	for _, t := range targets {
-		references, err := resolver.FindReferencesIndexed(t.symbol, idx)
-		if err != nil {
-			return nil, &pkgtypes.RefactorError{
-				Type:    pkgtypes.InvalidOperation,
-				Message: fmt.Sprintf("failed to find references: %v", err),
-			}
-		}
+		references := resolver.FindReferencesIndexed(t.symbol, idx)
 
 		scoped := op.filterReferencesByScope(references, resolveSymbolPackage(ws, t.root))
 		for _, ref := range op.filterOutDefinition(scoped, t.symbol) {
@@ -217,7 +204,7 @@ func (op *SafeDeleteOperation) blockingAmong(ws *pkgtypes.Workspace, targets []d
 		}
 	}
 
-	return blocking, nil
+	return blocking
 }
 
 // insideTargets reports whether ref lies within a declaration this operation
@@ -491,20 +478,6 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 	}
 
 	return plan
-}
-
-func (op *SafeDeleteOperation) Description() string {
-	scopeStr := "package"
-	if op.Scope == pkgtypes.WorkspaceScope {
-		scopeStr = "workspace"
-	}
-
-	forceStr := ""
-	if op.Force {
-		forceStr = " (forced)"
-	}
-
-	return fmt.Sprintf("Safe delete %s from %s (scope: %s)%s", op.SymbolName, op.SourceFile, scopeStr, forceStr)
 }
 
 // Helper methods

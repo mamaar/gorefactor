@@ -24,10 +24,6 @@ type ExtractMethodOperation struct {
 	Parser        *analysis.GoParser
 }
 
-func (op *ExtractMethodOperation) Type() types.OperationType {
-	return types.ExtractOperation
-}
-
 func (op *ExtractMethodOperation) Validate(ws *types.Workspace) error {
 	if op.SourceFile == "" {
 		return &types.RefactorError{
@@ -227,11 +223,6 @@ func (op *ExtractMethodOperation) Execute(ws *types.Workspace) (*types.Refactori
 	return plan, nil
 }
 
-func (op *ExtractMethodOperation) Description() string {
-	return fmt.Sprintf("Extract method '%s' from lines %d-%d in %s to %s",
-		op.NewMethodName, op.StartLine, op.EndLine, op.SourceFile, op.TargetStruct)
-}
-
 // ExtractFunctionOperation implements extracting a function from a code block.
 //
 // Parser and Logger mirror ExtractMethodOperation: the parser is needed to
@@ -244,10 +235,6 @@ type ExtractFunctionOperation struct {
 	NewFunctionName string
 	Logger          *slog.Logger
 	Parser          *analysis.GoParser
-}
-
-func (op *ExtractFunctionOperation) Type() types.OperationType {
-	return types.ExtractOperation
 }
 
 func (op *ExtractFunctionOperation) Validate(ws *types.Workspace) error {
@@ -361,11 +348,6 @@ func (op *ExtractFunctionOperation) Execute(ws *types.Workspace) (*types.Refacto
 	plan.Warnings = parameterWarnings(an, op.NewFunctionName, nil)
 
 	return plan, nil
-}
-
-func (op *ExtractFunctionOperation) Description() string {
-	return fmt.Sprintf("Extract function '%s' from lines %d-%d in %s",
-		op.NewFunctionName, op.StartLine, op.EndLine, op.SourceFile)
 }
 
 // isValidGoIdentifier checks if identifier is valid

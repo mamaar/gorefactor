@@ -8,18 +8,6 @@ import (
 
 // Test cases for InlineOperation when it gets implemented
 
-func TestInlineMethodOperation_Type(t *testing.T) {
-	op := &InlineMethodOperation{
-		MethodName:   "inlineMe",
-		SourceStruct: "TestStruct",
-		TargetFiles:  []string{"test.go"},
-	}
-
-	if op.Type() != types.InlineOperation {
-		t.Errorf("Expected InlineOperation, got %v", op.Type())
-	}
-}
-
 func TestInlineMethodOperation_Validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -67,32 +55,6 @@ func TestInlineMethodOperation_Validate(t *testing.T) {
 	}
 }
 
-func TestInlineMethodOperation_Description(t *testing.T) {
-	op := &InlineMethodOperation{
-		MethodName:   "inlineMe",
-		SourceStruct: "TestStruct",
-		TargetFiles:  []string{"test.go"},
-	}
-
-	desc := op.Description()
-
-	expectedDesc := "Inline method 'inlineMe' from TestStruct into [test.go]"
-	if desc != expectedDesc {
-		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
-	}
-}
-
-func TestInlineVariableOperation_Type(t *testing.T) {
-	op := &InlineVariableOperation{
-		VariableName: "tempVar",
-		SourceFile:   "test.go",
-	}
-
-	if op.Type() != types.InlineOperation {
-		t.Errorf("Expected InlineOperation, got %v", op.Type())
-	}
-}
-
 func TestInlineVariableOperation_Validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -134,32 +96,6 @@ func TestInlineVariableOperation_Validate(t *testing.T) {
 				t.Errorf("InlineVariableOperation.Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestInlineVariableOperation_Description(t *testing.T) {
-	op := &InlineVariableOperation{
-		VariableName: "tempVar",
-		SourceFile:   "test.go",
-	}
-
-	desc := op.Description()
-
-	expectedDesc := "Inline variable 'tempVar' in test.go"
-	if desc != expectedDesc {
-		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
-	}
-}
-
-func TestInlineFunctionOperation_Type(t *testing.T) {
-	op := &InlineFunctionOperation{
-		FunctionName: "utilityFunc",
-		SourceFile:   "utils.go",
-		TargetFiles:  []string{"main.go", "service.go"},
-	}
-
-	if op.Type() != types.InlineOperation {
-		t.Errorf("Expected InlineOperation, got %v", op.Type())
 	}
 }
 
@@ -216,21 +152,6 @@ func TestInlineFunctionOperation_Validate(t *testing.T) {
 				t.Errorf("InlineFunctionOperation.Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestInlineFunctionOperation_Description(t *testing.T) {
-	op := &InlineFunctionOperation{
-		FunctionName: "utilityFunc",
-		SourceFile:   "utils.go",
-		TargetFiles:  []string{"main.go", "service.go"},
-	}
-
-	desc := op.Description()
-
-	expectedDesc := "Inline function 'utilityFunc' from utils.go into [main.go service.go]"
-	if desc != expectedDesc {
-		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
 	}
 }
 

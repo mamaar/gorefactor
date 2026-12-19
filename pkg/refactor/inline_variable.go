@@ -24,10 +24,6 @@ type InlineVariableOperation struct {
 	Parser       *analysis.GoParser
 }
 
-func (op *InlineVariableOperation) Type() types.OperationType {
-	return types.InlineOperation
-}
-
 func (op *InlineVariableOperation) Validate(ws *types.Workspace) error {
 	if op.VariableName == "" {
 		return &types.RefactorError{
@@ -44,10 +40,6 @@ func (op *InlineVariableOperation) Validate(ws *types.Workspace) error {
 	}
 
 	return nil
-}
-
-func (op *InlineVariableOperation) Description() string {
-	return fmt.Sprintf("Inline variable '%s' in %s", op.VariableName, op.SourceFile)
 }
 
 func (op *InlineVariableOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {

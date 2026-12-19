@@ -8,20 +8,6 @@ import (
 
 // Test cases for ExtractOperation when it gets implemented
 
-func TestExtractMethodOperation_Type(t *testing.T) {
-	op := &ExtractMethodOperation{
-		SourceFile:    "test.go",
-		StartLine:     10,
-		EndLine:       20,
-		NewMethodName: "extractedMethod",
-		TargetStruct:  "TestStruct",
-	}
-
-	if op.Type() != types.ExtractOperation {
-		t.Errorf("Expected ExtractOperation, got %v", op.Type())
-	}
-}
-
 func TestExtractMethodOperation_Validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -86,36 +72,6 @@ func TestExtractMethodOperation_Validate(t *testing.T) {
 	}
 }
 
-func TestExtractMethodOperation_Description(t *testing.T) {
-	op := &ExtractMethodOperation{
-		SourceFile:    "test.go",
-		StartLine:     10,
-		EndLine:       20,
-		NewMethodName: "extractedMethod",
-		TargetStruct:  "TestStruct",
-	}
-
-	desc := op.Description()
-
-	expectedDesc := "Extract method 'extractedMethod' from lines 10-20 in test.go to TestStruct"
-	if desc != expectedDesc {
-		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
-	}
-}
-
-func TestExtractInterfaceOperation_Type(t *testing.T) {
-	op := &ExtractInterfaceOperation{
-		SourceStruct:  "TestStruct",
-		InterfaceName: "TestInterface",
-		Methods:       []string{"Method1", "Method2"},
-		TargetPackage: "interfaces",
-	}
-
-	if op.Type() != types.ExtractOperation {
-		t.Errorf("Expected ExtractOperation, got %v", op.Type())
-	}
-}
-
 func TestExtractInterfaceOperation_Validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -173,36 +129,6 @@ func TestExtractInterfaceOperation_Validate(t *testing.T) {
 				t.Errorf("ExtractInterfaceOperation.Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestExtractInterfaceOperation_Description(t *testing.T) {
-	op := &ExtractInterfaceOperation{
-		SourceStruct:  "TestStruct",
-		InterfaceName: "TestInterface",
-		Methods:       []string{"Method1", "Method2"},
-		TargetPackage: "interfaces",
-	}
-
-	desc := op.Description()
-
-	expectedDesc := "Extract interface 'TestInterface' from TestStruct with methods [Method1 Method2] to package interfaces"
-	if desc != expectedDesc {
-		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
-	}
-}
-
-func TestExtractVariableOperation_Type(t *testing.T) {
-	op := &ExtractVariableOperation{
-		SourceFile:   "test.go",
-		StartLine:    15,
-		EndLine:      15,
-		VariableName: "extractedVar",
-		Expression:   "someComplexExpression()",
-	}
-
-	if op.Type() != types.ExtractOperation {
-		t.Errorf("Expected ExtractOperation, got %v", op.Type())
 	}
 }
 
@@ -267,23 +193,6 @@ func TestExtractVariableOperation_Validate(t *testing.T) {
 				t.Errorf("ExtractVariableOperation.Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestExtractVariableOperation_Description(t *testing.T) {
-	op := &ExtractVariableOperation{
-		SourceFile:   "test.go",
-		StartLine:    15,
-		EndLine:      15,
-		VariableName: "extractedVar",
-		Expression:   "someComplexExpression()",
-	}
-
-	desc := op.Description()
-
-	expectedDesc := "Extract variable 'extractedVar' from expression 'someComplexExpression()' at line 15 in test.go"
-	if desc != expectedDesc {
-		t.Errorf("Expected description '%s', got '%s'", expectedDesc, desc)
 	}
 }
 

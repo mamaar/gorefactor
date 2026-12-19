@@ -223,14 +223,6 @@ func (op *ThreadContextOperation) dropAnalysis() {
 // ResolvedCallSites returns the CallSitesOf entries the planned workspace declares.
 func (op *ThreadContextOperation) ResolvedCallSites() map[string]bool { return op.resolved }
 
-func (op *ThreadContextOperation) Type() pkgtypes.OperationType {
-	return pkgtypes.ThreadContextOperationType
-}
-
-func (op *ThreadContextOperation) Description() string {
-	return fmt.Sprintf("Thread context.Context through every call chain reaching %s", op.FunctionName)
-}
-
 func (op *ThreadContextOperation) logger() *slog.Logger {
 	if op.Logger != nil {
 		return op.Logger

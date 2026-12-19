@@ -24,10 +24,6 @@ type ExtractVariableOperation struct {
 	Parser       *analysis.GoParser
 }
 
-func (op *ExtractVariableOperation) Type() types.OperationType {
-	return types.ExtractOperation
-}
-
 func (op *ExtractVariableOperation) Validate(ws *types.Workspace) error {
 	if op.SourceFile == "" {
 		return &types.RefactorError{
@@ -65,11 +61,6 @@ func (op *ExtractVariableOperation) Validate(ws *types.Workspace) error {
 	}
 
 	return nil
-}
-
-func (op *ExtractVariableOperation) Description() string {
-	return fmt.Sprintf("Extract variable '%s' from expression '%s' at line %d in %s",
-		op.VariableName, op.Expression, op.StartLine, op.SourceFile)
 }
 
 func (op *ExtractVariableOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {

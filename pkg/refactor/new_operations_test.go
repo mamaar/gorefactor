@@ -16,13 +16,6 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-func TestChangeSignatureOperation_Type(t *testing.T) {
-	op := &ChangeSignatureOperation{}
-	if op.Type() != types.ExtractOperation {
-		t.Errorf("Expected ExtractOperation, got %v", op.Type())
-	}
-}
-
 func TestChangeSignatureOperation_Validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -74,27 +67,6 @@ func TestChangeSignatureOperation_Validate(t *testing.T) {
 				t.Errorf("ChangeSignatureOperation.Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-func TestChangeSignatureOperation_Description(t *testing.T) {
-	op := &ChangeSignatureOperation{
-		FunctionName: "TestFunction",
-		Scope:        types.WorkspaceScope,
-	}
-
-	desc := op.Description()
-
-	expected := "Change signature of function TestFunction (scope: workspace)"
-	if desc != expected {
-		t.Errorf("Expected description %q, got %q", expected, desc)
-	}
-}
-
-func TestSafeDeleteOperation_Type(t *testing.T) {
-	op := &SafeDeleteOperation{}
-	if op.Type() != types.InlineOperation {
-		t.Errorf("Expected InlineOperation, got %v", op.Type())
 	}
 }
 
@@ -305,22 +277,6 @@ func Unused() string {
 
 	if len(blocking) != 0 {
 		t.Errorf("expected 0 blocking references, got %d: %+v", len(blocking), blocking)
-	}
-}
-
-func TestSafeDeleteOperation_Description(t *testing.T) {
-	op := &SafeDeleteOperation{
-		SymbolName: "TestSymbol",
-		SourceFile: "test.go",
-		Scope:      types.WorkspaceScope,
-		Force:      true,
-	}
-
-	desc := op.Description()
-
-	expected := "Safe delete TestSymbol from test.go (scope: workspace) (forced)"
-	if desc != expected {
-		t.Errorf("Expected description %q, got %q", expected, desc)
 	}
 }
 

@@ -141,10 +141,7 @@ func (r *symbolRun) visit(e *DefaultEngine, v *analysis.View, out *SymbolReport)
 	d.Configs = append(d.Configs, v.Config.String())
 	r.dirs[filepath.Dir(symbol.File)] = true
 
-	refs, err := analysis.NewSymbolResolver(v.Workspace, e.logger).FindReferencesIndexed(symbol, r.indexOf(v))
-	if err != nil {
-		return fmt.Errorf("visit: %w", err)
-	}
+	refs := analysis.NewSymbolResolver(v.Workspace, e.logger).FindReferencesIndexed(symbol, r.indexOf(v))
 
 	for _, ref := range refs {
 		r.refs[symbolRefSite{ref.File, ref.Line, ref.Column}] = ref

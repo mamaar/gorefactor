@@ -44,10 +44,7 @@ type Remote struct {
 		"Base":    {"a.go:5", "a.go:7", "b.go:6"},
 		"Generic": {"a.go:11"},
 	} {
-		refs, err := v.Resolver.FindReferencesIndexed(pkg.Symbols.Types[name], idx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		refs := v.Resolver.FindReferencesIndexed(pkg.Symbols.Types[name], idx)
 
 		var got []string
 		for _, r := range refs {
@@ -91,10 +88,7 @@ func Use(s Store) { s.Save() }
 		t.Fatal(err)
 	}
 
-	refs, err := resolver.FindReferencesIndexed(symbol, resolver.BuildReferenceIndex())
-	if err != nil {
-		t.Fatal(err)
-	}
+	refs := resolver.FindReferencesIndexed(symbol, resolver.BuildReferenceIndex())
 
 	if len(refs) != 1 || refs[0].Line != 12 {
 		t.Errorf("got %d references, want the call through Store on line 12", len(refs))

@@ -33,14 +33,6 @@ type sharedSymbolCandidate struct {
 	targetImportPath    string
 }
 
-func (op *MoveByDependenciesOperation) Type() types.OperationType {
-	return types.MoveByDependenciesOperation
-}
-
-func (op *MoveByDependenciesOperation) Description() string {
-	return fmt.Sprintf("Move symbols by dependencies analysis in workspace %s", op.Request.Workspace)
-}
-
 func (op *MoveByDependenciesOperation) Validate(ws *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
@@ -143,8 +135,8 @@ func (op *MoveByDependenciesOperation) identifySharedSymbols(ws *types.Workspace
 		}
 
 		for _, sym := range getAllExportedSymbols(pkg) {
-			refs, err := resolver.FindReferencesIndexed(sym, idx)
-			if err != nil || len(refs) == 0 {
+			refs := resolver.FindReferencesIndexed(sym, idx)
+			if len(refs) == 0 {
 				continue
 			}
 
@@ -292,14 +284,6 @@ func computeIncomingDeps(ws *types.Workspace) map[string]int {
 // OrganizeByLayersOperation implements organizing packages by architectural layers
 type OrganizeByLayersOperation struct {
 	Request types.OrganizeByLayersRequest
-}
-
-func (op *OrganizeByLayersOperation) Type() types.OperationType {
-	return types.OrganizeByLayersOperation
-}
-
-func (op *OrganizeByLayersOperation) Description() string {
-	return fmt.Sprintf("Organize packages by architectural layers in workspace %s", op.Request.Workspace)
 }
 
 func (op *OrganizeByLayersOperation) Validate(ws *types.Workspace) error {
@@ -477,56 +461,12 @@ type AnalyzeDependenciesOperation struct {
 	Request types.AnalyzeDependenciesRequest
 }
 
-func (op *AnalyzeDependenciesOperation) Type() types.OperationType {
-	return types.AnalyzeDependenciesOperation
-}
-
-func (op *AnalyzeDependenciesOperation) Description() string {
-	return fmt.Sprintf("Analyze dependencies in workspace %s", op.Request.Workspace)
-}
-
 func (op *AnalyzeDependenciesOperation) Validate(ws *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
 	}
 
 	return nil
-}
-
-// Execute computes the dependency analysis into plan.Impact. It is read-only
-// and produces no changes.
-func (op *AnalyzeDependenciesOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {
-	plan := &types.RefactoringPlan{
-		Operations:    []types.Operation{op},
-		Changes:       make([]types.Change, 0),
-		AffectedFiles: make([]string, 0),
-		Reversible:    true,
-	}
-
-	ensureDependencyGraph(ws)
-
-	impact := &types.ImpactAnalysis{PackageCoupling: packageCouplingOf(ws, declaredSymbolCounts(ws))}
-	if op.Request.DetectBackwardsDeps {
-		impact.BackwardsDependencies = detectBackwardsDependencies(ws)
-	}
-
-	if op.Request.SuggestMoves {
-		impact.SuggestedMoves = op.generateSuggestedMoves(ws)
-	}
-
-	plan.Impact = impact
-
-	return plan, nil
-}
-
-// ensureDependencyGraph builds ws.Dependencies when it is missing.
-func ensureDependencyGraph(ws *types.Workspace) {
-	if ws.Dependencies != nil {
-		return
-	}
-
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_ = analysis.NewDependencyAnalyzer(ws, logger).BuildDependencyGraph()
 }
 
 // packageCouplingOf returns import counts and symbol counts per package, keyed
@@ -640,8 +580,8 @@ func (op *AnalyzeDependenciesOperation) generateSuggestedMoves(ws *types.Workspa
 		}
 
 		for _, sym := range getAllExportedSymbols(pkg) {
-			refs, err := resolver.FindReferencesIndexed(sym, idx)
-			if err != nil || len(refs) == 0 {
+			refs := resolver.FindReferencesIndexed(sym, idx)
+			if len(refs) == 0 {
 				continue
 			}
 

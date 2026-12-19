@@ -45,10 +45,7 @@ func e(r error)       { r.Read() }
 
 	resolver := NewSymbolResolver(ws, logger)
 
-	refs, err := resolver.FindReferencesIndexed(read, resolver.BuildReferenceIndex())
-	if err != nil {
-		t.Fatal(err)
-	}
+	refs := resolver.FindReferencesIndexed(read, resolver.BuildReferenceIndex())
 
 	var lines []int
 	for _, ref := range refs {

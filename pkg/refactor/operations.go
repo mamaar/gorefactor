@@ -35,10 +35,6 @@ type MoveSymbolOperation struct {
 	targetImports, importers []string
 }
 
-func (op *MoveSymbolOperation) Type() types.OperationType {
-	return types.MoveOperation
-}
-
 func (op *MoveSymbolOperation) Validate(ws *types.Workspace) error {
 	refs := op.Request.Refs()
 	for i, ref := range refs {
@@ -943,34 +939,9 @@ func movingAt(moving []*movingSymbol, file string, offset int) *movingSymbol {
 	return nil
 }
 
-func (op *MoveSymbolOperation) Description() string {
-	refs := op.Request.Refs()
-	if len(refs) > 1 {
-		return fmt.Sprintf("Move %s to %s", refNames(refs), op.Request.ToPackage)
-	}
-
-	return fmt.Sprintf("Move %s from %s to %s", refs[0].Name, refs[0].Package, op.Request.ToPackage)
-}
-
 // RenameSymbolOperation implements symbol renaming
 type RenameSymbolOperation struct {
 	Request types.RenameSymbolRequest
-}
-
-func (op *RenameSymbolOperation) Type() types.OperationType {
-	return types.RenameOperation
-}
-
-func (op *RenameSymbolOperation) Validate(ws *types.Workspace) error {
-	// Check that symbol exists
-	resolver := analysis.NewSymbolResolver(ws, slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	targetSymbols, err := op.findTargetSymbols(ws, resolver)
-	if err != nil {
-		return err
-	}
-
-	return op.validateTargets(ws, targetSymbols)
 }
 
 // validateTargets checks that the new name is valid and free for each symbol.
@@ -1099,37 +1070,6 @@ func (op *RenameSymbolOperation) findTargetSymbols(ws *types.Workspace, resolver
 	return targetSymbols, nil
 }
 
-func (op *RenameSymbolOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {
-	// Find all symbols to rename
-	var targetSymbols []*types.Symbol
-	resolver := analysis.NewSymbolResolver(ws, slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	if op.Request.Package != "" {
-		// Package-scoped rename
-		pkg, exists := ws.Packages[op.Request.Package]
-		if exists && pkg.Symbols != nil {
-			symbol, err := resolver.ResolveSymbol(pkg, op.Request.SymbolName)
-			if err == nil {
-				targetSymbols = append(targetSymbols, symbol)
-			}
-		}
-	} else {
-		// Workspace-wide rename
-		for _, pkg := range ws.Packages {
-			if pkg.Symbols == nil {
-				continue
-			}
-
-			symbol, err := resolver.ResolveSymbol(pkg, op.Request.SymbolName)
-			if err == nil {
-				targetSymbols = append(targetSymbols, symbol)
-			}
-		}
-	}
-
-	return op.planSymbols(ws, resolver, targetSymbols)
-}
-
 // planSymbols plans renaming each symbol's definition and references.
 func (op *RenameSymbolOperation) planSymbols(ws *types.Workspace, resolver *analysis.SymbolResolver, targetSymbols []*types.Symbol) (*types.RefactoringPlan, error) {
 	plan := &types.RefactoringPlan{
@@ -1171,10 +1111,6 @@ func (op *RenameSymbolOperation) planSymbols(ws *types.Workspace, resolver *anal
 	return plan, nil
 }
 
-func (op *RenameSymbolOperation) Description() string {
-	return fmt.Sprintf("Rename %s to %s", op.Request.SymbolName, op.Request.NewName)
-}
-
 // RenamePackageOperation implements package renaming
 type RenamePackageOperation struct {
 	Request types.RenamePackageRequest
@@ -1183,10 +1119,6 @@ type RenamePackageOperation struct {
 	Sources *analysis.SourceTree
 	// Views are the build configurations that type-check the importers.
 	Views []*analysis.View
-}
-
-func (op *RenamePackageOperation) Type() types.OperationType {
-	return types.RenamePackageOperation
 }
 
 // target resolves the package directory and its current package name.
@@ -1306,10 +1238,6 @@ func (op *RenamePackageOperation) Execute(ws *types.Workspace) (*types.Refactori
 	}
 
 	return markRelocation(plan), nil
-}
-
-func (op *RenamePackageOperation) Description() string {
-	return fmt.Sprintf("Rename package %s to %s in %s", op.Request.OldPackageName, op.Request.NewPackageName, op.Request.PackagePath)
 }
 
 // Helper methods for MoveSymbolOperation
@@ -2343,10 +2271,6 @@ type RenameMethodOperation struct {
 	members []*types.Symbol // memoized by renamedMembers
 }
 
-func (op *RenameMethodOperation) Type() types.OperationType {
-	return types.RenameMethodOperation
-}
-
 func (op *RenameMethodOperation) Validate(ws *types.Workspace) error {
 	_, err := op.validateIn(ws)
 	return err
@@ -2433,10 +2357,6 @@ func (op *RenameMethodOperation) Execute(ws *types.Workspace) (*types.Refactorin
 		AffectedFiles: slices.Compact(slices.Sorted(slices.Values(affectedFiles))),
 		Reversible:    true,
 	}, nil
-}
-
-func (op *RenameMethodOperation) Description() string {
-	return fmt.Sprintf("Rename method %s.%s to %s", op.Request.TypeName, op.Request.MethodName, op.Request.NewMethodName)
 }
 
 // Helper methods for RenameMethodOperation

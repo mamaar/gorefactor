@@ -170,10 +170,6 @@ func (op *ChangeSignatureOperation) recordAltered(pkg *pkgtypes.Package, recv, n
 	}
 }
 
-func (op *ChangeSignatureOperation) Type() pkgtypes.OperationType {
-	return pkgtypes.ExtractOperation // Reuse extract operation type for now
-}
-
 func (op *ChangeSignatureOperation) Validate(ws *pkgtypes.Workspace) error {
 	if op.FunctionName == "" {
 		return &pkgtypes.RefactorError{
@@ -645,11 +641,7 @@ func (op *ChangeSignatureOperation) updateCallSites(
 
 		logger.Info("finding references", "symbol", fmt.Sprintf("%s.%s", sym.Package, sym.Name), "progress", fmt.Sprintf("%d/%d", i+1, len(allRefSymbols)))
 
-		references, err := resolver.FindReferencesIndexedFiltered(sym, idx, packagesToSearch)
-		if err != nil {
-			logger.Error("error finding references", "symbol", sym.Name, "err", err)
-			continue
-		}
+		references := resolver.FindReferencesIndexedFiltered(sym, idx, packagesToSearch)
 
 		elapsed := time.Since(startTime)
 		logger.Info("found references", "count", len(references), "elapsed", elapsed)
@@ -739,15 +731,6 @@ func (op *ChangeSignatureOperation) buildImpactAnalysis(
 			},
 		}
 	}
-}
-
-func (op *ChangeSignatureOperation) Description() string {
-	scopeStr := "package"
-	if op.Scope == pkgtypes.WorkspaceScope {
-		scopeStr = "workspace"
-	}
-
-	return fmt.Sprintf("Change signature of function %s (scope: %s)", op.FunctionName, scopeStr)
 }
 
 // Helper methods

@@ -555,10 +555,7 @@ func TestObjectIndex_MatchesNameIndex(t *testing.T) {
 	// Test each function symbol: query via workspace-path and name-path should match
 	for _, symbol := range pkg.Symbols.Functions {
 		// Get references via normal path (which uses workspace fast-path internally)
-		refs, err := resolver.FindReferencesIndexed(symbol, idx)
-		if err != nil {
-			t.Fatalf("FindReferencesIndexed failed for %s: %v", symbol.Name, err)
-		}
+		refs := resolver.FindReferencesIndexed(symbol, idx)
 
 		// Get references via name-path only (build an index without workspace entries)
 		nameOnlyIdx := &ReferenceIndex{
@@ -566,10 +563,7 @@ func TestObjectIndex_MatchesNameIndex(t *testing.T) {
 			// workspaceIdx nil — forces name path
 		}
 
-		nameRefs, err := resolver.FindReferencesIndexed(symbol, nameOnlyIdx)
-		if err != nil {
-			t.Fatalf("FindReferencesIndexed (name-only) failed for %s: %v", symbol.Name, err)
-		}
+		nameRefs := resolver.FindReferencesIndexed(symbol, nameOnlyIdx)
 
 		// Compare reference positions
 		objPositions := extractPositions(refs)
@@ -653,10 +647,7 @@ func Bar() { Foo() }
 		t.Fatal("Expected to find Foo symbol")
 	}
 
-	refs, err := resolver.FindReferencesIndexed(fooSymbol, idx)
-	if err != nil {
-		t.Fatalf("FindReferencesIndexed failed: %v", err)
-	}
+	refs := resolver.FindReferencesIndexed(fooSymbol, idx)
 
 	if len(refs) == 0 {
 		t.Error("Expected at least one reference to Foo via name path")
@@ -783,10 +774,7 @@ func Caller() string { return pkga.SharedFunc() }
 	}
 
 	// The object index should find the cross-package reference
-	refs, err := resolver.FindReferencesIndexed(sharedFunc, idx)
-	if err != nil {
-		t.Fatalf("FindReferencesIndexed failed: %v", err)
-	}
+	refs := resolver.FindReferencesIndexed(sharedFunc, idx)
 
 	if len(refs) == 0 {
 		t.Error("Expected at least one cross-package reference to SharedFunc")
@@ -967,20 +955,14 @@ func TestWorkspaceIndex_MatchesNameIndex(t *testing.T) {
 	// Test each function symbol: workspace-path and name-path should match
 	for _, symbol := range pkg.Symbols.Functions {
 		// Get references via workspace-path (normal flow)
-		refs, err := resolver.FindReferencesIndexed(symbol, idx)
-		if err != nil {
-			t.Fatalf("FindReferencesIndexed failed for %s: %v", symbol.Name, err)
-		}
+		refs := resolver.FindReferencesIndexed(symbol, idx)
 
 		// Get references via name-path only
 		nameOnlyIdx := &ReferenceIndex{
 			nameIndex: idx.nameIndex,
 		}
 
-		nameRefs, err := resolver.FindReferencesIndexed(symbol, nameOnlyIdx)
-		if err != nil {
-			t.Fatalf("FindReferencesIndexed (name-only) failed for %s: %v", symbol.Name, err)
-		}
+		nameRefs := resolver.FindReferencesIndexed(symbol, nameOnlyIdx)
 
 		wsPos := extractPositions(refs)
 		namePos := extractPositions(nameRefs)
@@ -1053,10 +1035,7 @@ func Bar() { Foo() }
 		t.Fatal("Expected to find Foo symbol")
 	}
 
-	refs, err := resolver.FindReferencesIndexed(fooSymbol, idx)
-	if err != nil {
-		t.Fatalf("FindReferencesIndexed failed: %v", err)
-	}
+	refs := resolver.FindReferencesIndexed(fooSymbol, idx)
 
 	if len(refs) == 0 {
 		t.Error("Expected at least one reference to Foo via name path")
@@ -1178,10 +1157,7 @@ func Caller() string { return pkga.SharedFunc() }
 	}
 
 	// workspaceIndex should find the cross-package reference
-	refs, err := resolver.FindReferencesIndexed(sharedFunc, idx)
-	if err != nil {
-		t.Fatalf("FindReferencesIndexed failed: %v", err)
-	}
+	refs := resolver.FindReferencesIndexed(sharedFunc, idx)
 
 	if len(refs) == 0 {
 		t.Error("Expected at least one cross-package reference to SharedFunc")

@@ -123,14 +123,6 @@ type MovePackageOperation struct {
 	Views []*analysis.View
 }
 
-func (op *MovePackageOperation) Type() types.OperationType {
-	return types.MovePackageOperation
-}
-
-func (op *MovePackageOperation) Description() string {
-	return fmt.Sprintf("Move package %s to %s", op.Request.SourcePackage, op.Request.TargetPackage)
-}
-
 func (op *MovePackageOperation) Validate(ws *types.Workspace) error {
 	_, err := resolvePackageMove(ws, op.Sources, op.Request.SourcePackage, op.Request.TargetPackage)
 	return err
@@ -212,14 +204,6 @@ type MoveDirOperation struct {
 	Request types.MoveDirRequest
 	Sources *analysis.SourceTree
 	Views   []*analysis.View
-}
-
-func (op *MoveDirOperation) Type() types.OperationType {
-	return types.MoveDirOperation
-}
-
-func (op *MoveDirOperation) Description() string {
-	return fmt.Sprintf("Move directory %s to %s", op.Request.SourceDir, op.Request.TargetDir)
 }
 
 func (op *MoveDirOperation) Validate(ws *types.Workspace) error {
@@ -521,14 +505,6 @@ type MovePackagesOperation struct {
 	Views   []*analysis.View
 }
 
-func (op *MovePackagesOperation) Type() types.OperationType {
-	return types.MovePackagesOperation
-}
-
-func (op *MovePackagesOperation) Description() string {
-	return fmt.Sprintf("Move %d packages", len(op.Request.Packages))
-}
-
 func (op *MovePackagesOperation) Validate(ws *types.Workspace) error {
 	_, err := op.moves(ws)
 	return err
@@ -597,14 +573,6 @@ func (op *MovePackagesOperation) Execute(ws *types.Workspace) (*types.Refactorin
 // CreateFacadeOperation implements creating facade packages
 type CreateFacadeOperation struct {
 	Request types.CreateFacadeRequest
-}
-
-func (op *CreateFacadeOperation) Type() types.OperationType {
-	return types.CreateFacadeOperation
-}
-
-func (op *CreateFacadeOperation) Description() string {
-	return fmt.Sprintf("Create facade package %s with %d exports", op.Request.TargetPackage, len(op.Request.Exports))
 }
 
 func (op *CreateFacadeOperation) Validate(ws *types.Workspace) error {

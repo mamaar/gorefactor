@@ -112,7 +112,6 @@ func (e *DefaultEngine) AnalyzeDependenciesAcrossConfigs(req types.AnalyzeDepend
 	}
 
 	plan := &types.RefactoringPlan{
-		Operations:    []types.Operation{op},
 		Changes:       make([]types.Change, 0),
 		AffectedFiles: make([]string, 0),
 		Reversible:    true,

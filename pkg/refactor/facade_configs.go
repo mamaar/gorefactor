@@ -411,14 +411,6 @@ type GenerateFacadesOperation struct {
 	Covering analysis.Covering
 }
 
-func (op *GenerateFacadesOperation) Type() types.OperationType {
-	return types.GenerateFacadesOperation
-}
-
-func (op *GenerateFacadesOperation) Description() string {
-	return fmt.Sprintf("Generate facades for modules in %s", op.Request.ModulesDir)
-}
-
 func (op *GenerateFacadesOperation) Validate(ws *types.Workspace) error {
 	if op.Request.ModulesDir == "" {
 		return fmt.Errorf("modules directory cannot be empty")
@@ -494,14 +486,6 @@ type UpdateFacadesOperation struct {
 	Sources *analysis.SourceTree
 	// Covering names the files no build configuration includes.
 	Covering analysis.Covering
-}
-
-func (op *UpdateFacadesOperation) Type() types.OperationType {
-	return types.UpdateFacadesOperation
-}
-
-func (op *UpdateFacadesOperation) Description() string {
-	return fmt.Sprintf("Update facades in %s", strings.Join(op.Request.FacadePackages, ", "))
 }
 
 func (op *UpdateFacadesOperation) Validate(ws *types.Workspace) error {

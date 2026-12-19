@@ -4,29 +4,6 @@ import (
 	"testing"
 )
 
-func TestOperationType(t *testing.T) {
-	testCases := []struct {
-		name     string
-		opType   OperationType
-		expected OperationType
-	}{
-		{"MoveOperation", MoveOperation, 0},
-		{"RenameOperation", RenameOperation, 1},
-		{"RenamePackageOperation", RenamePackageOperation, 2},
-		{"RenameMethodOperation", RenameMethodOperation, 3},
-		{"ExtractOperation", ExtractOperation, 4},
-		{"InlineOperation", InlineOperation, 5},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.opType != tc.expected {
-				t.Errorf("Expected %s to be %d, got %d", tc.name, tc.expected, tc.opType)
-			}
-		})
-	}
-}
-
 func TestMoveSymbolRequest(t *testing.T) {
 	req := MoveSymbolRequest{
 		SymbolName:   "TestSymbol",
@@ -286,57 +263,5 @@ func TestIssueSeverity(t *testing.T) {
 				t.Errorf("Expected %s to be %d, got %d", tc.name, tc.expected, tc.severity)
 			}
 		})
-	}
-}
-
-// Mock implementation of Operation interface for testing
-type MockOperation struct {
-	opType      OperationType
-	description string
-}
-
-func (m *MockOperation) Type() OperationType {
-	return m.opType
-}
-
-func (m *MockOperation) Validate(ws *Workspace) error {
-	return nil
-}
-
-func (m *MockOperation) Execute(ws *Workspace) (*RefactoringPlan, error) {
-	return &RefactoringPlan{}, nil
-}
-
-func (m *MockOperation) Description() string {
-	return m.description
-}
-
-func TestMockOperation(t *testing.T) {
-	op := &MockOperation{
-		opType:      MoveOperation,
-		description: "Test move operation",
-	}
-
-	if op.Type() != MoveOperation {
-		t.Errorf("Expected operation type to be MoveOperation, got %v", op.Type())
-	}
-
-	if op.Description() != "Test move operation" {
-		t.Errorf("Expected description to be 'Test move operation', got '%s'", op.Description())
-	}
-
-	// Test interface methods
-	err := op.Validate(nil)
-	if err != nil {
-		t.Errorf("Expected Validate to return nil, got %v", err)
-	}
-
-	plan, err := op.Execute(nil)
-	if err != nil {
-		t.Errorf("Expected Execute to return nil error, got %v", err)
-	}
-
-	if plan == nil {
-		t.Error("Expected Execute to return a plan")
 	}
 }

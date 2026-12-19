@@ -26,15 +26,6 @@ type RenameFieldOperation struct {
 	AllowBreaking bool
 }
 
-func (op *RenameFieldOperation) Type() types.OperationType {
-	return types.RenameFieldOperationType
-}
-
-func (op *RenameFieldOperation) Description() string {
-	return fmt.Sprintf("Rename field %s.%s to %s",
-		op.Request.TypeName, op.Request.FieldName, op.Request.NewFieldName)
-}
-
 // resolverAndIndex returns a resolver for ws and cached, or a freshly built
 // index when cached is nil.
 func resolverAndIndex(ws *types.Workspace, cached *analysis.ReferenceIndex) (*analysis.SymbolResolver, *analysis.ReferenceIndex) {

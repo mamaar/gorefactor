@@ -17,14 +17,6 @@ type CleanAliasesOperation struct {
 	Request types.CleanAliasesRequest
 }
 
-func (op *CleanAliasesOperation) Type() types.OperationType {
-	return types.CleanAliasesOperation
-}
-
-func (op *CleanAliasesOperation) Description() string {
-	return fmt.Sprintf("Clean import aliases in workspace %s", op.Request.Workspace)
-}
-
 func (op *CleanAliasesOperation) Validate(ws *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
@@ -176,14 +168,6 @@ func (op *CleanAliasesOperation) wouldCauseConflict(importPath string, file *typ
 // StandardizeImportsOperation implements standardizing import aliases
 type StandardizeImportsOperation struct {
 	Request types.StandardizeImportsRequest
-}
-
-func (op *StandardizeImportsOperation) Type() types.OperationType {
-	return types.StandardizeImportsOperation
-}
-
-func (op *StandardizeImportsOperation) Description() string {
-	return fmt.Sprintf("Standardize imports in workspace %s with %d rules", op.Request.Workspace, len(op.Request.Rules))
 }
 
 func (op *StandardizeImportsOperation) Validate(ws *types.Workspace) error {

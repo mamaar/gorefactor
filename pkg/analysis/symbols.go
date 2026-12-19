@@ -520,13 +520,13 @@ func (idx *ReferenceIndex) NameEntries(name string) ([]indexEntry, bool) {
 // FindReferencesIndexed finds references to a symbol using the pre-built index.
 // This is O(1) lookup + O(R) filtering where R is the number of occurrences of the name,
 // compared to the O(P×F×A) of FindReferences.
-func (sr *SymbolResolver) FindReferencesIndexed(symbol *types.Symbol, idx *ReferenceIndex) ([]*types.Reference, error) {
+func (sr *SymbolResolver) FindReferencesIndexed(symbol *types.Symbol, idx *ReferenceIndex) []*types.Reference {
 	return sr.FindReferencesIndexedFiltered(symbol, idx, nil)
 }
 
 // FindReferencesIndexedFiltered finds all references to a symbol using the index,
 // optionally filtering to only specific packages for performance.
-func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, idx *ReferenceIndex, allowedPackages map[string]*types.Package) ([]*types.Reference, error) {
+func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, idx *ReferenceIndex, allowedPackages map[string]*types.Package) []*types.Reference {
 	// Resolve the target symbol's types.Object for pointer-equality matching.
 	targetObj := sr.resolveTypesObject(symbol)
 
@@ -534,32 +534,28 @@ func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, id
 	if targetObj != nil && idx.workspaceIdx != nil && len(idx.workspaceIdx.packages) > 0 {
 		objEntries := idx.workspaceIdx.findReferences(targetObj)
 		if len(objEntries) > 0 {
-			return sr.objectEntriesToReferences(symbol, objEntries, allowedPackages), nil
+			return sr.objectEntriesToReferences(symbol, objEntries, allowedPackages)
 		}
 	}
 
 	// Fall back to name-based path
 	entries, ok := idx.names()[symbol.Name]
 	if !ok {
-		return nil, nil
+		return nil
 	}
 
 	var references []*types.Reference
-	skippedReasons := make(map[string]int) // DEBUG: track why entries are skipped
-	totalEntries := len(entries)
 
 	for i := range entries {
 		entry := &entries[i]
 
 		// Skip the symbol's own definition position
 		if entry.Pos == symbol.Position {
-			skippedReasons["same_position"]++
 			continue
 		}
 
 		// Skip declarations (these are definition sites, not usages)
 		if entry.IsDeclaration {
-			skippedReasons["is_declaration"]++
 			continue
 		}
 
@@ -568,7 +564,6 @@ func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, id
 		if allowedPackages != nil && entry.File != nil {
 			inAllowedPackage := fileInAnyPackage(allowedPackages, entry)
 			if !inAllowedPackage {
-				skippedReasons["not_in_allowed_packages"]++
 				continue
 			}
 		}
@@ -578,7 +573,6 @@ func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, id
 		switch {
 		case targetObj != nil && entry.TypesObject != nil:
 			if !sameObject(entry.TypesObject, targetObj) {
-				skippedReasons["types_object_mismatch"]++
 				continue
 			}
 			// Object identity confirmed — skip string-based checks
@@ -587,20 +581,17 @@ func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, id
 			// Method call path (receiver.Method) — check if method belongs to receiver's type
 			if entry.IsMethodCall && symbol.Kind == types.MethodSymbol {
 				if !sr.isMethodCallMatch(entry, symbol) {
-					skippedReasons["method_call_no_match"]++
 					continue
 				}
 			} else {
 				// Qualified reference (pkg.Symbol) — check if the alias refers to the symbol's package
 				if !sr.importAliasRefersToPackage(entry.PkgAlias, entry.File, symbol.Package) {
-					skippedReasons["import_alias_mismatch"]++
 					continue
 				}
 			}
 		default:
 			// Unqualified reference — must be in the same package
 			if !sr.isSamePackage(entry.File.Package, symbol.Package) {
-				skippedReasons["package_mismatch"]++
 				continue
 			}
 		}
@@ -618,16 +609,7 @@ func (sr *SymbolResolver) FindReferencesIndexedFiltered(symbol *types.Symbol, id
 		references = append(references, ref)
 	}
 
-	// DEBUG: Log why entries were skipped (only if we found fewer references than total entries)
-	if len(references) < totalEntries && len(skippedReasons) > 0 {
-		sr.logger.Debug("symbol references skipped",
-			"symbol", symbol.Package+"."+symbol.Name,
-			"found", len(references),
-			"total", totalEntries,
-			"skipped_reasons", skippedReasons)
-	}
-
-	return references, nil
+	return references
 }
 
 func fileInAnyPackage(allowedPackages map[string]*types.Package, entry *indexEntry) bool {

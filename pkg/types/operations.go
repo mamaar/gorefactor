@@ -7,36 +7,9 @@ import (
 
 // Operation represents any refactoring operation
 type Operation interface {
-	Type() OperationType
 	Validate(ws *Workspace) error
 	Execute(ws *Workspace) (*RefactoringPlan, error)
-	Description() string
 }
-
-type OperationType int
-
-const (
-	MoveOperation OperationType = iota
-	RenameOperation
-	RenamePackageOperation
-	RenameMethodOperation
-	ExtractOperation
-	InlineOperation
-	MovePackageOperation
-	MoveDirOperation
-	MovePackagesOperation
-	CreateFacadeOperation
-	GenerateFacadesOperation
-	UpdateFacadesOperation
-	CleanAliasesOperation
-	StandardizeImportsOperation
-	MoveByDependenciesOperation
-	OrganizeByLayersOperation
-	AnalyzeDependenciesOperation
-	BatchOperations
-	RenameFieldOperationType
-	ThreadContextOperationType
-)
 
 // QualifiedSymbol names a symbol by its declaring package and name.
 type QualifiedSymbol struct {

@@ -317,14 +317,6 @@ type BatchOperationOperation struct {
 	engine  *DefaultEngine
 }
 
-func (op *BatchOperationOperation) Type() types.OperationType {
-	return types.BatchOperations
-}
-
-func (op *BatchOperationOperation) Description() string {
-	return fmt.Sprintf("Execute %d operations atomically", len(op.Request.Operations))
-}
-
 func (op *BatchOperationOperation) Validate(ws *types.Workspace) error {
 	if len(op.Request.Operations) == 0 {
 		return fmt.Errorf("no operations specified for batch execution")

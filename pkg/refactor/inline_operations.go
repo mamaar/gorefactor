@@ -22,10 +22,6 @@ type InlineMethodOperation struct {
 // dropAnalysis forgets the parser the operation planned with.
 func (op *InlineMethodOperation) dropAnalysis() { op.Parser = nil }
 
-func (op *InlineMethodOperation) Type() types.OperationType {
-	return types.InlineOperation
-}
-
 func (op *InlineMethodOperation) Validate(ws *types.Workspace) error {
 	if op.MethodName == "" {
 		return &types.RefactorError{
@@ -128,10 +124,6 @@ func (op *InlineMethodOperation) callers(ws *types.Workspace) ([]*evaluator, err
 	}
 
 	return callers, nil
-}
-
-func (op *InlineMethodOperation) Description() string {
-	return fmt.Sprintf("Inline method '%s' from %s into [%s]", op.MethodName, op.SourceStruct, strings.Join(op.TargetFiles, " "))
 }
 
 // targetMethod returns the method to inline. When several types share the
@@ -241,10 +233,6 @@ type InlineFunctionOperation struct {
 // dropAnalysis forgets what the operation planned with.
 func (op *InlineFunctionOperation) dropAnalysis() { op.CachedIndex, op.Parser = nil, nil }
 
-func (op *InlineFunctionOperation) Type() types.OperationType {
-	return types.InlineOperation
-}
-
 func (op *InlineFunctionOperation) Validate(ws *types.Workspace) error {
 	if op.FunctionName == "" {
 		return &types.RefactorError{
@@ -307,10 +295,7 @@ func (op *InlineFunctionOperation) Execute(ws *types.Workspace) (*types.Refactor
 		return nil, err
 	}
 
-	references, err := op.references(ws, sym)
-	if err != nil {
-		return nil, err
-	}
+	references := op.references(ws, sym)
 
 	if len(plan.Changes) == 0 && references > 0 {
 		return nil, &types.RefactorError{
@@ -321,11 +306,6 @@ func (op *InlineFunctionOperation) Execute(ws *types.Workspace) (*types.Refactor
 	}
 
 	return plan, nil
-}
-
-func (op *InlineFunctionOperation) Description() string {
-	return fmt.Sprintf("Inline function '%s' from %s into [%s]",
-		op.FunctionName, op.SourceFile, strings.Join(op.TargetFiles, " "))
 }
 
 // functionSymbol returns the function to inline, or nil when the package
@@ -361,15 +341,12 @@ func (op *InlineFunctionOperation) target(ws *types.Workspace) (*types.Symbol, e
 }
 
 // references returns the number of uses of sym, or 0 without an index.
-func (op *InlineFunctionOperation) references(ws *types.Workspace, sym *types.Symbol) (int, error) {
+func (op *InlineFunctionOperation) references(ws *types.Workspace, sym *types.Symbol) int {
 	if op.CachedIndex == nil {
-		return 0, nil
+		return 0
 	}
 
-	refs, err := quietResolver(ws).FindReferencesIndexed(sym, op.CachedIndex)
-	if err != nil {
-		return 0, fmt.Errorf("find references of %s: %w", op.FunctionName, err)
-	}
+	refs := quietResolver(ws).FindReferencesIndexed(sym, op.CachedIndex)
 
-	return len(refs), nil
+	return len(refs)
 }

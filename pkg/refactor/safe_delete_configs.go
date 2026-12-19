@@ -103,10 +103,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 		return configResult{}, p.wrap(err)
 	}
 
-	blocking, err := op.blockingAmong(ws, targets)
-	if err != nil {
-		return configResult{}, p.wrap(err)
-	}
+	blocking := op.blockingAmong(ws, targets)
 
 	keys, blocking := splitFieldKeys(v, outsideFiles(blocking, v.ExcludedTestFiles()))
 
