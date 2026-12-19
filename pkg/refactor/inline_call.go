@@ -233,14 +233,15 @@ func (c *inlineCall) replacement() (text, why string) {
 	return c.literal("{ return " + c.text(value.Node()) + " }")
 }
 
-// returnedValue returns the one expression the body consists of, if it does.
+// returnedValue returns the one expression the body consists of, if it does: a
+// value, or a call that gives all the results.
 func (c *inlineCall) returnedValue() (inspector.Cursor, bool) {
 	if len(c.decl.Body.List) != 1 {
 		return inspector.Cursor{}, false
 	}
 
 	ret, ok := c.decl.Body.List[0].(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 1 || c.decl.Type.Results.NumFields() != 1 {
+	if !ok || len(ret.Results) != 1 {
 		return inspector.Cursor{}, false
 	}
 
@@ -534,6 +535,11 @@ func (c *inlineCall) inPlace(value inspector.Cursor) (text string, ok bool) {
 
 	if c.at.ParentEdgeKind() == edge.ExprStmt_X {
 		return c.discarding(expr) + text, !c.info.Types[expr].IsNil()
+	}
+
+	results, several := c.info.TypeOf(expr).(*gotypes.Tuple)
+	if several {
+		return text, gotypes.Identical(results, c.info.Defs[c.decl.Name].(*gotypes.Func).Signature().Results())
 	}
 
 	field := c.decl.Type.Results.List[0]

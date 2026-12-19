@@ -60,7 +60,15 @@ func TestInline_KeepsWhatTheProgramPrints(t *testing.T) {
 		{"call inside another", "func f(x int) int { return x * 2 }", "a := 1\nfmt.Println(f(f(a) + 1))", "f(a*2 + 1)", "6"},
 		{"import the caller lacks", "func f(s string) string { return strings.ToUpper(s) }", "fmt.Println(f(\"x\"))", "strings.ToUpper(\"x\")", "X"},
 
+		{"several results assigned", "func g(x int) (int, error) { return x + 1, nil }\n\nfunc f(a, b int) (int, error) { return g(b) }", "v, err := f(1, 2)\nfmt.Println(v, err)", "v, err := g(2)", "3 <nil>"},
+		{"several results returned", "func g(x int) (int, error) { return x + 1, nil }\n\nfunc f(x int) (int, error) { return g(x * 2) }", "h := func() (int, error) { return f(2) }\nfmt.Println(h())", "return g(2 * 2)", "5 <nil>"},
+		{"several results passed on", "func g(x int) (int, error) { return x + 1, nil }\n\nfunc f(x int) (int, error) { return g(x) }", "fmt.Println(f(2))", "fmt.Println(g(2))", "3 <nil>"},
+		{"several results nobody uses", "func g(x int) (int, error) { println(x); return x, nil }\n\nfunc f(x int) (int, error) { return g(x) }", "f(2)\nfmt.Println(0)", "\tg(2)", "2\n0"},
+		{"several results of other types", "type E struct{}\n\nfunc (*E) Error() string { return \"e\" }\n\nfunc g() (int, *E) { return 1, nil }\n\nfunc f() (int, error) { return g() }", "_, err := f()\nfmt.Println(err == nil)", "func() (int, error) { return g() }()", "false"},
+		{"several results of a call used twice", "func g(x, y int) (int, int) { return x, y }\n\nfunc f(x int) (int, int) { return g(x, x) }" + next, "a, b := f(next())\nfmt.Println(a, b)", "func(x int) (int, int) { return g(x, x) }(next())", "1 1"},
+
 		{"method precedence", "type T struct{ n int }\n\nfunc (t T) m(x int) int { return t.n * x }", "t, a := T{2}, 1\nfmt.Println(t.m(a + 1))", "t.n * (a + 1)", "4"},
+		{"method with several results", "type T struct{ n int }\n\nfunc (t *T) g(x int) (int, error) { return t.n + x, nil }\n\nfunc (t *T) m(a, x int) (int, error) { return t.g(x) }", "t := &T{2}\nv, err := t.m(0, 1)\nfmt.Println(v, err)", "v, err := t.g(1)", "3 <nil>"},
 		{"promoted method reads the embedded field", "type T struct{ n int }\n\ntype O struct {\n\tT\n\tn int\n}\n\nfunc (t T) m() int { return t.n }", "o := O{T{1}, 2}\nfmt.Println(o.m())", "o.T.n", "1"},
 		{"receiver address is taken", "type T struct{ n int }\n\nfunc g(t *T) int { return t.n }\n\nfunc (t *T) m() int { return g(t) }", "t := T{3}\nfmt.Println(t.m())", "g(&t)", "3"},
 		{"receiver is dereferenced", "type T struct{ n int }\n\nfunc g(t T) int { return t.n }\n\nfunc (t T) m() int { return g(t) }", "t := &T{3}\nfmt.Println(t.m())", "g(*t)", "3"},
@@ -134,6 +142,7 @@ func TestInline_RefusesWhatItCannotKeep(t *testing.T) {
 		{"body returns early", "func f(x int) {\n\tif x > 0 {\n\t\treturn\n\t}\n\tprintln(x)\n}", "f(1)\nfmt.Println(0)", "return"},
 		{"body defers", "func f(x int) { defer println(x); println(0) }", "f(1)\nfmt.Println(0)", "defer"},
 		{"result of several statements is used", "func f(x int) int { x++; return x }", "fmt.Println(f(1))", "return"},
+		{"several results that are no call", "func f(x int) (int, error) { return x, nil }", "fmt.Println(f(1))", "return"},
 		{"several statements in a for clause", "func f(x *int) { *x++; *x++ }", "i := 0\nfor ; i < 4; f(&i) {\n}\nfmt.Println(i)", "one statement"},
 		{"type parameter in the body", "func f[E any](x E) any { var z []E; return append(z, x) }", "fmt.Println(f(1))", "type parameter E"},
 		{"method of a hidden name", "type T struct{ n int }\n\nfunc g(n int) int { return n }\n\nfunc (t T) m() int { return g(t.n) }", "g := T{1}\nfmt.Println(g.m())", "g means something else"},
