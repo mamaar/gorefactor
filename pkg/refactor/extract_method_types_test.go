@@ -45,7 +45,7 @@ func writeExtractWorkspace(t *testing.T, files map[string]string) (*DefaultEngin
 		}
 	}
 
-	engine := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true},
+	engine := CreateEngineWithConfig(&EngineConfig{AllowBreaking: true},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)

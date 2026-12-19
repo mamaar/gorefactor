@@ -7,32 +7,6 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-func TestRenameSymbolAcrossConfigs_SingleConfigPlanEqualsSingleWorkspacePlan(t *testing.T) {
-	eng, _ := loadConfigsEngine(t, map[string]string{
-		"p/f.go":   "package p\n\nfunc f(n int) int { return n }\n",
-		"p/use.go": "package p\n\nfunc Use() int { return f(1) }\n",
-	})
-	req := types.RenameSymbolRequest{SymbolName: "f", NewName: "g", Scope: types.WorkspaceScope}
-
-	want, err := eng.RenameSymbol(eng.WorkspaceSet().Primary().Workspace, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := eng.RenameSymbolAcrossConfigs(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(sortedChanges(got), sortedChanges(want)) {
-		t.Errorf("changes differ:\n got %+v\nwant %+v", sortedChanges(got), sortedChanges(want))
-	}
-
-	if len(got.Coverage.Configs) > 1 {
-		t.Errorf("configs = %v, want a single configuration", got.Coverage.Configs)
-	}
-}
-
 func TestRenameSymbolPlanner_LinkedSupersetKeepsPlan(t *testing.T) {
 	eng, _ := loadConfigsEngine(t, map[string]string{
 		"p/f_default.go": "//go:build !tagx\n\npackage p\n\nfunc f(n int) int { return n }\n",

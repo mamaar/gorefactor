@@ -56,15 +56,14 @@ func copyFixture(t *testing.T, fixtureDir string) string {
 	return dst
 }
 
-// createEngine creates a refactoring engine with SkipCompilation and AllowBreaking enabled.
+// createEngine creates a refactoring engine with AllowBreaking enabled.
 func createEngine(t *testing.T) *refactor.DefaultEngine {
 	t.Helper()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	return refactor.CreateEngineWithConfig(&refactor.EngineConfig{
-		SkipCompilation: true,
-		AllowBreaking:   true,
+		AllowBreaking: true,
 	}, logger)
 }
 

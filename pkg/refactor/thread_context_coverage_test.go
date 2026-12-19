@@ -247,8 +247,7 @@ func TestThreadContext_UnattributedTestsInReachedPackageAbortInASingleView(t *te
 	chainTestFiles(files, "p", "")
 	eng, _ := loadConfigsEngine(t, files)
 
-	_, err := eng.ThreadContext(eng.WorkspaceSet().Primary().Workspace,
-		types.ThreadContextRequest{FunctionName: "Seed", SourceFile: "p/p.go"})
+	_, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{FunctionName: "Seed", SourceFile: "p/p.go"})
 	if err == nil || !strings.Contains(err.Error(), "example.com/threadtest/p") {
 		t.Fatalf("err = %v, want an abort naming the package", err)
 	}

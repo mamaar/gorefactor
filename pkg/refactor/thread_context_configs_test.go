@@ -25,7 +25,7 @@ func loadConfigsEngine(t *testing.T, files map[string]string) (*DefaultEngine, s
 	files["go.mod"] = configsGoMod
 	dir := writeThreadContextWorkspace(t, files)
 	cfg := analysis.NewBuildConfig("linux", "amd64", true)
-	eng := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true, BuildConfig: &cfg},
+	eng := CreateEngineWithConfig(&EngineConfig{AllowBreaking: true, BuildConfig: &cfg},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	_, err := eng.LoadWorkspace(dir)
@@ -240,14 +240,9 @@ func TestThreadContextAcrossConfigs_SeedInNoViewReturnsThePrimaryError(t *testin
 		{FunctionName: "missing", SourceFile: "p/p.go"},
 		{FunctionName: "missing", SourceFile: "p/nofile.go"},
 	} {
-		_, want := eng.ThreadContext(eng.WorkspaceSet().Primary().Workspace, req)
-		if want == nil {
-			t.Fatal("expected the primary view to reject the seed")
-		}
-
 		_, err := eng.ThreadContextAcrossConfigs(req)
-		if err == nil || err.Error() != want.Error() {
-			t.Errorf("err = %v, want %v", err, want)
+		if err == nil || strings.Contains(err.Error(), "build configuration") {
+			t.Errorf("%s: err = %v, want one naming no configuration", req.SourceFile, err)
 		}
 	}
 }
@@ -283,56 +278,6 @@ func TestThreadContextAcrossConfigs_AbortInSecondaryViewNamesItsConfig(t *testin
 	}
 }
 
-func TestThreadContextAcrossConfigs_SingleConfigMatchesThreadContext(t *testing.T) {
-	eng, _ := loadConfigsEngine(t, map[string]string{
-		"p/leaf.go": "package p\n\nfunc leaf() {}\n\nfunc mid() { leaf() }\n",
-		"p/use.go":  "package p\n\nfunc Use() { mid() }\n\nfunc main() { Use() }\n",
-	})
-	req := types.ThreadContextRequest{FunctionName: "leaf", SourceFile: "p/leaf.go"}
-
-	want, err := eng.ThreadContext(eng.WorkspaceSet().Primary().Workspace, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := eng.ThreadContextAcrossConfigs(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(sortedChanges(got), sortedChanges(want)) {
-		t.Errorf("changes differ:\n got %+v\nwant %+v", sortedChanges(got), sortedChanges(want))
-	}
-
-	slices.Sort(got.AffectedFiles)
-	slices.Sort(want.AffectedFiles)
-
-	if !slices.Equal(got.AffectedFiles, want.AffectedFiles) {
-		t.Errorf("affected files = %v, want %v", got.AffectedFiles, want.AffectedFiles)
-	}
-
-	if len(got.Coverage.Configs) != 1 {
-		t.Errorf("Coverage.Configs = %v, want one entry", got.Coverage.Configs)
-	}
-}
-
-func TestThreadContextAcrossConfigs_SingleConfigAbortMessageIsUnchanged(t *testing.T) {
-	eng, _ := loadConfigsEngine(t, map[string]string{
-		"p/leaf.go": "package p\n\nfunc leaf() {}\n\nvar h = leaf\n",
-	})
-	req := types.ThreadContextRequest{FunctionName: "leaf", SourceFile: "p/leaf.go"}
-
-	_, want := eng.ThreadContext(eng.WorkspaceSet().Primary().Workspace, req)
-	if want == nil {
-		t.Fatal("expected a value-use abort")
-	}
-
-	_, err := eng.ThreadContextAcrossConfigs(req)
-	if err == nil || err.Error() != want.Error() {
-		t.Errorf("err = %q, want %q", err, want)
-	}
-}
-
 func TestThreadContextAcrossConfigs_InterfaceReachesTagOnlyImplementation(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, map[string]string{
 		"p/store.go":       "package p\n\ntype Store interface {\n\tSave(x string) error\n}\n\ntype MemStore struct{}\n\nfunc Use(s Store) error { return s.Save(\"a\") }\n\nfunc leaf(x string) error { return nil }\n",
@@ -362,4 +307,19 @@ func TestThreadContextAcrossConfigs_RewritesCallSiteInTagOnlyTestFile(t *testing
 	assertOnce(t, dir, "p/seed.go", "func Seed(ctx context.Context) {}")
 	assertOnce(t, dir, "p/x_tagx_test.go", "Seed(t.Context())")
 	vetBuilds(t, dir, linuxBuild, linuxTagx)
+}
+
+func changedFiles(plan *types.RefactoringPlan) []string {
+	var names []string
+
+	for _, c := range plan.Changes {
+		name := filepath.Base(c.File)
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names
 }

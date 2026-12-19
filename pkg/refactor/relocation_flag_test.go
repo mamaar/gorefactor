@@ -89,9 +89,9 @@ func TestRenamePackagePlanMarksEveryChangeAsRelocation(t *testing.T) {
 }
 
 func TestRenameSymbolPlanHasNoRelocationChange(t *testing.T) {
-	eng, ws, dir := relocationFixture(t)
+	eng, _, dir := relocationFixture(t)
 
-	plan, err := eng.RenameSymbol(ws, types.RenameSymbolRequest{SymbolName: "A", NewName: "Alpha", Package: filepath.Join(dir, "a")})
+	plan, err := eng.RenameSymbolAcrossConfigs(types.RenameSymbolRequest{SymbolName: "A", NewName: "Alpha", Package: filepath.Join(dir, "a")})
 	if err != nil {
 		t.Fatal(err)
 	}

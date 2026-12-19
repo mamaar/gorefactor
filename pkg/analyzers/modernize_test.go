@@ -50,7 +50,7 @@ func runModernizeIn(t *testing.T, goDirective string, files map[string]string, a
 		}
 	}
 
-	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{SkipCompilation: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)
 	if err != nil {
@@ -200,7 +200,7 @@ func TestRun_PanicIsReturnedNamingAnalyzerAndPackage(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n", "p/p.go": "package p\n"})
 
-	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{SkipCompilation: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)
 	if err != nil {
@@ -388,7 +388,7 @@ func TestRun_GoVersionOfWorkspaceLoadedBelowItsModuleRoot(t *testing.T) {
 		"sub/s/s.go": strings.Replace(threeClauseLoop, "package p", "package s", 1),
 	})
 
-	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{SkipCompilation: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(filepath.Join(dir, "sub"))
 	if err != nil {

@@ -8,32 +8,6 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-func TestRenameFieldAcrossConfigs_SingleConfigPlanEqualsSingleWorkspacePlan(t *testing.T) {
-	eng, _ := loadConfigsEngine(t, map[string]string{
-		"p/t.go":   "package p\n\ntype T struct{ A int }\n",
-		"p/use.go": "package p\n\nfunc Use(t T) int { return t.A }\n",
-	})
-	req := types.RenameFieldRequest{TypeName: "T", FieldName: "A", NewFieldName: "B"}
-
-	want, err := eng.RenameField(eng.WorkspaceSet().Primary().Workspace, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := eng.RenameFieldAcrossConfigs(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(sortedChanges(got), sortedChanges(want)) {
-		t.Errorf("changes differ:\n got %+v\nwant %+v", sortedChanges(got), sortedChanges(want))
-	}
-
-	if len(got.Coverage.Configs) > 1 {
-		t.Errorf("configs = %v, want a single configuration", got.Coverage.Configs)
-	}
-}
-
 func TestRenameFieldPlanner_LinkedSupersetKeepsPlan(t *testing.T) {
 	eng, _ := loadConfigsEngine(t, map[string]string{
 		"p/t_default.go": "//go:build !tagx\n\npackage p\n\ntype T struct{ A int }\n",

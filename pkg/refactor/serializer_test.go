@@ -179,64 +179,6 @@ func TestSerializer_ApplyChanges_InvalidChange(t *testing.T) {
 	}
 }
 
-func TestSerializer_PreviewChanges_NoChanges(t *testing.T) {
-	serializer := NewSerializer()
-
-	preview, err := serializer.PreviewChanges([]refactorTypes.Change{})
-	if err != nil {
-		t.Errorf("Expected no error with empty changes, got %v", err)
-	}
-
-	if preview != "No changes to preview" {
-		t.Errorf("Expected 'No changes to preview', got '%s'", preview)
-	}
-}
-
-func TestSerializer_PreviewChanges_WithChanges(t *testing.T) {
-	serializer := NewSerializer()
-
-	changes := []refactorTypes.Change{
-		{
-			File:        "test.go",
-			Start:       10,
-			End:         20,
-			OldText:     "old",
-			NewText:     "new",
-			Description: "test change",
-		},
-		{
-			File:        "other.go",
-			Start:       5,
-			End:         15,
-			OldText:     "old2",
-			NewText:     "new2",
-			Description: "another test change",
-		},
-	}
-
-	preview, err := serializer.PreviewChanges(changes)
-	if err != nil {
-		t.Errorf("Expected no error with changes, got %v", err)
-	}
-
-	// Check that preview contains expected information
-	if !strings.Contains(preview, "2 changes across 2 files") {
-		t.Error("Expected preview to mention 2 changes across 2 files")
-	}
-
-	if !strings.Contains(preview, "test.go") {
-		t.Error("Expected preview to mention test.go")
-	}
-
-	if !strings.Contains(preview, "other.go") {
-		t.Error("Expected preview to mention other.go")
-	}
-
-	if !strings.Contains(preview, "test change") {
-		t.Error("Expected preview to mention test change description")
-	}
-}
-
 func TestSerializer_applyChange(t *testing.T) {
 	serializer := NewSerializer()
 
@@ -466,46 +408,6 @@ func main() {
 			// Check that result is valid Go code
 			if !strings.HasPrefix(result, "package main") {
 				t.Error("Expected formatted result to start with package declaration")
-			}
-		})
-	}
-}
-
-func TestSerializer_truncateText(t *testing.T) {
-	serializer := NewSerializer()
-
-	testCases := []struct {
-		name     string
-		text     string
-		expected string
-	}{
-		{
-			name:     "Short text",
-			text:     "Hello",
-			expected: "Hello",
-		},
-		{
-			name:     "Long text",
-			text:     strings.Repeat("a", 100),
-			expected: strings.Repeat("a", 77) + "...",
-		},
-		{
-			name:     "Text with newlines",
-			text:     "Hello\nWorld\nTest",
-			expected: "Hello World Test",
-		},
-		{
-			name:     "Text with tabs and spaces",
-			text:     "Hello\t\t  World   Test",
-			expected: "Hello World Test",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			result := serializer.truncateText(tc.text)
-			if result != tc.expected {
-				t.Errorf("Expected truncateText result '%s', got '%s'", tc.expected, result)
 			}
 		})
 	}
@@ -863,19 +765,6 @@ func TestApplyChanges_NewFileGetsRequestedMode(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o755 {
 		t.Errorf("mode = %v, err %v, want 0755", info, err)
-	}
-}
-
-func TestSerializer_PreviewChanges_CarriedFileIsSummarised(t *testing.T) {
-	got, err := NewSerializer().PreviewChanges([]refactorTypes.Change{
-		{File: "/x/blob.bin", NewText: "\x00\xff\xfe", Mode: 0o644, Relocation: true, Description: "Move file"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.Contains(got, "file moved (3 bytes)") || strings.ContainsRune(got, 0) {
-		t.Errorf("preview should summarise the binary file:\n%q", got)
 	}
 }
 

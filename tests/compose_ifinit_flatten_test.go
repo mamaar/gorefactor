@@ -66,7 +66,7 @@ func TestComposeIfInitThenFlatten(t *testing.T) {
 
 		result := call("fix_deep_if_else_chains", map[string]any{})
 
-		// The MCP server runs with SkipCompilation, and the serializer writes
+		// The engine does not compile what it writes, and the serializer writes
 		// its output even when gofmt rejects it, so a green assertion on the
 		// text proves nothing about the code being valid Go. Build it.
 		mustBuild(t, dir)

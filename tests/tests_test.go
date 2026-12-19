@@ -24,9 +24,9 @@ import (
 func TestRenameSymbol(t *testing.T) {
 	tmpDir := copyFixture(t, "rename_symbol")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.RenameSymbol(ws, types.RenameSymbolRequest{
+	plan, err := eng.RenameSymbolAcrossConfigs(types.RenameSymbolRequest{
 		SymbolName: "Add",
 		NewName:    "Sum",
 		Scope:      types.WorkspaceScope,
@@ -46,9 +46,9 @@ func TestRenameSymbol(t *testing.T) {
 func TestRenameMethod(t *testing.T) {
 	tmpDir := copyFixture(t, "rename_method")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.RenameMethod(ws, types.RenameMethodRequest{
+	plan, err := eng.RenameMethodAcrossConfigs(types.RenameMethodRequest{
 		TypeName:      "Calculator",
 		MethodName:    "Add",
 		NewMethodName: "Plus",
@@ -68,9 +68,9 @@ func TestRenameMethod(t *testing.T) {
 func TestRenameField(t *testing.T) {
 	tmpDir := copyFixture(t, "rename_field")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.RenameField(ws, types.RenameFieldRequest{
+	plan, err := eng.RenameFieldAcrossConfigs(types.RenameFieldRequest{
 		TypeName:     "User",
 		FieldName:    "Name",
 		NewFieldName: "FullName",
@@ -113,9 +113,9 @@ func TestRenamePackage(t *testing.T) {
 func TestMoveSymbol(t *testing.T) {
 	tmpDir := copyFixture(t, "move_symbol")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.MoveSymbol(ws, types.MoveSymbolRequest{
+	plan, err := eng.MoveSymbolAcrossConfigs(types.MoveSymbolRequest{
 		SymbolName:  "Multiply",
 		FromPackage: tmpDir,
 		ToPackage:   filepath.Join(tmpDir, "pkg", "target"),
@@ -232,9 +232,9 @@ func TestExtractVariable(t *testing.T) {
 func TestInlineFunction(t *testing.T) {
 	tmpDir := copyFixture(t, "inline_function")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.InlineFunction(ws, types.InlineFunctionRequest{
+	plan, err := eng.InlineFunctionAcrossConfigs(types.InlineFunctionRequest{
 		FunctionName: "double",
 		SourceFile:   filepath.Join(tmpDir, "helper.go"),
 		TargetFiles:  []string{filepath.Join(tmpDir, "main.go")},
@@ -254,9 +254,9 @@ func TestInlineFunction(t *testing.T) {
 func TestInlineMethod(t *testing.T) {
 	tmpDir := copyFixture(t, "inline_method")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.InlineMethod(ws, types.InlineMethodRequest{
+	plan, err := eng.InlineMethodAcrossConfigs(types.InlineMethodRequest{
 		MethodName:   "Square",
 		SourceStruct: "Math",
 		TargetFile:   filepath.Join(tmpDir, "main.go"),
@@ -345,9 +345,9 @@ func TestChangeSignature(t *testing.T) {
 func TestAddReturn(t *testing.T) {
 	tmpDir := copyFixture(t, "add_return")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ChangeSignature(ws, refactor.ChangeSignatureRequest{
+	plan, err := eng.ChangeSignatureAcrossConfigs(refactor.ChangeSignatureRequest{
 		FunctionName: "GetConfig",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 		// Bug 1 regression: NewParams is nil — the engine must preserve existing params.
@@ -415,9 +415,9 @@ func TestAddContextParameter(t *testing.T) {
 func TestThreadContext_Chain(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_chain")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "c",
 		SourceFile:   filepath.Join(tmpDir, "c.go"),
 	})
@@ -436,9 +436,9 @@ func TestThreadContext_Chain(t *testing.T) {
 func TestThreadContext_Stops(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_stops")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "Do",
 		SourceFile:   filepath.Join(tmpDir, "target", "target.go"),
 	})
@@ -457,9 +457,9 @@ func TestThreadContext_Stops(t *testing.T) {
 func TestThreadContext_StopsAtWrapperKeepingGeneratedBridgeUntouched(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_generated")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "MapSearch",
 		SourceFile:   filepath.Join(tmpDir, "search", "search.go"),
 		StopAt:       []string{"NativeBridgeWrapper.MapSearch"},
@@ -495,9 +495,9 @@ func TestThreadContext_StopsAtWrapperKeepingGeneratedBridgeUntouched(t *testing.
 func TestThreadContext_Interface(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_interface")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "MemStore.Save",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -516,9 +516,9 @@ func TestThreadContext_Interface(t *testing.T) {
 func TestThreadContext_TestRoots(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_test_roots")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "Seed",
 		SourceFile:   filepath.Join(tmpDir, "lib.go"),
 	})
@@ -537,9 +537,9 @@ func TestThreadContext_TestRoots(t *testing.T) {
 func TestThreadContext_Roots(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_roots")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "seed",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -558,9 +558,9 @@ func TestThreadContext_Roots(t *testing.T) {
 func TestThreadContext_FakeRoot(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_fake_root")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "target",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -579,9 +579,9 @@ func TestThreadContext_FakeRoot(t *testing.T) {
 func TestThreadContext_Nested(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_nested")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "Helper",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -600,9 +600,9 @@ func TestThreadContext_Nested(t *testing.T) {
 func TestThreadContext_Generics(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_generics")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "Seed",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -625,14 +625,14 @@ func TestThreadContext_Generics(t *testing.T) {
 func TestThreadContext_AbortsOnValueUse(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_value_use")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
 	before, err := os.ReadFile(filepath.Join(tmpDir, "main.go"))
 	if err != nil {
 		t.Fatalf("reading fixture before ThreadContext: %v", err)
 	}
 
-	_, err = eng.ThreadContext(ws, types.ThreadContextRequest{
+	_, err = eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "Seed",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -662,14 +662,14 @@ func TestThreadContext_AbortsOnValueUse(t *testing.T) {
 func TestThreadContext_AbortsOnExternalInterface(t *testing.T) {
 	tmpDir := copyFixture(t, "thread_context_external_iface")
 	eng := createEngine(t)
-	ws := loadWorkspace(t, eng, tmpDir)
+	loadWorkspace(t, eng, tmpDir)
 
 	before, err := os.ReadFile(filepath.Join(tmpDir, "main.go"))
 	if err != nil {
 		t.Fatalf("reading fixture before ThreadContext: %v", err)
 	}
 
-	_, err = eng.ThreadContext(ws, types.ThreadContextRequest{
+	_, err = eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "H.ServeHTTP",
 		SourceFile:   filepath.Join(tmpDir, "main.go"),
 	})
@@ -692,8 +692,7 @@ func TestThreadContext_AbortsOnExternalInterface(t *testing.T) {
 }
 
 // TestThreadContext_Compiles is the highest-value test in this file:
-// createEngine sets SkipCompilation: true, so every golden test above
-// compares text but never proves the result actually compiles. This test
+// every golden test above compares text but never proves the result actually compiles. This test
 // applies the refactor for a representative sample of fixtures and then
 // runs `go build ./...` and `go vet ./...` in the temp module directory —
 // two independent, non-engine checks that the rendered output is real,
@@ -715,9 +714,9 @@ func TestThreadContext_Compiles(t *testing.T) {
 		t.Run(tc.fixture, func(t *testing.T) {
 			tmpDir := copyFixture(t, tc.fixture)
 			eng := createEngine(t)
-			ws := loadWorkspace(t, eng, tmpDir)
+			loadWorkspace(t, eng, tmpDir)
 
-			plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+			plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 				FunctionName: tc.functionName,
 				SourceFile:   filepath.Join(tmpDir, tc.sourceRel),
 			})
@@ -872,8 +871,7 @@ func TestFixIfInitSkip(t *testing.T) {
 }
 
 // TestFixIfInit_Compiles is the ifinit analogue of
-// TestThreadContext_Compiles: createEngine sets SkipCompilation: true, so
-// every golden test above compares text but never proves the result
+// TestThreadContext_Compiles: every golden test above compares text but never proves the result
 // actually compiles. This test applies the ifinit fix for every ifinit
 // fixture and then runs `go build ./...` in the temp module directory —
 // an independent, non-engine check that the rendered output is real,

@@ -117,7 +117,7 @@ type RenameFieldRequest struct {
 // through every call chain in the workspace that reaches FunctionName. Unlike
 // ChangeSignatureRequest, this carries no CachedIndex: the engine call always
 // type-checks the whole workspace and hands the operation its own parser
-// (see DefaultEngine.ThreadContext), so the operation builds a fresh,
+// (see DefaultEngine.ThreadContextAcrossConfigs), so the operation builds a fresh,
 // post-type-check reference index itself rather than reusing one that might
 // predate type-checking.
 type ThreadContextRequest struct {

@@ -13,9 +13,7 @@ import (
 )
 
 // writeThreadContextWorkspace writes files under a temp module directory,
-// without type-checking or loading a workspace — the caller decides how to
-// load it, since the two engine-level tests below need different
-// EngineConfig.SkipCompilation values.
+// without type-checking or loading a workspace.
 func writeThreadContextWorkspace(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,11 +45,6 @@ func writeThreadContextWorkspace(t *testing.T, files map[string]string) string {
 // proves a ThreadContext plan can be applied through the *engine* (not just
 // built and rendered in memory, as thread_context_test.go and
 // thread_context_render_test.go do) and that the result actually compiles.
-// SkipCompilation is deliberately false here — createEngine in
-// tests/helpers_test.go always sets it true, which would make this test pass
-// even if the rendered output were broken Go — and an explicit `go build
-// ./...` is run afterward as a second, independent proof that does not rely
-// on the engine's own compilation check.
 func TestThreadContext_EngineExecutePlanCompiles(t *testing.T) {
 	dir := writeThreadContextWorkspace(t, map[string]string{
 		"foo/lib.go": `package foo
@@ -79,14 +72,14 @@ func main() {
 	})
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	eng := CreateEngineWithConfig(&EngineConfig{SkipCompilation: false, AllowBreaking: true}, logger)
+	eng := CreateEngineWithConfig(&EngineConfig{AllowBreaking: true}, logger)
 
-	ws, err := eng.LoadWorkspace(dir)
+	_, err := eng.LoadWorkspace(dir)
 	if err != nil {
 		t.Fatalf("LoadWorkspace: %v", err)
 	}
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "Process",
 		SourceFile:   "foo/lib.go",
 	})
@@ -98,15 +91,11 @@ func main() {
 		t.Fatalf("expected ThreadContext to produce changes, got none")
 	}
 
-	// ExecutePlan itself checks compilation per affected directory because
-	// SkipCompilation is false; a failure here already proves the point.
 	err = eng.ExecutePlan(plan)
 	if err != nil {
 		t.Fatalf("ExecutePlan: %v", err)
 	}
 
-	// Second, independent proof: build the whole module from its root. This
-	// does not depend on the engine's own validateCompilation logic at all.
 	cmd := exec.Command("go", "build", "./...")
 
 	cmd.Dir = dir
@@ -146,14 +135,14 @@ func main() { target() }
 	})
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	eng := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true}, logger)
+	eng := CreateEngineWithConfig(&EngineConfig{AllowBreaking: true}, logger)
 
-	ws, err := eng.LoadWorkspace(dir)
+	_, err := eng.LoadWorkspace(dir)
 	if err != nil {
 		t.Fatalf("LoadWorkspace: %v", err)
 	}
 
-	plan, err := eng.ThreadContext(ws, types.ThreadContextRequest{
+	plan, err := eng.ThreadContextAcrossConfigs(types.ThreadContextRequest{
 		FunctionName: "target",
 		SourceFile:   "main.go",
 	})

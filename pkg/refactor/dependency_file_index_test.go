@@ -52,12 +52,12 @@ func TestAnalyzeDependencies_SuggestsDotImportedSymbolOnUntypeCheckedWorkspace(t
 		"b/b.go":     "package b\n\nimport \"example.com/extracttest/src\"\n\nfunc B() int { return src.Shared() }\n",
 	})
 
-	plan, err := eng.AnalyzeDependencies(ws, types.AnalyzeDependenciesRequest{Workspace: ws.RootPath, SuggestMoves: true})
+	report, err := eng.AnalyzeDependenciesAcrossConfigs(types.AnalyzeDependenciesRequest{Workspace: ws.RootPath, SuggestMoves: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	moves := plan.Impact.SuggestedMoves
+	moves := report.Plan.Impact.SuggestedMoves
 	if len(moves) != 1 || moves[0].Symbol != "Shared" || len(moves[0].ReferencingPackages) != 2 {
 		t.Errorf("suggested moves = %+v, want Shared referenced by two packages", moves)
 	}

@@ -211,7 +211,7 @@ func TestFixSwitchableIfChains_RefusalsAreReported(t *testing.T) {
 }
 
 // TestFixSwitchableIfChains_ModuleStillCompiles is the single most valuable
-// test in this file: the golden suite runs with SkipCompilation, so the
+// test in this file: the engine does not compile what it writes, so the
 // serializer will happily write a switch statement that does not compile. Only
 // an actual build catches that.
 func TestFixSwitchableIfChains_ModuleStillCompiles(t *testing.T) {

@@ -38,8 +38,7 @@ type MCPServer struct {
 // NewMCPServer creates a new MCPServer with the given logger.
 func NewMCPServer(logger *slog.Logger) *MCPServer {
 	eng := refactor.CreateEngineWithConfig(&refactor.EngineConfig{
-		SkipCompilation: true,
-		AllowBreaking:   true,
+		AllowBreaking: true,
 	}, logger)
 
 	return &MCPServer{

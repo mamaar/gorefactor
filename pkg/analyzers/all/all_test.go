@@ -49,7 +49,7 @@ func TestRunnerAndStandardDriverAgreeOnThisRepo(t *testing.T) {
 func runnerFindings(t *testing.T, root string) map[string]bool {
 	t.Helper()
 
-	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{SkipCompilation: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(root)
 	if err != nil {

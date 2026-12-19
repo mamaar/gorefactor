@@ -8,32 +8,6 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-func TestRenameMethodAcrossConfigs_SingleConfigPlanEqualsSingleWorkspacePlan(t *testing.T) {
-	eng, _ := loadConfigsEngine(t, map[string]string{
-		"p/t.go":   "package p\n\ntype T struct{}\n\nfunc (T) M() {}\n",
-		"p/use.go": "package p\n\nfunc Use(t T) { t.M() }\n",
-	})
-	req := types.RenameMethodRequest{TypeName: "T", MethodName: "M", NewMethodName: "N"}
-
-	want, err := eng.RenameMethod(eng.WorkspaceSet().Primary().Workspace, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := eng.RenameMethodAcrossConfigs(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(sortedChanges(got), sortedChanges(want)) {
-		t.Errorf("changes differ:\n got %+v\nwant %+v", sortedChanges(got), sortedChanges(want))
-	}
-
-	if len(got.Coverage.Configs) > 1 {
-		t.Errorf("configs = %v, want a single configuration", got.Coverage.Configs)
-	}
-}
-
 func TestRenameMethodPlanner_LinkedSupersetKeepsPlan(t *testing.T) {
 	eng, _ := loadConfigsEngine(t, map[string]string{
 		"p/t_default.go": "//go:build !tagx\n\npackage p\n\ntype T struct{}\n\nfunc (T) M() {}\n",

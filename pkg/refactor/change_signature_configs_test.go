@@ -24,38 +24,6 @@ func addMRequest(file string) ChangeSignatureRequest {
 	}
 }
 
-func TestChangeSignatureAcrossConfigs_SingleConfigPlanEqualsSingleWorkspacePlan(t *testing.T) {
-	files := map[string]string{
-		"p/f.go":   "package p\n\nfunc f(n int) int { return n }\n",
-		"p/use.go": "package p\n\nfunc Use() int { return f(1) }\n",
-	}
-	eng, dir := loadConfigsEngine(t, files)
-	req := addMRequest(dir + "/p/f.go")
-	ws := eng.WorkspaceSet().Primary().Workspace
-
-	want, err := eng.ChangeSignature(ws, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := eng.ChangeSignatureAcrossConfigs(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !slices.Equal(sortedChanges(got), sortedChanges(want)) {
-		t.Errorf("changes differ:\n got %+v\nwant %+v", sortedChanges(got), sortedChanges(want))
-	}
-
-	if !slices.Equal(got.AffectedFiles, want.AffectedFiles) {
-		t.Errorf("affected files = %v, want %v", got.AffectedFiles, want.AffectedFiles)
-	}
-
-	if len(got.Coverage.Configs) > 1 {
-		t.Errorf("configs = %v, want a single configuration", got.Coverage.Configs)
-	}
-}
-
 func TestChangeSignaturePlanner_LinkedSupersetKeepsPlanAndDoesNotDoubleTheParameter(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, map[string]string{
 		"p/f_default.go": csDefault,

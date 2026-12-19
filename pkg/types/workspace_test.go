@@ -62,7 +62,6 @@ func TestFile(t *testing.T) {
 		Path:            "/test/file.go",
 		AST:             astFile,
 		OriginalContent: []byte("package test\n"),
-		Modifications:   make([]Modification, 0),
 	}
 
 	if file.Path != "/test/file.go" {
@@ -75,10 +74,6 @@ func TestFile(t *testing.T) {
 
 	if string(file.OriginalContent) != "package test\n" {
 		t.Errorf("Expected OriginalContent to be 'package test\\n', got '%s'", string(file.OriginalContent))
-	}
-
-	if len(file.Modifications) != 0 {
-		t.Errorf("Expected 0 modifications, got %d", len(file.Modifications))
 	}
 }
 
@@ -95,51 +90,6 @@ func TestModule(t *testing.T) {
 
 	if module.Version != "v1.0.0" {
 		t.Errorf("Expected Version to be 'v1.0.0', got '%s'", module.Version)
-	}
-}
-
-func TestModification(t *testing.T) {
-	mod := Modification{
-		Start:   10,
-		End:     20,
-		NewText: "replacement text",
-		Type:    Replace,
-	}
-
-	if mod.Start != 10 {
-		t.Errorf("Expected Start to be 10, got %d", mod.Start)
-	}
-
-	if mod.End != 20 {
-		t.Errorf("Expected End to be 20, got %d", mod.End)
-	}
-
-	if mod.NewText != "replacement text" {
-		t.Errorf("Expected NewText to be 'replacement text', got '%s'", mod.NewText)
-	}
-
-	if mod.Type != Replace {
-		t.Errorf("Expected Type to be Replace, got %v", mod.Type)
-	}
-}
-
-func TestModificationType(t *testing.T) {
-	testCases := []struct {
-		name     string
-		modType  ModificationType
-		expected ModificationType
-	}{
-		{"Insert", Insert, 0},
-		{"Delete", Delete, 1},
-		{"Replace", Replace, 2},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.modType != tc.expected {
-				t.Errorf("Expected %s to be %d, got %d", tc.name, tc.expected, tc.modType)
-			}
-		})
 	}
 }
 

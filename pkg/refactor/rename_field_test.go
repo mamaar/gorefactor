@@ -32,7 +32,7 @@ func writeRenameFieldWorkspace(t *testing.T, files map[string]string) (*DefaultE
 		}
 	}
 
-	engine := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := CreateEngineWithConfig(&EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)
 	if err != nil {
@@ -66,7 +66,7 @@ func Run() string {
 `,
 	})
 
-	plan, err := engine.RenameField(ws, types.RenameFieldRequest{
+	plan, err := engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
 		TypeName:     "User",
 		FieldName:    "Name",
 		NewFieldName: "FullName",
@@ -110,7 +110,7 @@ func Run() string {
 }
 
 func TestRenameField_EmbeddedFieldError(t *testing.T) {
-	engine, ws := writeRenameFieldWorkspace(t, map[string]string{
+	engine, _ := writeRenameFieldWorkspace(t, map[string]string{
 		"foo/user.go": `package foo
 
 type Base struct {
@@ -124,7 +124,7 @@ type User struct {
 `,
 	})
 
-	_, err := engine.RenameField(ws, types.RenameFieldRequest{
+	_, err := engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
 		TypeName:     "User",
 		FieldName:    "Base",
 		NewFieldName: "Embedded",
@@ -139,7 +139,7 @@ type User struct {
 }
 
 func TestRenameField_CollisionWithExistingField(t *testing.T) {
-	engine, ws := writeRenameFieldWorkspace(t, map[string]string{
+	engine, _ := writeRenameFieldWorkspace(t, map[string]string{
 		"foo/user.go": `package foo
 
 type User struct {
@@ -149,7 +149,7 @@ type User struct {
 `,
 	})
 
-	_, err := engine.RenameField(ws, types.RenameFieldRequest{
+	_, err := engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
 		TypeName:     "User",
 		FieldName:    "Name",
 		NewFieldName: "FullName",
@@ -164,7 +164,7 @@ type User struct {
 }
 
 func TestRenameField_CollisionWithMethod(t *testing.T) {
-	engine, ws := writeRenameFieldWorkspace(t, map[string]string{
+	engine, _ := writeRenameFieldWorkspace(t, map[string]string{
 		"foo/user.go": `package foo
 
 type User struct {
@@ -177,7 +177,7 @@ func (u User) FullName() string {
 `,
 	})
 
-	_, err := engine.RenameField(ws, types.RenameFieldRequest{
+	_, err := engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
 		TypeName:     "User",
 		FieldName:    "Name",
 		NewFieldName: "FullName",
@@ -192,7 +192,7 @@ func (u User) FullName() string {
 }
 
 func TestRenameField_TypeNotFound(t *testing.T) {
-	engine, ws := writeRenameFieldWorkspace(t, map[string]string{
+	engine, _ := writeRenameFieldWorkspace(t, map[string]string{
 		"foo/user.go": `package foo
 
 type User struct {
@@ -201,7 +201,7 @@ type User struct {
 `,
 	})
 
-	_, err := engine.RenameField(ws, types.RenameFieldRequest{
+	_, err := engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
 		TypeName:     "Ghost",
 		FieldName:    "Name",
 		NewFieldName: "FullName",

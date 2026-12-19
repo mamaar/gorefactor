@@ -14,9 +14,7 @@ import (
 
 // writeVerifyTypesWorkspace writes files under a temp module directory and
 // loads a workspace through the engine, mirroring writeRenameFieldWorkspace
-// in rename_field_test.go. SkipCompilation is true because VerifyPlanTypesWithImporter
-// is the thing under test here, not the engine's own (disk-based,
-// destructive) compilation check.
+// in rename_field_test.go.
 func writeVerifyTypesWorkspace(t *testing.T, files map[string]string) *types.Workspace {
 	t.Helper()
 	dir := t.TempDir()
@@ -40,7 +38,7 @@ func writeVerifyTypesWorkspace(t *testing.T, files map[string]string) *types.Wor
 		}
 	}
 
-	engine := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := CreateEngineWithConfig(&EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)
 	if err != nil {
@@ -510,7 +508,7 @@ func main() {
 		}
 	}
 
-	engine := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, BuildConfig: &cfg}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := CreateEngineWithConfig(&EngineConfig{BuildConfig: &cfg}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)
 	if err != nil {

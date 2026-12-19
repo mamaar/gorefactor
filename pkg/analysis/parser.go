@@ -183,7 +183,6 @@ func (p *GoParser) addSource(pkg *types.Package, src *SourceFile) {
 		Package:         pkg,
 		AST:             src.AST,
 		OriginalContent: src.Content,
-		Modifications:   make([]types.Modification, 0),
 		Generated:       src.Generated,
 	}
 	if strings.HasSuffix(src.Name, "_test.go") {

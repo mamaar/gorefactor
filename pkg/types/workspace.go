@@ -97,7 +97,6 @@ type File struct {
 	Package         *Package
 	AST             *ast.File
 	OriginalContent []byte
-	Modifications   []Modification
 	Generated       bool // carries a Go generated-code header
 }
 
@@ -107,22 +106,6 @@ type Module struct {
 	Version string
 	GoMod   string // Contents of go.mod
 }
-
-// Modification tracks changes to be made to a file
-type Modification struct {
-	Start   int    // Byte offset start
-	End     int    // Byte offset end
-	NewText string // Replacement text
-	Type    ModificationType
-}
-
-type ModificationType int
-
-const (
-	Insert ModificationType = iota
-	Delete
-	Replace
-)
 
 // DependencyGraph represents package dependencies. Keys are always
 // filesystem paths.

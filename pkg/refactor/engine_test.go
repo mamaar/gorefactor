@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -40,41 +39,6 @@ func TestDefaultEngine_ValidateRefactoring(t *testing.T) {
 	err = engine.ValidateRefactoring(plan)
 	if err != nil {
 		t.Errorf("Expected no error with valid plan, got %v", err)
-	}
-}
-
-func TestDefaultEngine_PreviewPlan(t *testing.T) {
-	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	plan := &types.RefactoringPlan{
-		Changes: []types.Change{
-			{
-				File:        "test.go",
-				Start:       10,
-				End:         20,
-				OldText:     "old",
-				NewText:     "new",
-				Description: "test change",
-			},
-		},
-	}
-
-	preview, err := engine.PreviewPlan(plan)
-	if err != nil {
-		t.Errorf("Expected no error, got %v", err)
-	}
-
-	// Check that preview contains expected information from the new detailed format
-	if !strings.Contains(preview, "Preview of 1 changes") {
-		t.Error("Expected preview to mention 1 change")
-	}
-
-	if !strings.Contains(preview, "test.go") {
-		t.Error("Expected preview to mention test.go")
-	}
-
-	if !strings.Contains(preview, "test change") {
-		t.Error("Expected preview to mention change description")
 	}
 }
 
@@ -193,7 +157,7 @@ func TestDefaultEngine_ExecutePlan_RefusesGeneratedFileDespiteAllowBreaking(t *t
 		t.Fatal(err)
 	}
 
-	engine := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true},
+	engine := CreateEngineWithConfig(&EngineConfig{AllowBreaking: true},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	err = engine.ExecutePlan(&types.RefactoringPlan{

@@ -504,6 +504,8 @@ func applyExtractConstant(t *testing.T, e *DefaultEngine, ws *types.Workspace, d
 		t.Fatalf("ExecutePlan: %v", err)
 	}
 
+	vetBuilds(t, dir, nil)
+
 	out := map[string]string{}
 
 	entries, _ := os.ReadDir(dir)

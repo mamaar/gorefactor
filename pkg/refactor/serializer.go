@@ -340,69 +340,6 @@ func pruneEmptyDirs(dir string) {
 	}
 }
 
-// PreviewChanges generates a preview of what changes would be applied
-func (s *Serializer) PreviewChanges(changes []refactorTypes.Change) (string, error) {
-	if len(changes) == 0 {
-		return "No changes to preview", nil
-	}
-
-	var preview strings.Builder
-
-	// Group changes by file for better organization
-	fileChanges := make(map[string][]refactorTypes.Change)
-	for _, change := range changes {
-		fileChanges[change.File] = append(fileChanges[change.File], change)
-	}
-
-	// Sort files for consistent output
-	var files []string
-	for file := range fileChanges {
-		files = append(files, file)
-	}
-
-	sort.Strings(files)
-
-	fmt.Fprintf(&preview, "Preview of %d changes across %d files:\n\n", len(changes), len(files))
-
-	for _, file := range files {
-		changesForFile := fileChanges[file]
-		fmt.Fprintf(&preview, "File: %s\n", file)
-		preview.WriteString(strings.Repeat("-", len(file)+6) + "\n")
-
-		// Sort changes by position for logical order
-		sort.Slice(changesForFile, func(i, j int) bool {
-			return changesForFile[i].Start < changesForFile[j].Start
-		})
-
-		for i, change := range changesForFile {
-			fmt.Fprintf(&preview, "%d. %s\n", i+1, change.Description)
-
-			if change.Delete {
-				preview.WriteString("   Action: delete file\n\n")
-				continue
-			}
-
-			fmt.Fprintf(&preview, "   Position: %d-%d\n", change.Start, change.End)
-
-			if change.OldText != "" {
-				fmt.Fprintf(&preview, "   - %s\n", s.truncateText(change.OldText))
-			}
-
-			if change.Carried() {
-				fmt.Fprintf(&preview, "   + file moved (%d bytes)\n", len(change.NewText))
-			} else if change.NewText != "" {
-				fmt.Fprintf(&preview, "   + %s\n", s.truncateText(change.NewText))
-			}
-
-			preview.WriteString("\n")
-		}
-
-		preview.WriteString("\n")
-	}
-
-	return preview.String(), nil
-}
-
 // ApplyChangesToContent applies changes (already known to target the same
 // logical file) to in-memory content and returns the result, without
 // touching disk. It sorts changes into descending Start order and validates
@@ -539,26 +476,4 @@ func (s *Serializer) formatGoCode(code string) (string, error) {
 	}
 
 	return string(formatted), nil
-}
-
-// truncateText truncates text for display in previews
-func (s *Serializer) truncateText(text string) string {
-	const length = 80
-
-	// Replace newlines with spaces for single-line display
-	text = strings.ReplaceAll(text, "\n", " ")
-	text = strings.ReplaceAll(text, "\t", " ")
-
-	// Collapse multiple spaces
-	for strings.Contains(text, "  ") {
-		text = strings.ReplaceAll(text, "  ", " ")
-	}
-
-	text = strings.TrimSpace(text)
-
-	if len(text) <= length {
-		return text
-	}
-
-	return text[:length-3] + "..."
 }

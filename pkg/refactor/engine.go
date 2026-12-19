@@ -8,8 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -31,18 +29,14 @@ type DefaultEngine struct {
 
 // EngineConfig contains configuration options for the refactoring engine
 type EngineConfig struct {
-	SkipCompilation bool
-	AllowBreaking   bool
+	AllowBreaking bool
 	// BuildConfig overrides the parser's host build configuration when set.
 	BuildConfig *analysis.BuildConfig
 }
 
 // DefaultConfig returns the default engine configuration
 func DefaultConfig() *EngineConfig {
-	return &EngineConfig{
-		SkipCompilation: false,
-		AllowBreaking:   false,
-	}
+	return &EngineConfig{}
 }
 
 func CreateEngineWithConfig(config *EngineConfig, logger *slog.Logger) *DefaultEngine {
@@ -127,56 +121,7 @@ func (e *DefaultEngine) LoadWorkspace(path string) (*types.Workspace, error) {
 	return workspace, nil
 }
 
-// SaveWorkspace saves all changes in the workspace to disk
-func (e *DefaultEngine) SaveWorkspace(ws *types.Workspace) error {
-	var allChanges []types.Change
-
-	// Collect all pending changes from all files
-	for _, pkg := range ws.Packages {
-		for _, file := range pkg.Files {
-			if len(file.Modifications) > 0 {
-				changes := e.modificationsToChanges(file.Modifications, file.Path)
-				allChanges = append(allChanges, changes...)
-			}
-		}
-	}
-
-	if len(allChanges) == 0 {
-		return nil // No changes to save
-	}
-
-	// Apply all changes
-	return e.serializer.ApplyChanges(allChanges)
-}
-
-// MoveSymbol implements symbol moving between packages
-func (e *DefaultEngine) MoveSymbol(ws *types.Workspace, req types.MoveSymbolRequest) (*types.RefactoringPlan, error) {
-	// Apply sensible defaults
-	req.CreateTarget = true
-	req.UpdateTests = true
-
-	operation := &MoveSymbolOperation{Request: req}
-
-	e.EnsureTypeChecked(ws)
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("move operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate move plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// MoveSymbolAcrossConfigs moves a symbol like MoveSymbol and checks the plan
+// MoveSymbolAcrossConfigs moves a symbol and checks the plan
 // under every build configuration covering the workspace. It refuses when a
 // configuration declares the symbol elsewhere or not at all, references it
 // where the plan rewrites nothing, has the name taken in the target package,
@@ -188,28 +133,7 @@ func (e *DefaultEngine) MoveSymbolAcrossConfigs(req types.MoveSymbolRequest) (*t
 	return e.planAcrossConfigs(&moveSymbolPlanner{req: req})
 }
 
-// RenameSymbol implements symbol renaming
-func (e *DefaultEngine) RenameSymbol(ws *types.Workspace, req types.RenameSymbolRequest) (*types.RefactoringPlan, error) {
-	operation := &RenameSymbolOperation{Request: req}
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("rename operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate rename plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// RenameSymbolAcrossConfigs renames a symbol like RenameSymbol, under every
+// RenameSymbolAcrossConfigs renames a symbol, under every
 // build configuration covering the workspace, and returns one merged plan. A
 // declaration with the same key as a renamed one is renamed under every
 // configuration that declares it, and the new name must be free under each.
@@ -248,32 +172,7 @@ func (e *DefaultEngine) RenamePackage(ws *types.Workspace, req types.RenamePacka
 	return plan, nil
 }
 
-// RenameMethod implements renaming methods on specific types (structs or interfaces)
-func (e *DefaultEngine) RenameMethod(ws *types.Workspace, req types.RenameMethodRequest) (*types.RefactoringPlan, error) {
-	// Method references resolve by go/types object identity, which needs a
-	// type-checked workspace.
-	e.EnsureTypeChecked(ws)
-
-	operation := &RenameMethodOperation{Request: req}
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("rename method operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate rename method plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// RenameMethodAcrossConfigs renames a method like RenameMethod, under every
+// RenameMethodAcrossConfigs renames a method, under every
 // build configuration covering the workspace, and returns one merged plan. A
 // method with the same key as a renamed one is renamed under every
 // configuration that declares it, and the new name must be free under each.
@@ -281,39 +180,7 @@ func (e *DefaultEngine) RenameMethodAcrossConfigs(req types.RenameMethodRequest)
 	return e.planAcrossConfigs(&renameMethodPlanner{req: req})
 }
 
-// RenameField implements renaming a struct field on a named type
-func (e *DefaultEngine) RenameField(ws *types.Workspace, req types.RenameFieldRequest) (*types.RefactoringPlan, error) {
-	operation := &RenameFieldOperation{Request: req}
-	// The operation cannot reach EngineConfig through the Operation interface,
-	// so the engine hands it the AllowBreaking flag for the export-status check.
-	if e.config != nil {
-		operation.AllowBreaking = e.config.AllowBreaking
-	}
-
-	// Struct-field renames resolve references by go/types object identity, which
-	// requires a type-checked workspace. Type-checking is lazy (LoadWorkspace does
-	// not perform it), so ensure every package is checked before the operation
-	// builds its reference index — otherwise FindMemberReferences fails closed.
-	e.EnsureTypeChecked(ws)
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("rename field operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate rename field plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// RenameFieldAcrossConfigs renames a field like RenameField, under every build
+// RenameFieldAcrossConfigs renames a field, under every build
 // configuration covering the workspace, and returns one merged plan. A field
 // with the same key as a renamed one is renamed under every configuration that
 // declares it, and the new name must be free under each.
@@ -321,26 +188,8 @@ func (e *DefaultEngine) RenameFieldAcrossConfigs(req types.RenameFieldRequest) (
 	return e.planAcrossConfigs(&renameFieldPlanner{engine: e, req: req})
 }
 
-// ThreadContext implements transitive context.Context threading: it adds
-// `ctx context.Context` to a seed function and every caller up its call
-// chains, stopping only at a caller that already has a context in scope or at
-// a root that cannot take one.
-func (e *DefaultEngine) ThreadContext(ws *types.Workspace, req types.ThreadContextRequest) (*types.RefactoringPlan, error) {
-	stop, err := resolveStopAt([]*types.Workspace{ws}, req.StopAt)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.EntryPackage != "" || len(req.CallSitesOf) > 0 {
-		return nil, fmt.Errorf("entry_package and call_sites_of need every build configuration; use ThreadContextAcrossConfigs")
-	}
-
-	plan, _, err := e.threadContext(ws, e.parserFor(ws), nil, req, nil, stop, nil)
-
-	return plan, err
-}
-
-// ThreadContextAcrossConfigs threads context like ThreadContext, under every
+// ThreadContextAcrossConfigs adds a ctx parameter to the requested functions and
+// to every caller up to one that has a context or is a root, under every
 // build configuration covering the workspace, and returns one merged plan. A
 // function that gains ctx under one configuration gains it under all of them.
 func (e *DefaultEngine) ThreadContextAcrossConfigs(req types.ThreadContextRequest) (*types.RefactoringPlan, error) {
@@ -540,7 +389,7 @@ func (e *DefaultEngine) threadContext(
 		CachedIndex:  idx,
 	}
 	// The operation cannot reach EngineConfig through the Operation interface,
-	// so the engine hands it the AllowBreaking flag, mirroring RenameField.
+	// so the engine hands it the AllowBreaking flag.
 	if e.config != nil {
 		operation.AllowBreaking = e.config.AllowBreaking
 	}
@@ -550,7 +399,7 @@ func (e *DefaultEngine) threadContext(
 	// (LoadWorkspace does not perform it), so ensure every package is checked
 	// before the operation builds its reference index — otherwise CallSitesOf
 	// would silently find nothing and the operation would "succeed" having
-	// changed nothing. Mirrors RenameField above.
+	// changed nothing.
 	ensureTypeChecked(parser, ws)
 
 	// The operation type-checks packages itself when it needs to build its own
@@ -730,33 +579,7 @@ func (e *DefaultEngine) ExtractConstant(ws *types.Workspace, req types.ExtractCo
 	return plan, nil
 }
 
-// InlineMethod implements method call inlining
-func (e *DefaultEngine) InlineMethod(ws *types.Workspace, req types.InlineMethodRequest) (*types.RefactoringPlan, error) {
-	operation := &InlineMethodOperation{
-		MethodName:   req.MethodName,
-		SourceStruct: req.SourceStruct,
-		TargetFile:   req.TargetFile,
-		Parser:       e.parserFor(ws),
-	}
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("inline method operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate inline method plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// InlineMethodAcrossConfigs inlines a method like InlineMethod, under every
+// InlineMethodAcrossConfigs inlines a method, under every
 // build configuration covering the workspace that includes the target file,
 // and returns one merged plan. It refuses when the configurations declare the
 // method with different bodies.
@@ -800,33 +623,7 @@ func (e *DefaultEngine) InlineVariable(ws *types.Workspace, req types.InlineVari
 	return plan, nil
 }
 
-// InlineFunction implements function call inlining
-func (e *DefaultEngine) InlineFunction(ws *types.Workspace, req types.InlineFunctionRequest) (*types.RefactoringPlan, error) {
-	operation := &InlineFunctionOperation{
-		FunctionName: req.FunctionName,
-		SourceFile:   req.SourceFile,
-		TargetFiles:  req.TargetFiles,
-		Parser:       e.parserFor(ws),
-	}
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("inline function operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate inline function plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// InlineFunctionAcrossConfigs inlines a function like InlineFunction, under
+// InlineFunctionAcrossConfigs inlines a function, under
 // every build configuration covering the workspace, and returns one merged
 // plan. Without target files every non-test file of each configuration is one.
 // It refuses when the configurations declare the function with different bodies.
@@ -844,14 +641,14 @@ func (e *DefaultEngine) InlineFunctionAcrossConfigs(req types.InlineFunctionRequ
 	return plan, nil
 }
 
-// SafeDeleteBlockingReferences reports what would block a SafeDelete for req
+// SafeDeleteBlockingReferences reports what would block a SafeDeleteAcrossConfigs for req
 // under any build configuration covering the workspace, regardless of
 // req.Force and without deleting anything.
 func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest) ([]types.Blocker, error) {
 	return e.blockersAcrossConfigs(&safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}})
 }
 
-// SafeDeleteAcrossConfigs deletes a symbol like SafeDelete, under every build
+// SafeDeleteAcrossConfigs deletes a symbol, under every build
 // configuration covering the workspace, and returns one merged plan. The
 // declarations with the symbol's key are deleted under every configuration,
 // and a use of any of them under any configuration, or a mention in a file no
@@ -867,54 +664,7 @@ func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*t
 	return e.planAcrossConfigs(p)
 }
 
-// SafeDelete implements safe deletion of symbols
-func (e *DefaultEngine) SafeDelete(ws *types.Workspace, req types.SafeDeleteRequest) (*types.RefactoringPlan, error) {
-	operation := &SafeDeleteOperation{
-		SymbolName: req.Symbol,
-		SourceFile: req.SourceFile,
-		Scope:      types.WorkspaceScope,
-		Force:      req.Force,
-	}
-
-	e.EnsureTypeChecked(ws)
-
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("safe delete operation validation failed: %w", err)
-	}
-
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate safe delete plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// ChangeSignature implements changing function/method signatures
-func (e *DefaultEngine) ChangeSignature(ws *types.Workspace, req ChangeSignatureRequest) (*types.RefactoringPlan, error) {
-	operation := req.operation(e.logger)
-	e.EnsureTypeChecked(ws)
-	operation.Importer = e.Importer(ws)
-
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("change signature operation validation failed: %w", err)
-	}
-
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate change signature plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// ChangeSignatureAcrossConfigs changes a signature like ChangeSignature, under
+// ChangeSignatureAcrossConfigs changes a signature, under
 // every build configuration covering the workspace, and returns one merged
 // plan. A declaration with the same key as a changed one is changed under every
 // configuration that declares it.
@@ -1028,105 +778,12 @@ func (e *DefaultEngine) ExecutePlan(plan *types.RefactoringPlan) error {
 		if err != nil {
 			return fmt.Errorf("failed to apply changes: %w", err)
 		}
-
-		// Validate that the refactored code compiles (if not skipped)
-		if !e.shouldSkipCompilation() {
-			err := e.validateCompilation(plan.AffectedFiles)
-			if err != nil {
-				return fmt.Errorf("refactored code does not compile: %w", err)
-			}
-		}
 	}
 
 	return nil
-}
-
-// shouldSkipCompilation returns true if compilation validation should be skipped
-func (e *DefaultEngine) shouldSkipCompilation() bool {
-	return e.config != nil && e.config.SkipCompilation
-}
-
-// validateCompilation checks that the modified files still compile
-func (e *DefaultEngine) validateCompilation(affectedFiles []string) error {
-	if len(affectedFiles) == 0 {
-		return nil
-	}
-
-	// Get unique directories that need compilation checking
-	dirsToCheck := make(map[string]bool)
-
-	for _, file := range affectedFiles {
-		dir := filepath.Dir(file)
-		dirsToCheck[dir] = true
-	}
-
-	// Check compilation for each affected directory
-	for dir := range dirsToCheck {
-		err := e.checkDirectoryCompilation(dir)
-		if err != nil {
-			return fmt.Errorf("compilation failed in %s: %w", dir, err)
-		}
-	}
-
-	return nil
-}
-
-// checkDirectoryCompilation runs go build on a directory to check compilation
-func (e *DefaultEngine) checkDirectoryCompilation(dir string) error {
-	// Use go build to check compilation without creating binaries
-	cmd := exec.Command("go", "build", "-o", "/dev/null", ".")
-	cmd.Dir = dir
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("go build failed: %s", string(output))
-	}
-
-	return nil
-}
-
-// PreviewPlan generates a preview of the changes without applying them
-func (e *DefaultEngine) PreviewPlan(plan *types.RefactoringPlan) (string, error) {
-	return e.serializer.PreviewChanges(plan.Changes)
 }
 
 // Helper methods
-
-func (e *DefaultEngine) modificationsToChanges(modifications []types.Modification, filePath string) []types.Change {
-	var changes []types.Change
-
-	for _, mod := range modifications {
-		change := types.Change{
-			File:        filePath,
-			Start:       mod.Start,
-			End:         mod.End,
-			NewText:     mod.NewText,
-			Description: e.getModificationDescription(mod),
-		}
-
-		// For modifications, we need to infer the old text
-		// This would require reading the current file content
-		// For now, leaving it empty - real implementation would fill this in
-		change.OldText = ""
-
-		changes = append(changes, change)
-	}
-
-	return changes
-}
-
-func (e *DefaultEngine) getModificationDescription(mod types.Modification) string {
-	switch mod.Type {
-	case types.Insert:
-		return fmt.Sprintf("Insert text at position %d", mod.Start)
-	case types.Delete:
-		return fmt.Sprintf("Delete text from %d to %d", mod.Start, mod.End)
-	case types.Replace:
-		return fmt.Sprintf("Replace text from %d to %d", mod.Start, mod.End)
-	default:
-		return "Unknown modification"
-	}
-}
 
 // Bulk operation implementations
 
@@ -1389,30 +1046,6 @@ func (e *DefaultEngine) OrganizeByLayers(ws *types.Workspace, req types.Organize
 	plan, err := operation.Execute(ws)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate organize by layers plan: %w", err)
-	}
-
-	plan.Operations = []types.Operation{operation}
-
-	return plan, nil
-}
-
-// AnalyzeDependencies implements analyzing dependency flow
-func (e *DefaultEngine) AnalyzeDependencies(ws *types.Workspace, req types.AnalyzeDependenciesRequest) (*types.RefactoringPlan, error) {
-	operation := &AnalyzeDependenciesOperation{Request: req}
-
-	// Suggested moves match references by type information when available.
-	e.EnsureTypeChecked(ws)
-
-	// Validate the operation
-	err := operation.Validate(ws)
-	if err != nil {
-		return nil, fmt.Errorf("analyze dependencies operation validation failed: %w", err)
-	}
-
-	// Execute the operation to generate the plan
-	plan, err := operation.Execute(ws)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate analyze dependencies plan: %w", err)
 	}
 
 	plan.Operations = []types.Operation{operation}
