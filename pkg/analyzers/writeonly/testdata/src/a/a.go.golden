@@ -1,0 +1,253 @@
+package a
+
+import (
+	"strconv"
+)
+
+var sink int
+
+func pair() (int, error) { return 1, nil }
+
+func compute() int { return 1 }
+
+func two() (int, int) { return 1, 2 }
+
+func trio() (int, int, error) { return 1, 2, nil }
+
+func mapCounter() {
+	println("kept")
+}
+
+func trailingComment() {
+	println("kept")
+}
+
+func commentsAbove() {
+	// belongs to the next statement
+	// about println
+	println("kept")
+}
+
+func appended() {
+	println("kept")
+}
+
+func structFields() {
+	println("kept")
+}
+
+func chain() {
+	println("kept")
+}
+
+func multiple() {
+	_, err := strconv.Atoi("1") // want `write-only variable n: delete`
+	println(err)
+}
+
+func reused() error {
+	var err error
+	_, err = pair()
+	return err
+}
+
+func closures() {
+	go func() {}()
+	defer func() {
+	}()
+	println("kept")
+}
+
+func emptiedIf(c bool) {
+	println("kept")
+}
+
+func emptiedNestedIf(c, d bool) {
+	println("kept")
+}
+
+func varForms() {
+	var y int // want `write-only variable x: delete`
+	y = 3
+	sink = y
+	var (
+		h = 2
+	)
+	sink = h
+}
+
+func varGroup() {
+}
+
+func constantsAndConversions() {
+	println("kept")
+}
+
+func shadowed() {
+	x := 1
+	{
+	}
+	sink = x
+}
+
+func caseBody(i int) {
+	switch i {
+	case 1:
+	default:
+		println("kept")
+	}
+}
+
+func notFixable() {
+	a := compute() // want `write-only variable a, not fixable: calls compute`
+	a++
+	b := 0 // want `write-only variable b, not fixable: divides by a value that may be zero`
+	b /= sink
+	c := 0 // want `write-only variable c, not fixable: shifts by a value that may be negative`
+	c <<= sink
+	var arr [3]int
+	d := arr[sink] // want `write-only variable d, not fixable: indexes a slice, array or string`
+	d++
+	e := &sink
+	f := *e // want `write-only variable f, not fixable: dereferences a pointer`
+	f++
+	var i any
+	g := i.(int) // want `write-only variable g, not fixable: asserts a type`
+	g++
+	var j, k any
+	m := make(map[any]int) // want `write-only variable m, not fixable: uses a map with interface keys`
+	m[1]++
+	n := map[any]int{} // want `write-only variable n, not fixable: builds a map of interface keys`
+	n[1]++
+	s := []int{1, 2}
+	o := make(map[int][2]int) // want `write-only variable o, not fixable: converts a slice to an array`
+	o[0] = [2]int(s)
+	q := make(map[bool]int) // want `write-only variable q, not fixable: compares interface values`
+	q[j == k]++
+}
+
+func positions() {
+	j := 0 // want `write-only variable j, not fixable: it is written in the init or post of a for`
+	for i := 0; i < 3; j++ {
+		i++
+	}
+	k := 0 // want `write-only variable k, not fixable: it is written in a labeled statement`
+L:
+	k++
+	if sink > 0 {
+		goto L
+	}
+	l := 0 // want `write-only variable l, not fixable: removing it would leave an empty if body`
+	if compute() > 0 {
+		l++
+	}
+	p := 0 // want `write-only variable p, not fixable: removing it would leave an empty if body`
+	if sink > 0 {
+		p++
+	} else {
+		println("else")
+	}
+}
+
+func rangeVar(items []string) {
+	seen := make(map[string]int) // want `write-only variable seen, not fixable: removing it would leave it unused`
+	for _, it := range items {
+		seen[it]++
+	}
+}
+
+func integerOps(d, u uint, f float64) {
+	e := 8 // want `write-only variable e, not fixable: shifts by a value that may be negative`
+	e = e >> int(d)
+}
+
+func generics[T ~int | ~float64](x, y T) {
+	var r []T // want `write-only variable r, not fixable: stores a value other code may hold`
+	r = append(r, x)
+	var s T // want `write-only variable s, not fixable: stores a value other code may hold`
+	s += x * y
+	var z T // want `write-only variable z, not fixable: divides by a value that may be zero`
+	z = x / y
+	z++
+}
+
+func suppressed() {
+	n := 0 //nolint:writeonly // kept
+	n++
+	m := 0
+	m++ //nolint
+}
+
+func goroutines() {
+	done := make(chan bool)
+	go func() {
+		done <- true
+	}()
+	<-done
+}
+
+func outerReadOnlyByDeletedStatement() {
+	{
+	}
+}
+
+func blockComments() {
+	// two
+	println("kept")
+}
+
+func newVarsStay() int {
+	a, _ := two() // want `write-only variable b: delete`
+	return a
+}
+
+func mixedRedeclare() int {
+	a, err := pair()
+	_, c, err := trio() // want `write-only variable b: delete`
+	_ = err
+	return a + c
+}
+
+func keepsAlive(p *Object, objs []*Object, c closer) {
+	var held []*Object // want `write-only variable held, not fixable: stores a value other code may hold`
+	held = append(held, p)
+	var byName = map[string]*Object{} // want `write-only variable byName, not fixable: stores a value other code may hold`
+	byName["a"] = p
+	var files []closer // want `write-only variable files, not fixable: stores a value other code may hold`
+	files = append(files, c)
+	var all []*Object // want `write-only variable all, not fixable: stores a value other code may hold`
+	all = append(all, objs...)
+	var funcs []func() // want `write-only variable funcs, not fixable: stores a value other code may hold`
+	funcs = append(funcs, func() { println(p) })
+	var holder struct{ o *Object } // want `write-only variable holder, not fixable: stores a value other code may hold`
+	holder.o = p
+	var keyed = map[*Object]bool{} // want `write-only variable keyed, not fixable: stores a value other code may hold`
+	keyed[p] = true
+}
+
+func buildsFresh(n int) {
+}
+
+type Object struct{ n int }
+
+type closer interface{ Close() error }
+
+func moreForms(ch chan int, n int) int {
+	r := <-ch // want `write-only variable r, not fixable: receives from a channel`
+	r++
+	mk := make([]int, n) // want `write-only variable mk, not fixable: makes a value of a size that may panic`
+	mk = append(mk, 1)
+	var a int
+	a, _ = two() // want `write-only variable b: delete`
+	k := 0       // want `write-only variable k, not fixable: it is written in the init of an if`
+	if k = compute(); sink > 0 {
+		sink++
+	}
+	k++
+	m := 0 // want `write-only variable m, not fixable: it is written in the init of a switch`
+	switch m = 1; sink {
+	}
+	m++
+	return a
+}
+

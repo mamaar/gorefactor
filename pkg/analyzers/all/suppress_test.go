@@ -109,6 +109,11 @@ func deep(a, b, c bool) int {
 	}
 }
 
+func tally() {
+	n := 0
+	n++
+}
+
 func complicated(a, b, c, d bool) bool {
 	return a && b || c && d || a && c || b && d || a && d || b && c
 }

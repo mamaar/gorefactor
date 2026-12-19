@@ -28,6 +28,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/switchchain"
 	"github.com/mamaar/gorefactor/pkg/analyzers/unusedexport"
 	"github.com/mamaar/gorefactor/pkg/analyzers/unusedparam"
+	"github.com/mamaar/gorefactor/pkg/analyzers/writeonly"
 )
 
 // Analyzers is the list that the MCP server and gorefactor-lint run, and the
@@ -57,4 +58,5 @@ var Analyzers = []*analysis.Analyzer{
 	switchchain.Analyzer,
 	unusedexport.Analyzer,
 	unusedparam.Analyzer,
+	writeonly.Analyzer,
 }
