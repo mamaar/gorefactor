@@ -81,7 +81,7 @@ func (a *analyzer) readAfterBlock(obj gotypes.Object) bool {
 	w := objSet{}
 	for _, s := range a.followingStmts() {
 		w = f.stmt(s, w)
-		if terminates(s, "") {
+		if a.terminates(s, "") {
 			break
 		}
 	}
@@ -274,7 +274,7 @@ func (f *flow) ifStmt(x *ast.IfStmt, w objSet) objSet {
 	var joined []objSet
 
 	body := f.list(x.Body.List, w.clone())
-	if !terminates(x.Body, "") {
+	if !f.a.terminates(x.Body, "") {
 		joined = append(joined, body)
 	}
 
@@ -282,7 +282,7 @@ func (f *flow) ifStmt(x *ast.IfStmt, w objSet) objSet {
 		joined = append(joined, w)
 	} else {
 		other := f.stmt(x.Else, w.clone())
-		if !terminates(x.Else, "") {
+		if !f.a.terminates(x.Else, "") {
 			joined = append(joined, other)
 		}
 	}
@@ -319,7 +319,7 @@ func (f *flow) clauses(body *ast.BlockStmt, w objSet, needDefault bool) objSet {
 		switch {
 		case hasAnyBreak(list):
 			joined = append(joined, w)
-		case !alwaysTerminates(list):
+		case !f.a.alwaysTerminates(list):
 			joined = append(joined, set)
 		}
 	}

@@ -29,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/types/typeutil"
+
 	"github.com/mamaar/gorefactor/pkg/analyzers/stmtfacts"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -54,7 +56,8 @@ type Analysis struct {
 	Results []Result
 
 	// TailReturns is true when the block contains return statements bound to
-	// the enclosing function. The call site then becomes `return name(...)`.
+	// the enclosing function. The call site then becomes `return name(...)`,
+	// or `name(...)` and a bare return when that function has no results.
 	TailReturns bool
 	// EnclosingResults holds the enclosing function's result types; set only
 	// when TailReturns is true.
@@ -1241,7 +1244,7 @@ func (a *analyzer) analyzeReturns(res *Analysis) error {
 		return nil
 	}
 
-	if !alwaysTerminates(a.stmts) && a.innerSig.Results().Len() == 0 {
+	if !a.alwaysTerminates(a.stmts) && a.innerSig.Results().Len() == 0 {
 		return a.analyzeOkGuard(res)
 	}
 
@@ -1252,7 +1255,7 @@ func (a *analyzer) analyzeReturns(res *Analysis) error {
 		return refuse("block sits inside a function literal and contains `return`; its returns bind to the literal and cannot be extracted")
 	}
 
-	if !alwaysTerminates(a.stmts) {
+	if !a.alwaysTerminates(a.stmts) {
 		return a.analyzeErrGuard(res)
 	}
 
@@ -1304,23 +1307,23 @@ func (a *analyzer) hasBoundReturn() bool {
 // whether a function is missing a return), which is exactly the property
 // needed here: only a block that always terminates can be replaced by
 // `return name(...)` at the call site.
-func alwaysTerminates(stmts []ast.Stmt) bool {
+func (a *analyzer) alwaysTerminates(stmts []ast.Stmt) bool {
 	if len(stmts) == 0 {
 		return false
 	}
 
-	return terminates(stmts[len(stmts)-1], "")
+	return a.terminates(stmts[len(stmts)-1], "")
 }
 
 // terminates is alwaysTerminates for one statement, which label names if it is
 // not empty.
-func terminates(s ast.Stmt, label string) bool {
+func (a *analyzer) terminates(s ast.Stmt, label string) bool {
 	switch x := s.(type) {
 	case *ast.ReturnStmt:
 		return true
 
 	case *ast.ExprStmt:
-		return isTerminalCall(x.X)
+		return a.isTerminalCall(x.X)
 
 	case *ast.BranchStmt:
 		// goto and fallthrough transfer control unconditionally; break and
@@ -1329,28 +1332,28 @@ func terminates(s ast.Stmt, label string) bool {
 		return x.Tok == token.GOTO || x.Tok == token.FALLTHROUGH
 
 	case *ast.LabeledStmt:
-		return terminates(x.Stmt, x.Label.Name)
+		return a.terminates(x.Stmt, x.Label.Name)
 
 	case *ast.BlockStmt:
-		return alwaysTerminates(x.List)
+		return a.alwaysTerminates(x.List)
 
 	case *ast.IfStmt:
-		return x.Else != nil && terminates(x.Body, "") && terminates(x.Else, "")
+		return x.Else != nil && a.terminates(x.Body, "") && a.terminates(x.Else, "")
 
 	case *ast.ForStmt:
 		// `for {}` with no condition and no break out of it never completes.
 		return x.Cond == nil && !stmtfacts.BreaksOut(x.Body.List, label)
 
 	case *ast.SwitchStmt:
-		return terminatingClauses(x.Body, label, true)
+		return a.terminatingClauses(x.Body, label, true)
 
 	case *ast.TypeSwitchStmt:
-		return terminatingClauses(x.Body, label, true)
+		return a.terminatingClauses(x.Body, label, true)
 
 	case *ast.SelectStmt:
 		// A select with no ready case blocks forever, so unlike a switch it
 		// does not need a default clause to be terminating.
-		return terminatingClauses(x.Body, label, false)
+		return a.terminatingClauses(x.Body, label, false)
 	}
 
 	return false
@@ -1359,7 +1362,7 @@ func terminates(s ast.Stmt, label string) bool {
 // terminatingClauses reports whether every clause of a switch or select body
 // terminates. needDefault distinguishes switch (which falls through when no
 // case matches unless there is a default) from select (which blocks instead).
-func terminatingClauses(body *ast.BlockStmt, label string, needDefault bool) bool {
+func (a *analyzer) terminatingClauses(body *ast.BlockStmt, label string, needDefault bool) bool {
 	if body == nil || stmtfacts.BreaksOut(body.List, label) {
 		return false
 	}
@@ -1386,7 +1389,7 @@ func terminatingClauses(body *ast.BlockStmt, label string, needDefault bool) boo
 			return false
 		}
 
-		if !alwaysTerminates(list) {
+		if !a.alwaysTerminates(list) {
 			return false
 		}
 	}
@@ -1396,25 +1399,20 @@ func terminatingClauses(body *ast.BlockStmt, label string, needDefault bool) boo
 
 // isTerminalCall recognises calls that never return: panic, os.Exit,
 // runtime.Goexit and the log.Fatal family.
-func isTerminalCall(e ast.Expr) bool {
+func (a *analyzer) isTerminalCall(e ast.Expr) bool {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
 		return false
 	}
 
-	switch fn := call.Fun.(type) {
-	case *ast.Ident:
-		return fn.Name == "panic"
-	case *ast.SelectorExpr:
-		pkg, ok := fn.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
+	fn := typeutil.StaticCallee(a.info, call)
+	if fn == nil {
+		return stmtfacts.IsPanicCall(a.info, call)
+	}
 
-		switch pkg.Name + "." + fn.Sel.Name {
-		case "os.Exit", "runtime.Goexit", "log.Fatal", "log.Fatalf", "log.Fatalln", "log.Panic", "log.Panicf", "log.Panicln":
-			return true
-		}
+	switch fn.FullName() {
+	case "os.Exit", "runtime.Goexit", "log.Fatal", "log.Fatalf", "log.Fatalln", "log.Panic", "log.Panicf", "log.Panicln":
+		return true
 	}
 
 	return false

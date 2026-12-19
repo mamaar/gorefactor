@@ -194,6 +194,8 @@ func hoistedDecls(an *extractsig.Analysis) string {
 // callSite renders the statement(s) that replace the block.
 func callSite(an *extractsig.Analysis, callExpr string) string {
 	switch {
+	case an.TailReturns && len(an.EnclosingResults) == 0:
+		return callExpr + "\nreturn"
 	case an.TailReturns:
 		return "return " + callExpr
 	case len(an.Results) == 0 && !an.ErrGuard && !an.OkGuard:
