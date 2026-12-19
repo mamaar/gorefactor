@@ -467,13 +467,14 @@ func TestFloatComparisonIsNotFlipped(t *testing.T) {
 	}{
 		{"float operands are left alone", "float64", ""},
 		{"int operands are flipped", "int", "x >= y"},
+		{"type parameters may be floats", "T", ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			src := `package testpkg
 
-func sample(x, y ` + tt.typ + `) bool {
+func sample[T ~int | ~float64](x, y ` + tt.typ + `) bool {
 	return !(x < y)
 }
 `
@@ -614,5 +615,31 @@ func sample(a, b bool) bool {
 		if !strings.Contains(fixed, want) {
 			t.Errorf("patched source lost %q:\n%s", want, fixed)
 		}
+	}
+}
+
+func TestCommentInsideNegationBlocksTheRewrite(t *testing.T) {
+	_, texts, _ := runSrc(t, sampleSrc("return !(!a && // why a matters\n\t\t!b)"))
+	if len(texts) != 0 {
+		t.Errorf("the rewrite %q drops the comment", texts)
+	}
+}
+
+// Go parses a bare composite literal in a statement header as the block.
+func TestCompositeLiteralInHeaderStaysParenthesised(t *testing.T) {
+	tests := map[string]struct{ stmt, want string }{
+		"if header":      {"if !(x != T{1}) { println() }", "if (x == T{1}) {"},
+		"for header":     {"for !(x != T{1}) { println() }", "for (x == T{1}) {"},
+		"beside another": {"if y && !(x != T{1}) { println() }", "if y && (x == T{1}) {"},
+		"if body":        {"if y { println(!(x != T{1})) }", "println(x == T{1})"},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, _, fixed := runSrc(t, "package testpkg\n\ntype T struct{ n int }\n\nfunc sample(x T, y bool) {\n\t"+tt.stmt+"\n}\n")
+			if !strings.Contains(fixed, tt.want) {
+				t.Errorf("want %q in:\n%s", tt.want, fixed)
+			}
+		})
 	}
 }

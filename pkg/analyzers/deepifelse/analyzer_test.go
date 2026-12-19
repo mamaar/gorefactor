@@ -794,3 +794,40 @@ func f() int {
 		})
 	}
 }
+
+func TestDeepIfElse_DedentShadowingPackageVariableRefused(t *testing.T) {
+	ws := createTypeCheckedWorkspace(t, `package testpkg
+
+var x = "outer"
+
+func f(a, b bool) {
+	if a {
+		println("a")
+		return
+	} else {
+		if b {
+			println("b")
+			return
+		} else {
+			x := "inner"
+			println(x)
+		}
+	}
+	println(x)
+}
+`)
+
+	rr, err := analyzers.Run(ws, deepifelse.NewAnalyzer(deepifelse.WithMaxNesting(1), deepifelse.WithMinElseLines(1)), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, d := range rr.Diagnostics {
+		for _, fix := range d.SuggestedFixes {
+			text := string(fix.TextEdits[0].NewText)
+			if strings.Contains(text, "\n\tx := \"inner\"") {
+				t.Errorf("x now shadows the package variable the last line reads:\n%s", text)
+			}
+		}
+	}
+}

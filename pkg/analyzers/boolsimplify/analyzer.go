@@ -31,6 +31,7 @@ import (
 	"go/ast"
 	"go/token"
 	"reflect"
+	"slices"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -105,7 +106,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			w := &walker{pass: pass, cfg: cfg, content: fd.Content[file]}
+			w := &walker{pass: pass, cfg: cfg, file: file, content: fd.Content[file]}
 			w.walkFile(file)
 			results = append(results, w.results...)
 		}
@@ -117,6 +118,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 type walker struct {
 	pass    *analysis.Pass
 	cfg     config
+	file    *ast.File
 	content []byte
 	results []*Result
 }
@@ -178,13 +180,13 @@ func (w *walker) trySimplify(unary *ast.UnaryExpr, stack []ast.Node, fnName stri
 	}
 
 	original := srctext.ExprText(w.pass.Fset, w.content, unary)
-	if original == "" {
+	if original == "" || srctext.DropsComment(w.file, unary, text) {
 		return false
 	}
 
 	// Parentheses cost nothing in the negation count, so adding them here
 	// cannot invalidate the reduction test above.
-	if needsParens(prec, stack) {
+	if needsParens(prec, stack) || srctext.HasCompositeLit(unary) && inHeader(stack) {
 		text = "(" + text + ")"
 	}
 
@@ -221,6 +223,21 @@ func (w *walker) trySimplify(unary *ast.UnaryExpr, stack []ast.Node, fnName stri
 // Validator.validateCompilation treats as marking a code fragment and skips
 // syntax checking for.
 const fixMessage = "Replace negation with an equivalent expression using fewer negations"
+
+// inHeader reports whether the node on top of stack sits in the header of a
+// statement rather than in a body.
+func inHeader(stack []ast.Node) bool {
+	for _, n := range slices.Backward(stack) {
+		switch n.(type) {
+		case *ast.BlockStmt:
+			return false
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt:
+			return true
+		}
+	}
+
+	return false
+}
 
 // needsParens reports whether a replacement whose top-level operator has the
 // given precedence must be parenthesised to keep its meaning where the node on

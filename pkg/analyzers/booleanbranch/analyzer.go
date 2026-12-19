@@ -502,6 +502,10 @@ func buildRewrite(pass *analysis.Pass, content []byte, sourceExpr string, assign
 			continue
 		}
 
+		if srctext.SpansRawString(chain) {
+			return rewrite{reason: srctext.RawStringReason}
+		}
+
 		obstacle := chainObstacle(pass.TypesInfo, body, chain, details)
 		if obstacle != "" {
 			return rewrite{reason: obstacle}

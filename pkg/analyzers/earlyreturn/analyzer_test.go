@@ -1105,3 +1105,147 @@ func lineOfFirstIf(src, needle string) int {
 
 	return strings.Count(src[:idx], "\n") + 1
 }
+
+// Each rewrite would stop the code compiling or change what it does.
+func TestUnsafeRewritesAreReportedUnfixable(t *testing.T) {
+	tests := map[string]string{
+		"else declares a name the code after it reads from the package": `var x = "outer"
+
+func f(a bool) {
+	if a {
+		return
+	} else {
+		x := "inner"
+		println(x)
+	}
+	println(x)
+}`,
+		"else declares a name the code after it reads from outside the loop": `func f(a bool) {
+	x := "outer"
+	for {
+		if a {
+			return
+		} else {
+			x := "inner"
+			println(x)
+		}
+		println(x)
+	}
+}`,
+		"goto would jump over the moved declaration": `func f(a, b bool) {
+	if a {
+		goto done
+	}
+	if b {
+		return
+	} else {
+		x := 2
+		println(x)
+	}
+done:
+	println("done")
+}`,
+		"raw string in an else":        "func f(a bool) string {\n\tif a {\n\t\treturn \"\"\n\t} else {\n\t\treturn `x\n\ty`\n\t}\n}",
+		"raw string in a guarded body": "func f(a bool) {\n\tif a {\n\t\tprintln(1)\n\t\tprintln(`x\n\ty`)\n\t}\n}",
+		"comment inside the condition": `func f(a, b bool) {
+	if a && // why a matters
+		b {
+		println(1)
+		println(2)
+		println(3)
+	}
+}`,
+	}
+
+	for name, src := range tests {
+		t.Run(name, func(t *testing.T) {
+			results, diags := run(t, "package testpkg\n\n"+src+"\n")
+			if len(diags) != 0 {
+				t.Errorf("offered a fix: %s", fixedText(t, diags))
+			}
+
+			if got := onlyResult(t, results); got.Reason == "" {
+				t.Error("no reason given")
+			}
+		})
+	}
+}
+
+func TestSiblingElsesDeclaringTheSameNameAreNotBothDedented(t *testing.T) {
+	results, diags := run(t, `package testpkg
+
+func f(a, b bool) {
+	if a {
+		return
+	} else {
+		x := 1
+		println(x)
+	}
+	if b {
+		return
+	} else {
+		x := 2
+		println(x)
+	}
+}
+`)
+	if len(results) != 2 || len(diags) != 1 {
+		t.Errorf("findings = %d, fixes = %d; want 2 and 1", len(results), len(diags))
+	}
+}
+
+// A selector, a field key and a name of the statement's own are not captured.
+func TestElseAfterReturn_UnrelatedLaterNamesDoNotBlock(t *testing.T) {
+	_, diags := run(t, `package testpkg
+
+type T struct{ x int }
+
+func f(a bool, v T) {
+	if a {
+		return
+	} else {
+		x := 1
+		println(x)
+	}
+	println(v.x, T{x: 2}.x)
+	for x := range 3 {
+		println(x)
+	}
+}
+`)
+	fixedText(t, diags)
+}
+
+func TestGuardClause_CompositeLiteralConditionStaysParenthesised(t *testing.T) {
+	_, diags := run(t, `package testpkg
+
+type T struct{ n int }
+
+func f(x T) {
+	if (x == T{1}) {
+		println(1)
+		println(2)
+		println(3)
+	}
+}
+`)
+	assertParses(t, fixedText(t, diags))
+}
+
+func TestGuardClause_TypeParameterOrderingIsNotFlipped(t *testing.T) {
+	_, diags := run(t, `package testpkg
+
+func f[T ~int | ~float64](a, b T) {
+	if a < b {
+		println(1)
+		println(2)
+		println(3)
+	}
+}
+`)
+
+	got := fixedText(t, diags)
+	if !strings.Contains(got, "if !(a < b) {") {
+		t.Errorf("the comparison was flipped, which is wrong for NaN:\n%s", got)
+	}
+}

@@ -91,7 +91,42 @@ func InvertCondition(fset *token.FileSet, content []byte, info *types.Info, expr
 		return ""
 	}
 
+	if HasCompositeLit(expr) {
+		return "(" + text + ")"
+	}
+
 	return text
+}
+
+// HasCompositeLit reports whether n contains a composite literal, which Go
+// misreads as the block when it stands unparenthesised in a statement header.
+func HasCompositeLit(n ast.Node) bool {
+	found := false
+
+	ast.Inspect(n, func(node ast.Node) bool {
+		_, ok := node.(*ast.CompositeLit)
+		found = found || ok
+
+		return !found
+	})
+
+	return found
+}
+
+// DropsComment reports whether a comment of file inside n is missing from text,
+// the replacement for n. Re-indenting may change a comment's later lines, so
+// only its first one is looked for.
+func DropsComment(file *ast.File, n ast.Node, text string) bool {
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			first, _, _ := strings.Cut(c.Text, "\n")
+			if c.Pos() >= n.Pos() && c.End() <= n.End() && !strings.Contains(text, first) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // PushNeg returns source text for the logical negation of e, pushing the `!`
@@ -287,10 +322,17 @@ func IsFloatComparison(info *types.Info, e *ast.BinaryExpr) bool {
 }
 
 // isFloatType reports whether t's underlying type is a floating-point basic
-// type, which covers float32, float64, and untyped float constants.
+// type, which covers float32, float64, and untyped float constants. A type
+// parameter counts whatever its constraint, since most that allow ordering
+// allow floats.
 func isFloatType(t types.Type) bool {
 	if t == nil {
 		return false
+	}
+
+	_, isParam := types.Unalias(t).(*types.TypeParam)
+	if isParam {
+		return true
 	}
 
 	basic, ok := t.Underlying().(*types.Basic)
@@ -346,6 +388,9 @@ func trimBlankEdgeLines(text string) string {
 
 	return strings.Join(lines[start:end], "\n")
 }
+
+// RawStringReason explains a rewrite refused because of SpansRawString.
+const RawStringReason = "the chain contains a multi-line raw string literal, whose indentation is part of its value"
 
 // SpansRawString reports whether n contains a raw string literal that runs over
 // more than one line.

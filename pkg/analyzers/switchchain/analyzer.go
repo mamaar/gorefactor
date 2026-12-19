@@ -466,7 +466,7 @@ func (w *walker) hazards(root *ast.IfStmt, links []*ast.IfStmt, final *ast.Block
 	// string sits at whatever column its value says, commonly zero, so it drags
 	// that shared prefix to nothing and the rest of the body loses its layout.
 	if srctext.SpansRawString(root) {
-		return "the chain contains a multi-line raw string literal, whose indentation is part of its value"
+		return srctext.RawStringReason
 	}
 
 	why := w.strayComment(root, links, final)

@@ -143,7 +143,7 @@ func makeRun(cfg config) func(*analysis.Pass) (any, error) {
 		var results []*Result
 
 		for _, file := range pass.Files {
-			w := &walker{pass: pass, cfg: cfg, content: fd.Content[file]}
+			w := &walker{pass: pass, cfg: cfg, file: file, content: fd.Content[file]}
 			w.walkFile(file)
 			results = append(results, w.results...)
 		}
@@ -167,6 +167,7 @@ const (
 type walker struct {
 	pass    *analysis.Pass
 	cfg     config
+	file    *ast.File
 	content []byte
 	results []*Result
 }
@@ -363,6 +364,22 @@ func (w *walker) tryGuard(ifStmt *ast.IfStmt, pattern Pattern, fnName string, fn
 	newText := "if " + inverted + " {\n\t" + exit + "\n}\n\n" + srctext.Normalize(bodyText)
 	newText = srctext.ApplyIndent(newText, indent)
 
+	return w.offer(ifStmt, pattern, fnName, bodyLines, newText)
+}
+
+// offer records the finding and attaches newText as its fix, unless splicing
+// it in would lose a comment or alter a string. It reports whether it did.
+func (w *walker) offer(ifStmt *ast.IfStmt, pattern Pattern, fnName string, bodyLines int, newText string) bool {
+	if srctext.SpansRawString(ifStmt) {
+		w.record(ifStmt, pattern, fnName, bodyLines, false, srctext.RawStringReason)
+		return false
+	}
+
+	if srctext.DropsComment(w.file, ifStmt, newText) {
+		w.record(ifStmt, pattern, fnName, bodyLines, false, "a comment in the condition would be lost")
+		return false
+	}
+
 	w.record(ifStmt, pattern, fnName, bodyLines, true, "")
 	w.report(ifStmt, pattern, newText)
 
@@ -400,6 +417,12 @@ func (w *walker) tryElseAfterReturn(ifStmt *ast.IfStmt, fnName string, enc enclo
 		return false
 	}
 
+	obstacle := w.laterCodeObstacle(elseBlock.List, enc)
+	if obstacle != "" {
+		w.record(ifStmt, PatternElseAfterReturn, fnName, bodyLines, false, obstacle)
+		return false
+	}
+
 	condText := srctext.ExprText(w.pass.Fset, w.content, ifStmt.Cond)
 	ifBodyText := srctext.BlockText(w.pass.Fset, w.content, ifStmt.Body)
 
@@ -415,10 +438,69 @@ func (w *walker) tryElseAfterReturn(ifStmt *ast.IfStmt, fnName string, enc enclo
 		srctext.Normalize(elseBodyText)
 	newText = srctext.ApplyIndent(newText, indent)
 
-	w.record(ifStmt, PatternElseAfterReturn, fnName, bodyLines, true, "")
-	w.report(ifStmt, PatternElseAfterReturn, newText)
+	if !w.offer(ifStmt, PatternElseAfterReturn, fnName, bodyLines, newText) {
+		return false
+	}
+
+	// A later else in this list must not declare the same names again.
+	for name := range stmtfacts.DeclaredNames(elseBlock.List) {
+		enc.names[name] = true
+	}
 
 	return true
+}
+
+// laterCodeObstacle says how declaring moved's names in enc's scope would
+// affect the statements after the if, or returns "" when it would not.
+func (w *walker) laterCodeObstacle(moved []ast.Stmt, enc enclosing) string {
+	declared := stmtfacts.DeclaredNames(moved)
+	later := enc.list[enc.idx+1:]
+
+	isLabeled := func(s ast.Stmt) bool {
+		_, ok := s.(*ast.LabeledStmt)
+		return ok
+	}
+
+	if len(declared) > 0 && stmtfacts.HasGoto(enc.list[:enc.idx+1]) && slices.ContainsFunc(later, isLabeled) {
+		return "a goto could jump over a declaration moved out of the else branch"
+	}
+
+	for _, stmt := range later {
+		captured := w.capturedName(stmt, declared, enc.list[enc.idx].Pos())
+		if captured != "" {
+			return fmt.Sprintf("dedenting the else branch would shadow %q, which later code reads", captured)
+		}
+	}
+
+	return ""
+}
+
+// capturedName returns the first of names that stmt uses for something declared
+// before from or outside the function. A name declared in the list itself
+// either clashes or is reused, which firstClash settles.
+func (w *walker) capturedName(stmt ast.Stmt, names map[string]bool, from token.Pos) string {
+	captured := ""
+
+	var visit func(ast.Node) bool
+	visit = func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			ast.Inspect(n.X, visit)
+			return false
+		case *ast.Ident:
+			obj := w.pass.TypesInfo.Uses[n]
+			// Fields named by a literal's keys have no parent scope.
+			if captured == "" && names[n.Name] && obj != nil && obj.Parent() != nil && (obj.Pos() < from || obj.Parent() == w.pass.Pkg.Scope()) {
+				captured = n.Name
+			}
+		}
+
+		return captured == ""
+	}
+
+	ast.Inspect(stmt, visit)
+
+	return captured
 }
 
 // enclosing locates an if statement in its statement list. names holds every

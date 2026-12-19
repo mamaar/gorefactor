@@ -2189,7 +2189,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "fix_early_returns",
-		Description: "Invert conditionals into early-return guard clauses so the happy path is no longer nested. Skips any rewrite that would redeclare a name in the scope it dedents into, or that would require inventing return values.",
+		Description: "Invert conditionals into early-return guard clauses so the happy path is no longer nested. Skips any rewrite that would redeclare or shadow a name in the scope it dedents into, require inventing return values, lose a comment in the condition or re-indent a multi-line raw string. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixEarlyReturnsInput) (*mcpsdk.CallToolResult, any, error) {
 		unlock := state.readLock()
 		defer unlock()
@@ -2237,11 +2237,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}), nil, nil
 		}
 
-		plan := analyzers.ChangesToPlan(changes)
-
-		unlock()
-
-		result, err := executePlan(state, plan, "Invert conditionals into early returns", in.DryRun)
+		result, err := executeVerified(state, ws, changes, "Invert conditionals into early returns", in.DryRun, unlock)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -2292,7 +2288,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "fix_redundant_negations",
-		Description: "Simplify negated boolean expressions via De Morgan's laws where doing so strictly reduces the number of `!` operators. Safe to run after any other fixer as a cleanup pass, and safe to run repeatedly.",
+		Description: "Simplify negated boolean expressions via De Morgan's laws where doing so strictly reduces the number of `!` operators. Safe to run after any other fixer as a cleanup pass, and safe to run repeatedly. The plan is type-checked before it is applied: new type errors refuse the apply and appear as `blocking_issue` in a dry run.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FixRedundantNegationsInput) (*mcpsdk.CallToolResult, any, error) {
 		unlock := state.readLock()
 		defer unlock()
@@ -2328,11 +2324,7 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 			}), nil, nil
 		}
 
-		plan := analyzers.ChangesToPlan(changes)
-
-		unlock()
-
-		result, err := executePlan(state, plan, "Simplify redundant negations", in.DryRun)
+		result, err := executeVerified(state, ws, changes, "Simplify redundant negations", in.DryRun, unlock)
 		if err != nil {
 			return errResult(err), nil, nil
 		}

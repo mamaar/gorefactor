@@ -465,6 +465,7 @@ func f(s string) int {
 	}
 	return n
 }`,
+		"raw string in a branch": "func f(s string) string {\n\tisA := s == \"a\"\n\tisB := s == \"b\"\n\tif isA {\n\t\treturn `x\ny`\n\t} else if isB {\n\t\treturn s\n\t}\n\treturn \"\"\n}",
 		"comparison shares its line": `func g() {}
 
 func f(s string) int {

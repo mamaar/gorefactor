@@ -332,7 +332,7 @@ func (w *walker) tryChain(ifStmt *ast.IfStmt, fnName string, d dest) bool {
 
 	res := w.flattenChain(ifStmt, d)
 	if res.lifted > 0 && srctext.SpansRawString(ifStmt) {
-		res = flattened{reason: "the chain contains a multi-line raw string literal, whose indentation is part of its value"}
+		res = flattened{reason: srctext.RawStringReason}
 	}
 
 	var fixes []analysis.SuggestedFix
@@ -782,7 +782,7 @@ func (w *walker) flattenBlock(block *ast.BlockStmt, d dest) flattened {
 // …` that nothing else looks at.
 func (w *walker) dedentBlocked(block *ast.BlockStmt, d dest, read map[string]bool) string {
 	reuse := func(name string) string {
-		if d.scope[name] && read[name] {
+		if read[name] && (d.scope[name] || w.pass.Pkg.Scope().Lookup(name) != nil) {
 			return fmt.Sprintf(
 				"dedenting the branch would reuse %q, which the surrounding code still reads", name)
 		}
