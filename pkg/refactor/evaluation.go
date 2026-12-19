@@ -55,14 +55,19 @@ func newEvaluator(ws *types.Workspace, path string, parser *analysis.GoParser) (
 		}
 	}
 
+	typesPkg, info := typesPkgOf(pkg, file), pkg.TypesInfo
+	if typesPkg == pkg.ExternalTestTypesPkg && pkg.ExternalTestTypesInfo != nil {
+		info = pkg.ExternalTestTypesInfo
+	}
+
 	goVersion := analysis.PackageGoVersion(ws, pkg.Dir)
 
 	return &evaluator{
 		ws:             ws,
 		file:           file,
 		pkg:            pkg,
-		typesPkg:       typesPkgOf(pkg, file),
-		info:           pkg.TypesInfo,
+		typesPkg:       typesPkg,
+		info:           info,
 		root:           inspector.New([]*ast.File{file.AST}).Root(),
 		sharedLoopVars: goVersion != "" && version.Compare(goVersion, "go1.22") < 0,
 	}, nil
@@ -507,4 +512,97 @@ func (e *evaluator) singleFilePlan(op types.Operation, what string, changes []ty
 	}
 
 	return plan, nil
+}
+
+// constantAround finds the arithmetic around use, of type typ, that becomes
+// constant with a numeric constant in its place; replaced holds for use and
+// whatever else becomes constant with it. Constants have no width and take the
+// type of the other operand, so convert is set when the constant must keep typ,
+// and why when not even that gives the same result. outermost is the largest
+// operation that becomes constant, or nil.
+func (e *evaluator) constantAround(use inspector.Cursor, typ gotypes.Type, replaced func(ast.Expr) bool) (outermost *ast.BinaryExpr, convert bool, why string) {
+	const inexact = gotypes.IsFloat | gotypes.IsComplex
+
+	if !hasBasicInfo(typ, gotypes.IsNumeric) {
+		return nil, false, ""
+	}
+
+	for c := use; ; c = c.Parent() {
+		switch p := c.Parent().Node().(type) {
+		case *ast.ParenExpr, *ast.UnaryExpr:
+		case *ast.CallExpr:
+			if !e.info.Types[p.Fun].IsType() {
+				return outermost, convert, ""
+			}
+
+			convert = convert || hasBasicInfo(typ, inexact)
+		case *ast.BinaryExpr:
+			if !e.constantAfter(p.X, replaced) || !e.constantAfter(p.Y, replaced) {
+				// The left operand of such a shift takes its type from the context.
+				shifted := (p.Op == token.SHL || p.Op == token.SHR) && p.X == c.Node()
+				return outermost, convert || shifted, ""
+			}
+
+			if isComparison(p.Op) {
+				return outermost, convert || hasBasicInfo(typ, inexact), ""
+			}
+
+			result := e.info.TypeOf(p)
+			if gotypes.IsInterface(result) {
+				result = typ // of a type parameter
+			}
+
+			if hasBasicInfo(result, inexact) {
+				return outermost, false, fmt.Sprintf("%s at line %d would become a constant, which Go computes exactly", e.text(p), e.line(p.Pos()))
+			}
+
+			outermost, convert = p, true
+		default:
+			return outermost, convert, ""
+		}
+	}
+}
+
+// constantAfter reports whether expr is constant once the expressions replaced
+// holds for are.
+func (e *evaluator) constantAfter(expr ast.Expr, replaced func(ast.Expr) bool) bool {
+	if e.info.Types[expr].Value != nil || replaced(expr) {
+		return true
+	}
+
+	switch x := expr.(type) {
+	case *ast.ParenExpr:
+		return e.constantAfter(x.X, replaced)
+	case *ast.UnaryExpr:
+		return x.Op != token.AND && x.Op != token.ARROW && e.constantAfter(x.X, replaced)
+	case *ast.BinaryExpr:
+		return e.constantAfter(x.X, replaced) && e.constantAfter(x.Y, replaced)
+	case *ast.CallExpr:
+		return e.info.Types[x.Fun].IsType() && len(x.Args) == 1 && e.constantAfter(x.Args[0], replaced)
+	}
+
+	return false
+}
+
+// unresolved returns a name in n that a type error leaves without a meaning, or "".
+func (e *evaluator) unresolved(n ast.Node) string {
+	name := ""
+
+	ast.Inspect(n, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			return name == ""
+		}
+
+		_, defined := e.info.Defs[id]
+		_, used := e.info.Uses[id]
+
+		if !defined && !used {
+			name = id.Name
+		}
+
+		return name == ""
+	})
+
+	return name
 }

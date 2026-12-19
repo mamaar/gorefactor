@@ -792,6 +792,7 @@ func (e *DefaultEngine) InlineMethod(ws *types.Workspace, req types.InlineMethod
 		MethodName:   req.MethodName,
 		SourceStruct: req.SourceStruct,
 		TargetFile:   req.TargetFile,
+		Parser:       e.parserFor(ws),
 	}
 
 	// Validate the operation
@@ -824,7 +825,7 @@ func (e *DefaultEngine) InlineMethodAcrossConfigs(req types.InlineMethodRequest)
 		return nil, err
 	}
 
-	p.reportTypeChecks(plan)
+	p.reportInlineChecks(plan)
 
 	return plan, nil
 }
@@ -861,6 +862,7 @@ func (e *DefaultEngine) InlineFunction(ws *types.Workspace, req types.InlineFunc
 		FunctionName: req.FunctionName,
 		SourceFile:   req.SourceFile,
 		TargetFiles:  req.TargetFiles,
+		Parser:       e.parserFor(ws),
 	}
 
 	// Validate the operation
@@ -888,7 +890,14 @@ func (e *DefaultEngine) InlineFunctionAcrossConfigs(req types.InlineFunctionRequ
 	p := &inlineFunctionPlanner{req: req}
 	p.name = req.FunctionName
 
-	return e.planAcrossConfigs(p)
+	plan, err := e.planAcrossConfigs(p)
+	if err != nil {
+		return nil, err
+	}
+
+	p.reportInlineChecks(plan)
+
+	return plan, nil
 }
 
 // SafeDeleteBlockingReferences reports what would block a SafeDelete for req

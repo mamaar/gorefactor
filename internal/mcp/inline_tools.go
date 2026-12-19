@@ -73,6 +73,8 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "inline_method",
 		Description: "Inline a method: replace its call sites in the target file with the method body; the method declaration is kept, and the receiver name in the body becomes the call's receiver expression. " +
+			"The meaning is kept: an argument is written in place only where that gives the same, otherwise it is bound to a variable or the call becomes one of a function literal; a body that cannot act the same at a call is refused (an early return, defer, recover, a used variadic parameter, a name that means something else there). " +
+			"A call inside another call of it is left with a warning: run again. skipped_sites lists variables and imports only the calls used, to remove by hand. " +
 			"When several packages declare a struct of that name, the target file's calls decide which one is meant; calls to more than one are refused. " +
 			"The target file is planned under every build configuration (GOOS/GOARCH variants, custom build tags) that includes it; the inline is refused when those configurations declare the method with different bodies.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineMethodInput) (*mcpsdk.CallToolResult, any, error) {
@@ -134,6 +136,8 @@ func registerInlineTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "inline_function",
 		Description: "Inline a function: replace the calls from its own package with the function body; the function declaration is kept. " +
+			"The meaning is kept: an argument is written in place only where that gives the same, otherwise it is bound to a variable or the call becomes one of a function literal; a body that cannot act the same at a call is refused (an early return, defer, recover, a used variadic parameter, a name that means something else there). " +
+			"A call inside another call of it is left with a warning: run again. skipped_sites lists variables and imports only the calls used, to remove by hand. " +
 			"Call sites are rewritten under every build configuration (GOOS/GOARCH variants, custom build tags) that covers the workspace; the inline is refused when configurations declare the function with different bodies.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in InlineFunctionInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher

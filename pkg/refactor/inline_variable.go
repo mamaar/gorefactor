@@ -3,7 +3,6 @@ package refactor
 import (
 	"fmt"
 	"go/ast"
-	"go/token"
 	gotypes "go/types"
 	"slices"
 	"strconv"
@@ -312,67 +311,18 @@ func conversionTo(typ ast.Expr, text string) string {
 	return text
 }
 
-// constantObstacle finds the arithmetic around use that becomes constant with
-// a numeric constant in its place. Constants have no width and take the type of
-// the other operand, so convert is set when the value must keep the variable's
-// type, and why when not even that gives the same result.
+// constantObstacle applies constantAround to the value in place of use.
 func (d *localVariable) constantObstacle(use inspector.Cursor) (convert bool, why string) {
-	const inexact = gotypes.IsFloat | gotypes.IsComplex
-
-	if d.info.Types[d.value].Value == nil || !hasBasicInfo(d.obj.Type(), gotypes.IsNumeric) {
+	if d.info.Types[d.value].Value == nil {
 		return false, ""
 	}
 
-	for c := use; ; c = c.Parent() {
-		switch p := c.Parent().Node().(type) {
-		case *ast.ParenExpr, *ast.UnaryExpr:
-		case *ast.CallExpr:
-			if !d.info.Types[p.Fun].IsType() {
-				return convert, ""
-			}
+	_, convert, why = d.constantAround(use, d.obj.Type(), func(expr ast.Expr) bool {
+		id, ok := expr.(*ast.Ident)
+		return ok && d.info.Uses[id] == d.obj
+	})
 
-			convert = convert || hasBasicInfo(d.obj.Type(), inexact)
-		case *ast.BinaryExpr:
-			if !d.constantAfter(p.X) || !d.constantAfter(p.Y) {
-				return convert, ""
-			}
-
-			if isComparison(p.Op) {
-				return convert || hasBasicInfo(d.obj.Type(), inexact), ""
-			}
-
-			if hasBasicInfo(d.info.TypeOf(p), inexact) {
-				return false, fmt.Sprintf("%s at line %d would become a constant, which Go computes exactly", d.text(p), d.line(p.Pos()))
-			}
-
-			convert = true
-		default:
-			return convert, ""
-		}
-	}
-}
-
-// constantAfter reports whether expr is constant once the variable is replaced
-// by a constant.
-func (d *localVariable) constantAfter(expr ast.Expr) bool {
-	if d.info.Types[expr].Value != nil {
-		return true
-	}
-
-	switch x := expr.(type) {
-	case *ast.Ident:
-		return d.info.Uses[x] == d.obj
-	case *ast.ParenExpr:
-		return d.constantAfter(x.X)
-	case *ast.UnaryExpr:
-		return x.Op != token.AND && x.Op != token.ARROW && d.constantAfter(x.X)
-	case *ast.BinaryExpr:
-		return d.constantAfter(x.X) && d.constantAfter(x.Y)
-	case *ast.CallExpr:
-		return d.info.Types[x.Fun].IsType() && len(x.Args) == 1 && d.constantAfter(x.Args[0])
-	}
-
-	return false
+	return convert, why
 }
 
 // needsParens reports whether value has to be parenthesized in place of use.
@@ -428,9 +378,17 @@ func inHeader(c inspector.Cursor) bool {
 			return true
 		}
 
-		_, isStmt := c.Node().(ast.Stmt)
-		if isStmt {
+		if isStmtOrDecl(c.Node()) {
 			return false
 		}
 	}
+}
+
+func isStmtOrDecl(n ast.Node) bool {
+	switch n.(type) {
+	case ast.Stmt, ast.Decl:
+		return true
+	}
+
+	return false
 }

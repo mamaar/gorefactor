@@ -88,6 +88,8 @@ func MergeConfigPlans(plans []ConfigPlan) (*types.RefactoringPlan, error) {
 			}
 		}
 
+		out.Warnings = mergeWarnings(out.Warnings, p.Plan.Warnings)
+
 		for _, s := range p.Plan.SkippedSites {
 			if !seenSites[s] {
 				seenSites[s] = true
@@ -97,6 +99,17 @@ func MergeConfigPlans(plans []ConfigPlan) (*types.RefactoringPlan, error) {
 	}
 
 	return out, nil
+}
+
+// mergeWarnings appends the warnings of more that all lacks.
+func mergeWarnings(all, more []string) []string {
+	for _, w := range more {
+		if !slices.Contains(all, w) {
+			all = append(all, w)
+		}
+	}
+
+	return all
 }
 
 // mergeConfigChanges keeps each identity as often as its most frequent plan emits it,
@@ -201,7 +214,7 @@ func describeSpan(c types.Change) string {
 // MergeStepPlans concatenates the plans of the steps of a batch, in step
 // order. Two steps that edit the same span of a file are an error: every step
 // is planned against the unmodified workspace, so their edits cannot both apply.
-// Coverage, skipped sites and impact are carried over with duplicates dropped.
+// Coverage, skipped sites, warnings and impact are carried over with duplicates dropped.
 func MergeStepPlans(steps []*types.RefactoringPlan) (*types.RefactoringPlan, error) {
 	out := &types.RefactoringPlan{
 		Changes:       []types.Change{},
@@ -232,6 +245,8 @@ func MergeStepPlans(steps []*types.RefactoringPlan) (*types.RefactoringPlan, err
 				out.AffectedFiles = append(out.AffectedFiles, f)
 			}
 		}
+
+		out.Warnings = mergeWarnings(out.Warnings, p.Warnings)
 
 		for _, s := range p.SkippedSites {
 			if !seenSites[s] {

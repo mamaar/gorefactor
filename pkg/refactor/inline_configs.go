@@ -3,9 +3,13 @@ package refactor
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"regexp"
 	"slices"
+	"strconv"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -13,7 +17,7 @@ import (
 type inlinedDecl struct {
 	view *analysis.View
 	file string
-	impl MethodImpl
+	text string // of the declaration
 }
 
 // inlineDecls records the declaration each view inlines. An inline whose
@@ -24,8 +28,8 @@ type inlineDecls struct {
 	decls []inlinedDecl
 }
 
-func (d *inlineDecls) record(v *analysis.View, file string, impl MethodImpl) {
-	decl := inlinedDecl{view: v, file: file, impl: impl}
+func (d *inlineDecls) record(v *analysis.View, file, text string) {
+	decl := inlinedDecl{view: v, file: file, text: text}
 	for i := range d.decls {
 		if d.decls[i].view == v {
 			d.decls[i] = decl
@@ -41,7 +45,7 @@ func (d *inlineDecls) record(v *analysis.View, file string, impl MethodImpl) {
 func (d *inlineDecls) refuse([]types.Blocker) error {
 	for _, other := range d.decls {
 		first := d.decls[0]
-		if other.impl.Body == first.impl.Body && slices.Equal(other.impl.ParamNames, first.impl.ParamNames) {
+		if other.text == first.text {
 			continue
 		}
 
@@ -57,6 +61,37 @@ func (d *inlineDecls) refuse([]types.Blocker) error {
 	return nil
 }
 
+// unusedError matches a type error about an unused variable or import.
+var unusedError = regexp.MustCompile(`^(.+):(\d+):\d+: (declared and not used: \S+|"[^"]+" imported(?: as \S+)? and not used)$`)
+
+// reportInlineChecks reports the type checks of plan. What only the inlined
+// calls used does not block it, but is left as skipped sites to remove by hand.
+func (p *planTypeChecks) reportInlineChecks(plan *types.RefactoringPlan) {
+	var unused []types.SkippedSite
+
+	for _, c := range p.checks {
+		c.result.NewErrors = slices.DeleteFunc(c.result.NewErrors, func(e string) bool {
+			m := unusedError.FindStringSubmatch(e)
+			if m == nil {
+				return false
+			}
+
+			line, _ := strconv.Atoi(m[2]) // digits by the pattern
+			site := types.SkippedSite{File: m[1], Line: line, Reason: m[3] + ": only the inlined call used it, remove it"}
+
+			if !slices.Contains(unused, site) {
+				unused = append(unused, site)
+			}
+
+			return true
+		})
+	}
+
+	p.reportTypeChecks(plan)
+
+	plan.SkippedSites = append(plan.SkippedSites, unused...)
+}
+
 // isAbsentTarget reports whether err says a view has no file or symbol for
 // the request.
 func isAbsentTarget(err error) bool {
@@ -70,6 +105,7 @@ func isAbsentTarget(err error) bool {
 type inlineFunctionPlanner struct {
 	viewIndexes
 	inlineDecls
+	planTypeChecks
 	req types.InlineFunctionRequest
 }
 
@@ -80,6 +116,7 @@ func (p *inlineFunctionPlanner) planIn(v *analysis.View, linked types.SymbolKeyS
 		SourceFile:   p.req.SourceFile,
 		TargetFiles:  p.targetFiles(ws),
 		CachedIndex:  p.indexOf(v),
+		Parser:       v.Parser,
 	}
 	declared := declaredSymbolKeys(ws)
 
@@ -100,10 +137,10 @@ func (p *inlineFunctionPlanner) planIn(v *analysis.View, linked types.SymbolKeyS
 		}
 	}
 
-	impl, err := op.findFunctionImplementation(ws)
+	sym, err = op.target(ws)
 	if err != nil {
 		err = fmt.Errorf("failed to generate inline function plan: %w", err)
-		if sym != nil || !isAbsentTarget(err) {
+		if !isAbsentTarget(err) {
 			return configResult{}, err
 		}
 
@@ -117,7 +154,8 @@ func (p *inlineFunctionPlanner) planIn(v *analysis.View, linked types.SymbolKeyS
 		return configResult{}, fmt.Errorf("failed to generate inline function plan: %w", err)
 	}
 
-	p.record(v, sym.File, impl)
+	p.record(v, sym.File, declText(ws, sym))
+	p.verify(v, plan)
 	op.dropAnalysis()
 	p.planned(v, plan)
 
@@ -148,22 +186,6 @@ func (p *inlineFunctionPlanner) targetFiles(ws *types.Workspace) []string {
 	return files
 }
 
-// packageClause identifies a package, an external test package apart from the
-// one it tests.
-type packageClause struct {
-	pkg  *types.Package
-	name string
-}
-
-func packageClauseOf(ws *types.Workspace, path string) packageClause {
-	file, pkg, err := ws.FindFile(path)
-	if err != nil || file.AST == nil {
-		return packageClause{pkg: pkg}
-	}
-
-	return packageClause{pkg: pkg, name: file.AST.Name.Name}
-}
-
 // linkedFunction returns the function of ws named name that a linked key
 // names, or nil.
 func linkedFunction(ws *types.Workspace, linked types.SymbolKeySet, name string) *types.Symbol {
@@ -192,8 +214,9 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		MethodName:   p.req.MethodName,
 		SourceStruct: p.req.SourceStruct,
 		TargetFile:   p.req.TargetFile,
-		CachedIndex:  p.indexOf(v),
+		Parser:       v.Parser,
 	}
+	p.indexOf(v) // type-checks the view
 
 	err := op.Validate(ws)
 	if err != nil {
@@ -212,24 +235,13 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
 	}
 
-	impl, err := op.methodImplementation(ws, sym)
-	if err != nil {
-		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
-	}
-
 	plan, err := op.Execute(ws)
 	if err != nil {
 		return configResult{}, fmt.Errorf("failed to generate inline method plan: %w", err)
 	}
 
-	p.record(v, sym.File, impl)
-
-	// A body moved to another package may name imports and unexported members
-	// that the target lacks.
-	if packageClauseOf(ws, sym.File) != packageClauseOf(ws, op.TargetFile) {
-		p.verify(v, plan)
-	}
-
+	p.record(v, sym.File, declText(ws, sym))
+	p.verify(v, plan)
 	op.dropAnalysis()
 	p.planned(v, plan)
 
@@ -239,4 +251,21 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		reach:    reachOf(plan, []string{op.MethodName}),
 		declared: types.SymbolKeySet{},
 	}, nil
+}
+
+// declText returns the source of the function or method sym, or "".
+func declText(ws *types.Workspace, sym *types.Symbol) string {
+	file, _, err := ws.FindFile(sym.File)
+	if err != nil {
+		return ""
+	}
+
+	for _, d := range file.AST.Decls {
+		decl, ok := d.(*ast.FuncDecl)
+		if ok && decl.Name.Pos() == sym.Position {
+			return srctext.NodeText(ws.FileSet, file.OriginalContent, decl)
+		}
+	}
+
+	return ""
 }
