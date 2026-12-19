@@ -369,28 +369,84 @@ func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map
 		goVersion := analysis.PackageGoVersion(ws, p.Dir)
 		inPackage, external := packageFileGroups(p)
 
-		// The package with its in-package test files, the plan applied.
+		production := productionFiles(p, inPackage)
+		testBuild := len(production) < len(inPackage)
+
+		// The package with its in-package test files, the plan applied. Without
+		// them, and unless the plan reaches the package, the build importers
+		// already hold is the one the external tests need.
 		withTests := over.over[p.ImportPath]
 
-		if !checked[p] {
+		if testBuild && !checked[p] {
 			res := verifyFileGroup(p.ImportPath, goVersion, inPackage, changesByFile, ser, importer, over)
 			record(res)
 
 			withTests = res.modified
 		}
 
-		if len(external) > 0 && (exhaustive[p] || slices.ContainsFunc(external, func(f *types.File) bool { return changesByFile[f.Path] != nil })) {
-			var modImporter gotypes.Importer = over
-			if withTests != nil {
-				// External tests see the helpers its in-package tests export.
-				modImporter = &overlayImporter{base: over, over: map[string]*gotypes.Package{p.ImportPath: withTests}}
-			}
-
-			record(verifyFileGroup(p.ImportPath+"_test", goVersion, external, changesByFile, ser, importer, modImporter))
+		if len(external) == 0 || !exhaustive[p] && !slices.ContainsFunc(external, func(f *types.File) bool { return changesByFile[f.Path] != nil }) {
+			continue
 		}
+
+		modImporter := gotypes.Importer(over)
+		if testBuild && withTests != nil {
+			// As go test does, build the packages between the external tests
+			// and p against p with its tests, which export helpers to them.
+			modImporter = rebuildAgainst(ws, p, withTests, external, changesByFile, ser, importer, over)
+		}
+
+		record(verifyFileGroup(p.ImportPath+"_test", goVersion, external, changesByFile, ser, importer, modImporter))
 	}
 
 	return newErrors, unused, skipped
+}
+
+// rebuildAgainst returns an importer that resolves p to its test build and
+// every package that the external files import and that imports p, directly or
+// not, to a build against it.
+func rebuildAgainst(ws *types.Workspace, p *types.Package, withTests *gotypes.Package, external []*types.File, changesByFile map[string][]types.Change, ser *Serializer, importer gotypes.Importer, over *overlayImporter) *overlayImporter {
+	byImport := packagesByImportPath(ws)
+	rebuilt := &overlayImporter{base: over, over: map[string]*gotypes.Package{p.ImportPath: withTests}}
+
+	var between []*types.Package
+
+	reaches := make(map[*types.Package]bool)
+	visited := make(map[*types.Package]bool)
+
+	var visit func(q *types.Package)
+
+	visit = func(q *types.Package) {
+		if visited[q] {
+			return
+		}
+
+		visited[q] = true
+
+		for _, d := range workspaceImports(byImport, slices.Collect(maps.Values(q.Files))) {
+			visit(d)
+
+			reaches[q] = reaches[q] || d == p || reaches[d]
+		}
+
+		if reaches[q] {
+			between = append(between, q)
+		}
+	}
+
+	for _, d := range workspaceImports(byImport, external) {
+		if d != p {
+			visit(d)
+		}
+	}
+
+	for _, q := range between {
+		res := verifyFileGroup(q.ImportPath, analysis.PackageGoVersion(ws, q.Dir), slices.Collect(maps.Values(q.Files)), changesByFile, ser, importer, rebuilt)
+		if res.modified != nil {
+			rebuilt.over[q.ImportPath] = res.modified
+		}
+	}
+
+	return rebuilt
 }
 
 // productionFiles returns the non-test files among files.
