@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -310,4 +311,82 @@ func TestSafeDelete_InterfaceMethodDeclaredUnderTwoBuildConfigurations(t *testin
 	assertFileOmits(t, dir, "p/i_plain.go", "B()")
 	assertFileOmits(t, dir, "p/i_tagx.go", "B()")
 	goVets(t, dir, "", "tagx")
+}
+
+// A generic type or function that reaches an asserting one through its
+// declaration or signature asserts to its type argument as well.
+func TestSafeDelete_InterfaceMethodRefusedWhereAGenericThatAssertsIsReachedThroughADeclaration(t *testing.T) {
+	const head = `package p
+
+import "errors"
+
+type Coder interface {
+	Code() int
+	Extra() string
+}
+
+type impl struct{}
+
+func (impl) Code() int     { return 0 }
+func (impl) Extra() string { return "" }
+
+func New() Coder { return impl{} }
+
+type Finder[T any] struct{ err error }
+
+func (f Finder[T]) Find() bool {
+	var t T
+	return errors.As(f.err, &t)
+}
+
+`
+
+	for name, use := range map[string]string{
+		"field":                 "type Cached[T any] struct{ f Finder[T] }\n\nvar _ = Cached[Coder]{}\n",
+		"embedded":              "type Cached[T any] struct{ Finder[T] }\n\nvar _ = Cached[Coder]{}\n",
+		"map of pointers":       "type Cached[T any] struct{ m map[string]*Finder[T] }\n\nvar _ = Cached[Coder]{}\n",
+		"generic alias":         "type Cached[T any] = Finder[T]\n\nvar _ = Cached[Coder]{}\n",
+		"signature of a func":   "func Look[T any](f *Finder[T]) {}\n\nvar _ = Look[Coder]\n",
+		"result of a func":      "func Make[T any]() *Finder[T] { return nil }\n\nvar _ = Make[Coder]\n",
+		"signature of a method": "type Holder[T any] struct{}\n\nfunc (Holder[T]) Use(f *Finder[T]) {}\n\nvar _ = Holder[Coder]{}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := head + use
+			dir, text, failed := sdimDelete(t, map[string]string{"go.mod": "module example.com/gen\n\ngo 1.24\n", "p/p.go": src}, map[string]any{"symbol": "Coder.Extra", "source_file": "p/p.go"})
+
+			if !failed || !strings.Contains(text, "asserts to it") {
+				t.Errorf("want a refusal naming the generic that asserts, got %v %s", failed, text)
+			}
+
+			assertFileUnchanged(t, dir, "p/p.go", src)
+		})
+	}
+}
+
+// Under force the type errors are capped per package, with a count of those left out.
+func TestSafeDelete_ForcedInterfaceMethodCapsTheTypeErrorsPerPackage(t *testing.T) {
+	var b strings.Builder
+
+	b.WriteString("package p\n\ntype a interface {\n\tM() int\n\tKeep()\n}\n\ntype y interface{ M() int }\n\ntype impl struct{}\n\nfunc (impl) M() int { return 0 }\nfunc (impl) Keep()  {}\n\nfunc mk() a { return impl{} }\n\nvar _ = mk\n")
+
+	for i := range 25 {
+		fmt.Fprintf(&b, "\nfunc f%d() y { return mk() }\n\nvar _ = f%d\n", i, i)
+	}
+
+	dir := writeInlineWorkspace(t, map[string]string{"p/p.go": b.String()})
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+
+	defer sess.Close()
+
+	out := callJSON(t, sess, "safe_delete", map[string]any{"symbol": "a.M", "source_file": "p/p.go", "force": true})
+	skipped, _ := out["skipped_sites"].([]any)
+
+	if len(skipped) != 11 {
+		t.Fatalf("skipped_sites has %d entries, want 10 and one saying how many were left out: %v", len(skipped), skipped)
+	}
+
+	last := skipped[len(skipped)-1].(map[string]any)["reason"].(string)
+	if !strings.Contains(last, "15 more") {
+		t.Errorf("last entry = %q, want the 15 left out counted", last)
+	}
 }

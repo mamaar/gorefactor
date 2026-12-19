@@ -641,36 +641,13 @@ func (e *DefaultEngine) InlineFunctionAcrossConfigs(req types.InlineFunctionRequ
 	return plan, nil
 }
 
-// SafeDeleteBlockingReferences reports what would block a SafeDeleteAcrossConfigs for req
-// under any build configuration covering the workspace, regardless of
-// req.Force and without deleting anything. The type errors the delete would
-// cause are among them.
-func (e *DefaultEngine) SafeDeleteBlockingReferences(req types.SafeDeleteRequest) ([]types.Blocker, error) {
-	p := &safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}}
-
-	blockers, err := e.blockersAcrossConfigs(p)
-	if err != nil {
-		return nil, err
-	}
-
-	return p.withTypeErrors(blockers), nil
-}
-
-// SafeDeleteAcrossConfigs deletes a symbol, under every build
-// configuration covering the workspace, and returns one merged plan. The
-// declarations with the symbol's key are deleted under every configuration,
-// and a use of any of them under any configuration, or a mention in a file no
-// configuration type-checks, refuses the delete unless req.Force is set.
-func (e *DefaultEngine) SafeDeleteAcrossConfigs(req types.SafeDeleteRequest) (*types.RefactoringPlan, error) {
-	plan, _, err := e.SafeDeleteWithBlockers(req)
-
-	return plan, err
-}
-
-// SafeDeleteWithBlockers is SafeDeleteAcrossConfigs that also returns what
-// blocks the delete, as SafeDeleteBlockingReferences does, from the same
-// planning: a caller that asks before forcing need not plan twice. The plan is
-// nil when the refusal err says why; blockers are set then too.
+// SafeDeleteWithBlockers deletes a symbol, under every build configuration
+// covering the workspace, and returns one merged plan and what blocks the
+// delete. The declarations with the symbol's key are deleted under every
+// configuration, and a use of any of them under any configuration, or a mention
+// in a file no configuration type-checks, refuses the delete unless req.Force is
+// set. The plan is nil when the refusal err says why; the blockers, the type
+// errors the delete would cause among them, are set then too.
 func (e *DefaultEngine) SafeDeleteWithBlockers(req types.SafeDeleteRequest) (*types.RefactoringPlan, []types.Blocker, error) {
 	p := &safeDeletePlanner{reqs: []types.SafeDeleteRequest{req}, errPrefix: "safe delete operation validation failed"}
 
@@ -687,7 +664,7 @@ func (e *DefaultEngine) SafeDeleteWithBlockers(req types.SafeDeleteRequest) (*ty
 	}
 
 	if req.Force {
-		plan.SkippedSites = withNewSites(plan.SkippedSites, p.typeErrorSites())
+		plan.SkippedSites = withNewSites(plan.SkippedSites, cappedPerPackage(p.typeErrorSites()))
 	} else {
 		p.reportTypeChecks(plan)
 	}

@@ -7,6 +7,8 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -237,6 +239,33 @@ func originalTypeError(ws *types.Workspace, plan *types.RefactoringPlan, e strin
 	}
 
 	return file, 1 + bytes.Count(f.OriginalContent[:before], []byte("\n")), msg
+}
+
+// cappedPerPackage keeps the first maxListedBlockers sites of each directory and
+// adds, for a directory with more, one site that counts those left out.
+func cappedPerPackage(sites []types.SkippedSite) []types.SkippedSite {
+	var out []types.SkippedSite
+
+	kept := make(map[string]int)
+	left := make(map[string]int)
+
+	for _, s := range sites {
+		dir := filepath.Dir(s.File)
+		if kept[dir] == maxListedBlockers {
+			left[dir]++
+			continue
+		}
+
+		kept[dir]++
+
+		out = append(out, s)
+	}
+
+	for _, dir := range slices.Sorted(maps.Keys(left)) {
+		out = append(out, types.SkippedSite{File: dir, Reason: fmt.Sprintf("type error after the deletion: %d more in this package are not listed", left[dir])})
+	}
+
+	return out
 }
 
 // withNewSites appends the sites that are not at a file and line sites has one at.

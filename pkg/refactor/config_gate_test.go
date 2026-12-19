@@ -91,9 +91,9 @@ func TestPlanAcrossViews_GateThatDoesNotRefuseKeepsThePlan(t *testing.T) {
 	}
 }
 
-func TestBlockersAcrossViews_OneBlockerPerSiteWithoutConfigsWhenEveryViewSeesIt(t *testing.T) {
+func TestPlanAcrossViews_OneBlockerPerSiteWithoutConfigsWhenEveryViewSeesIt(t *testing.T) {
 	primary, tagged := fakeViews()
-	gate := &fakeGate{}
+	gate := &fakeGate{err: errors.New("refused")}
 	gate.plan = func(v *analysis.View, _ types.SymbolKeySet) (configResult, error) {
 		res := configResult{plan: planOf(), blockers: []types.Blocker{blockerAt("/ws/use.go", 3)}}
 		if v == primary {
@@ -103,57 +103,13 @@ func TestBlockersAcrossViews_OneBlockerPerSiteWithoutConfigsWhenEveryViewSeesIt(
 		return res, nil
 	}
 
-	got, err := blockersAcrossViews([]*analysis.View{primary, tagged}, gate, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, _, _ = planAcrossViews([]*analysis.View{primary, tagged}, gate, 10)
 
 	want := []types.Blocker{
 		blockerAt("/ws/use.go", 3),
 		{File: "/ws/use_default.go", Offset: 9, Configs: []string{primary.Config.String()}},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("blockers = %+v, want %+v", got, want)
-	}
-
-	if len(gate.seen) != 0 {
-		t.Errorf("gate was asked to refuse %d times, want none for a query", len(gate.seen))
-	}
-}
-
-func TestBlockersAcrossViews_TargetAbsentEverywhereReturnsThePrimaryError(t *testing.T) {
-	primary, tagged := fakeViews()
-	primaryErr := errors.New("not in primary")
-	gate := &fakeGate{}
-	gate.plan = func(v *analysis.View, _ types.SymbolKeySet) (configResult, error) {
-		if v == primary {
-			return configResult{absent: primaryErr}, nil
-		}
-
-		return configResult{absent: errors.New("not in tagged")}, nil
-	}
-
-	_, err := blockersAcrossViews([]*analysis.View{primary, tagged}, gate, 10)
-	if err != primaryErr { //nolint:errorlint // pins the error as returned unchanged
-		t.Errorf("err = %v, want the primary view's error unchanged", err)
-	}
-}
-
-func TestBlockersAcrossViews_PlannerErrorNamesItsConfig(t *testing.T) {
-	primary, tagged := fakeViews()
-	gate := &fakeGate{}
-	gate.plan = func(v *analysis.View, _ types.SymbolKeySet) (configResult, error) {
-		if v == tagged {
-			return configResult{}, errors.New("boom")
-		}
-
-		return configResult{plan: planOf()}, nil
-	}
-
-	_, err := blockersAcrossViews([]*analysis.View{primary, tagged}, gate, 10)
-
-	want := "build configuration " + tagged.Config.String() + ": boom"
-	if err == nil || err.Error() != want {
-		t.Errorf("err = %v, want %q", err, want)
+	if len(gate.seen) != 1 || !reflect.DeepEqual(gate.seen[0], want) {
+		t.Errorf("gate saw %+v, want %+v", gate.seen, want)
 	}
 }

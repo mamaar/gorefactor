@@ -238,12 +238,6 @@ type indexedPlanner interface {
 	viewPreparer
 }
 
-// gatedIndexedPlanner is a gatedPlanner that plans from per-view reference indexes.
-type gatedIndexedPlanner interface {
-	indexedPlanner
-	gatedPlanner
-}
-
 // viewPreparer is what a run over the covering set's views starts and ends with.
 type viewPreparer interface {
 	prepare(views []*analysis.View)
@@ -307,18 +301,6 @@ func (e *DefaultEngine) planAcrossConfigs(p indexedPlanner) (*types.RefactoringP
 	return plan, nil
 }
 
-// blockersAcrossConfigs returns what stands in the way of p's operation under
-// every build configuration of the covering set, without planning it.
-func (e *DefaultEngine) blockersAcrossConfigs(p gatedIndexedPlanner) ([]types.Blocker, error) {
-	views, err := e.beginRun(p)
-	if err != nil {
-		return nil, err
-	}
-	defer e.endRun(p)
-
-	return blockersAcrossViews(views, p, maxConfigRounds)
-}
-
 // planAcrossViews settles the views, lets a gatedPlanner refuse on the
 // blockers of all of them, then merges each view's latest plan. It also
 // returns the number of rounds in which some view was planned.
@@ -344,22 +326,6 @@ func planAcrossViews(views []*analysis.View, p configPlanner, maxRounds int) (*t
 	plan, err := run.merge(unverified)
 
 	return plan, rounds, err
-}
-
-// blockersAcrossViews settles the views and returns the blockers of all of
-// them, or the primary view's error when the target is absent from every view.
-func blockersAcrossViews(views []*analysis.View, p gatedPlanner, maxRounds int) ([]types.Blocker, error) {
-	run, _, err := settleViews(views, p, maxRounds)
-	if err != nil {
-		return nil, err
-	}
-
-	err = run.absentEverywhere()
-	if err != nil {
-		return nil, err
-	}
-
-	return run.blockers(), nil
 }
 
 // settleViews replans the views until no view has linked keys it has not

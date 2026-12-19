@@ -206,13 +206,15 @@ func assertedParams(obj gotypes.Object, asserting map[gotypes.Object][]bool) []b
 // assertingGenerics returns the generic functions and types of ws outside the
 // deleted nodes that assert or type-switch to one of their type parameters,
 // directly, through a pointer to it given to errors.As or reflection, or by
-// passing it on to another such function or type, with which parameters. A type
-// asserts to a parameter when any of its methods does.
+// passing it on to another such function or type, with which parameters. The
+// passing on can be anywhere in a declaration: a body, a signature, a field, an
+// embedded type. A type asserts to a parameter when any of its methods does.
 func assertingGenerics(ws *types.Workspace, deleted map[ast.Node]bool) map[gotypes.Object][]bool {
 	type generic struct {
-		key     gotypes.Object // the function, or the name of the type of a method
+		key     gotypes.Object // the function, or the name of the type
 		tparams *gotypes.TypeParamList
-		decl    *ast.FuncDecl
+		decl    ast.Node   // the declaration or type spec
+		parts   []ast.Node // what to look in for uses of the parameters
 		file    *types.File
 		info    *gotypes.Info
 	}
@@ -221,34 +223,55 @@ func assertingGenerics(ws *types.Workspace, deleted map[ast.Node]bool) map[gotyp
 
 	asserting := make(map[gotypes.Object][]bool)
 
+	add := func(g generic) {
+		if g.key == nil || g.tparams.Len() == 0 {
+			return
+		}
+
+		generics = append(generics, g)
+
+		if asserting[g.key] == nil {
+			asserting[g.key] = make([]bool, g.tparams.Len())
+		}
+	}
+
 	eachTypedFile(ws, packageFiles, func(file *types.File, info *gotypes.Info) {
 		if file.AST == nil {
 			return
 		}
 
 		for _, d := range file.AST.Decls {
-			decl, ok := d.(*ast.FuncDecl)
-			if !ok || decl.Body == nil || deleted[decl] {
-				continue
-			}
+			switch decl := d.(type) {
+			case *ast.FuncDecl:
+				fn, ok := info.Defs[decl.Name].(*gotypes.Func)
+				if !ok || deleted[decl] {
+					continue
+				}
 
-			fn, ok := info.Defs[decl.Name].(*gotypes.Func)
-			if !ok {
-				continue
-			}
+				sig := fn.Signature()
+				g := generic{gotypes.Object(fn), sig.TypeParams(), decl, []ast.Node{decl.Type, decl.Body}, file, info}
 
-			sig := fn.Signature()
-			g := generic{gotypes.Object(fn), sig.TypeParams(), decl, file, info}
+				if sig.Recv() != nil {
+					g.key, g.tparams = genericTypeName(sig.Recv().Type()), sig.RecvTypeParams()
+				}
 
-			if sig.Recv() != nil {
-				g.key, g.tparams = genericTypeName(sig.Recv().Type()), sig.RecvTypeParams()
-			}
+				if decl.Body != nil {
+					add(g)
+				}
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok || ts.TypeParams == nil || deleted[ts] {
+						continue
+					}
 
-			if g.key != nil && g.tparams.Len() > 0 {
-				generics = append(generics, g)
+					tn, ok := info.Defs[ts.Name].(*gotypes.TypeName)
+					if !ok {
+						continue
+					}
 
-				if asserting[g.key] == nil {
-					asserting[g.key] = make([]bool, g.tparams.Len())
+					tparams := typeParamsOf(tn.Type())
+					add(generic{tn, tparams, ts, []ast.Node{ts.Type}, file, info})
 				}
 			}
 		}
@@ -280,32 +303,46 @@ func assertingGenerics(ws *types.Workspace, deleted map[ast.Node]bool) map[gotyp
 		changed = false
 
 		for _, g := range generics {
-			ast.Inspect(g.decl.Body, func(n ast.Node) bool {
-				if deleted[n] {
-					return false
-				}
-
-				switch n := n.(type) {
-				case *ast.TypeAssertExpr:
-					if n.Type != nil {
-						mark(g, g.info.TypeOf(n.Type))
+			for _, part := range g.parts {
+				ast.Inspect(part, func(n ast.Node) bool {
+					if n == nil || deleted[n] {
+						return false
 					}
-				case *ast.TypeSwitchStmt:
-					for _, clause := range n.Body.List {
-						for _, e := range clause.(*ast.CaseClause).List {
-							mark(g, g.info.TypeOf(e))
+
+					switch n := n.(type) {
+					case *ast.TypeAssertExpr:
+						if n.Type != nil {
+							mark(g, g.info.TypeOf(n.Type))
 						}
+					case *ast.TypeSwitchStmt:
+						for _, clause := range n.Body.List {
+							for _, e := range clause.(*ast.CaseClause).List {
+								mark(g, g.info.TypeOf(e))
+							}
+						}
+					case *ast.Ident:
+						instantiation(n, g.info, asserting, func(arg gotypes.Type, _ gotypes.Object) { mark(g, arg) })
 					}
-				case *ast.Ident:
-					instantiation(n, g.info, asserting, func(arg gotypes.Type, _ gotypes.Object) { mark(g, arg) })
-				}
 
-				return true
-			})
+					return true
+				})
+			}
 		}
 	}
 
 	return asserting
+}
+
+// typeParamsOf returns the type parameters of the generic named or alias type t.
+func typeParamsOf(t gotypes.Type) *gotypes.TypeParamList {
+	switch t := t.(type) {
+	case *gotypes.Named:
+		return t.TypeParams()
+	case *gotypes.Alias:
+		return t.TypeParams()
+	}
+
+	return nil
 }
 
 // genericTypeName returns the name of the generic type a method's receiver

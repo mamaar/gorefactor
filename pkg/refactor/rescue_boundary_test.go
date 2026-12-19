@@ -78,19 +78,13 @@ func TestRenameField_UseInImporterOfProductionOnlyCopy(t *testing.T) {
 func TestSafeDelete_ReferencesInImportersOfProductionOnlyCopyBlock(t *testing.T) {
 	eng, dir := loadRescuedInterface(t)
 
-	blockers, err := eng.SafeDeleteBlockingReferences(types.SafeDeleteRequest{Symbol: "Direct", SourceFile: filepath.Join(dir, "common/common.go")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	blockers := safeDeleteBlockers(t, eng, types.SafeDeleteRequest{Symbol: "Direct", SourceFile: filepath.Join(dir, "common/common.go")})
 
 	if len(blockers) != 0 {
 		t.Fatalf("Direct has no references, got %+v", blockers)
 	}
 
-	blockers, err = eng.SafeDeleteBlockingReferences(types.SafeDeleteRequest{Symbol: "Manager", SourceFile: filepath.Join(dir, "common/common.go")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	blockers = safeDeleteBlockers(t, eng, types.SafeDeleteRequest{Symbol: "Manager", SourceFile: filepath.Join(dir, "common/common.go")})
 	var files []string
 
 	for _, b := range blockers {

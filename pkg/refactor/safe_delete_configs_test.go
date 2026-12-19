@@ -22,13 +22,23 @@ func portedCallersWorkspace() map[string]string {
 	}
 }
 
-func TestSafeDeleteBlockingReferences_AttributesEachReferenceToItsConfigs(t *testing.T) {
-	eng, dir := loadConfigsEngine(t, portedCallersWorkspace())
+// safeDeleteBlockers returns what blocks the unforced delete of req, a plan
+// that fails for another reason is fatal.
+func safeDeleteBlockers(t *testing.T, eng *DefaultEngine, req types.SafeDeleteRequest) []types.Blocker {
+	t.Helper()
 
-	got, err := eng.SafeDeleteBlockingReferences(types.SafeDeleteRequest{Symbol: "leaf", SourceFile: filepath.Join(dir, "p/leaf.go")})
-	if err != nil {
+	_, blockers, err := eng.SafeDeleteWithBlockers(req)
+	if err != nil && len(blockers) == 0 {
 		t.Fatal(err)
 	}
+
+	return blockers
+}
+
+func TestSafeDeleteWithBlockers_AttributesEachReferenceToItsConfigs(t *testing.T) {
+	eng, dir := loadConfigsEngine(t, portedCallersWorkspace())
+
+	got := safeDeleteBlockers(t, eng, types.SafeDeleteRequest{Symbol: "leaf", SourceFile: filepath.Join(dir, "p/leaf.go")})
 
 	if len(got) != 5 {
 		t.Fatalf("blockers = %+v, want one per call site", got)
@@ -73,7 +83,7 @@ func (p *observingSafeDelete) planIn(v *analysis.View, linked types.SymbolKeySet
 	return p.safeDeletePlanner.planIn(v, linked)
 }
 
-func TestSafeDeleteAcrossConfigs_BoundsAndReleasesSecondaryViews(t *testing.T) {
+func TestSafeDeleteWithBlockers_BoundsAndReleasesSecondaryViews(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, portedCallersWorkspace())
 	planner := &observingSafeDelete{safeDeletePlanner: &safeDeletePlanner{
 		reqs: []types.SafeDeleteRequest{{Symbol: "leaf", SourceFile: filepath.Join(dir, "p/leaf.go")}}}}
@@ -102,7 +112,7 @@ func TestSafeDeleteAcrossConfigs_BoundsAndReleasesSecondaryViews(t *testing.T) {
 	}
 }
 
-func TestSafeDeleteAcrossConfigs_MentionInUncheckedFileOfAnImporterBlocks(t *testing.T) {
+func TestSafeDeleteWithBlockers_MentionInUncheckedFileOfAnImporterBlocks(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, map[string]string{
 		"p/p.go":         "package p\n\nfunc Exported() {}\n\nfunc unexported() {}\n",
 		"q/q.go":         "package q\n",
@@ -112,10 +122,7 @@ func TestSafeDeleteAcrossConfigs_MentionInUncheckedFileOfAnImporterBlocks(t *tes
 	})
 
 	for symbol, wantFiles := range map[string][]string{"Exported": {"gen.go"}, "unexported": nil} {
-		got, err := eng.SafeDeleteBlockingReferences(types.SafeDeleteRequest{Symbol: symbol, SourceFile: filepath.Join(dir, "p/p.go")})
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := safeDeleteBlockers(t, eng, types.SafeDeleteRequest{Symbol: symbol, SourceFile: filepath.Join(dir, "p/p.go")})
 		var files []string
 
 		for _, b := range got {
@@ -132,22 +139,19 @@ func TestSafeDeleteAcrossConfigs_MentionInUncheckedFileOfAnImporterBlocks(t *tes
 	}
 }
 
-func TestSafeDeleteBlockingReferences_MethodMentionBlocksOnlyWhereImportsReachItsPackage(t *testing.T) {
+func TestSafeDeleteWithBlockers_MethodMentionBlocksOnlyWhereImportsReachItsPackage(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, map[string]string{
-		"p/p.go":      "package p\n\ntype T struct{}\n\nfunc (T) Get() {}\n",
-		"q/q.go":      "package q\n\nimport \"example.com/threadtest/p\"\n\nfunc Make() p.T { return p.T{} }\n",
-		"r/r.go":      "package r\n",
-		"r/reach.go":  "//go:build ignore\n\npackage main\n\nimport \"example.com/threadtest/q\"\n\nfunc main() { q.Make().Get() }\n",
-		"s/s.go":      "package s\n",
-		"s/http.go":   "//go:build ignore\n\npackage main\n\nimport \"net/http\"\n\nfunc main() { _, _ = http.Get(\"\") }\n",
-		"u/u.go":      "package u\n\nimport \"example.com/missing\"\n\nfunc U() { missing.C().Get() }\n",
-		"w/w.go":      "package w\n\nimport (\n\t\"example.com/missing\"\n\t\"example.com/threadtest/q\"\n)\n\nfunc W() { _ = q.Make; missing.C().Get() }\n",
+		"p/p.go":     "package p\n\ntype T struct{}\n\nfunc (T) Get() {}\n",
+		"q/q.go":     "package q\n\nimport \"example.com/threadtest/p\"\n\nfunc Make() p.T { return p.T{} }\n",
+		"r/r.go":     "package r\n",
+		"r/reach.go": "//go:build ignore\n\npackage main\n\nimport \"example.com/threadtest/q\"\n\nfunc main() { q.Make().Get() }\n",
+		"s/s.go":     "package s\n",
+		"s/http.go":  "//go:build ignore\n\npackage main\n\nimport \"net/http\"\n\nfunc main() { _, _ = http.Get(\"\") }\n",
+		"u/u.go":     "package u\n\nimport \"example.com/missing\"\n\nfunc U() { missing.C().Get() }\n",
+		"w/w.go":     "package w\n\nimport (\n\t\"example.com/missing\"\n\t\"example.com/threadtest/q\"\n)\n\nfunc W() { _ = q.Make; missing.C().Get() }\n",
 	})
 
-	got, err := eng.SafeDeleteBlockingReferences(types.SafeDeleteRequest{Symbol: "T.Get", SourceFile: filepath.Join(dir, "p/p.go")})
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := safeDeleteBlockers(t, eng, types.SafeDeleteRequest{Symbol: "T.Get", SourceFile: filepath.Join(dir, "p/p.go")})
 
 	var files []string
 	for _, b := range got {
