@@ -271,7 +271,30 @@ func Fwd() error { return g() }
 		t.Fatalf("got %+v, want g only", out.Funcs)
 	}
 
-	wantNilRefused(t, findAlwaysNil(t, out, "g"), "used in an expression")
+	g := findAlwaysNil(t, out, "g")
+	wantNilFixable(t, g)
+
+	if !g.Propagate {
+		t.Errorf("g: propagate = false, want true because Fwd returns its call")
+	}
+}
+
+func TestAlwaysNilErrors_ForwarderThatReturnsARealErrorRefusesTheCallee(t *testing.T) {
+	out := callAlwaysNilErrors(t, map[string]string{"a/a.go": `package a
+
+import "errors"
+
+func g() error { return nil }
+
+func Fwd(c bool) error {
+	if c {
+		return errors.New("c")
+	}
+	return g()
+}
+`})
+
+	wantNilRefused(t, findAlwaysNil(t, out, "g"), "would be lost")
 }
 
 func TestAlwaysNilErrors_FixableWhenCallersCheckTheErrorWithIfErr(t *testing.T) {

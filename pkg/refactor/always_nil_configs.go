@@ -34,7 +34,8 @@ type AlwaysNilErrorFinding struct {
 	CallSites int
 	Fixable   bool
 	// Propagate is set when remove_return needs propagate: the function
-	// satisfies workspace interfaces, and every method they change returns nil.
+	// satisfies workspace interfaces, and every method they change returns nil,
+	// or a function that returns its call whole loses the result too.
 	Propagate bool
 	// Reason says what stops remove_return when Fixable is false.
 	Reason string
@@ -184,11 +185,17 @@ func (r *alwaysNilRun) judge(v *analysis.View, idx *analysis.ReferenceIndex, dec
 
 	// The results left after removal, as the declaration writes them.
 	returns := signatureOf(decl.Decl.Type).returns
-	op := ChangeSignatureRequest{
-		FunctionName: key.displayName(), SourceFile: decl.File.Path, Subcommand: "remove_return",
-		NewReturns: returns[:len(returns)-1], PropagateToInterface: len(members) > 0, CachedIndex: idx,
-	}.operation(r.logger)
 	ws := v.Workspace
+	propagate := len(members) > 0
+
+	newOp := func() *ChangeSignatureOperation {
+		return ChangeSignatureRequest{
+			FunctionName: key.displayName(), SourceFile: decl.File.Path, Subcommand: "remove_return",
+			NewReturns: returns[:len(returns)-1], PropagateToInterface: propagate, CachedIndex: idx,
+		}.operation(r.logger)
+	}
+
+	op := newOp()
 
 	err := op.Validate(ws)
 	if err != nil {
@@ -196,6 +203,13 @@ func (r *alwaysNilRun) judge(v *analysis.View, idx *analysis.ReferenceIndex, dec
 	}
 
 	plan, err := op.Execute(ws)
+	if err != nil && op.forwardRefused && !propagate {
+		// A function that returns fn's call whole has to lose the result too.
+		propagate = true
+		op = newOp()
+		plan, err = op.Execute(ws)
+	}
+
 	if err != nil {
 		if len(op.refusals) > 0 {
 			return nilJudgement{reason: slices.MinFunc(op.refusals, compareRefusals).String()}
@@ -218,7 +232,7 @@ func (r *alwaysNilRun) judge(v *analysis.View, idx *analysis.ReferenceIndex, dec
 		return nilJudgement{reason: "the change could not be type-checked and is unverified: " + check.Skipped}
 	}
 
-	return nilJudgement{propagate: len(members) > 0}
+	return nilJudgement{propagate: propagate}
 }
 
 // propagatedRefusal returns why propagate cannot change the method m, which fn

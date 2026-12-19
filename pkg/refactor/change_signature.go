@@ -149,6 +149,10 @@ type ChangeSignatureOperation struct {
 	refusals        []siteRefusal     // every site that stops a remove_param or return change, reported together
 	removedSpans    []pkgtypes.Change // deleted parameters, arguments and folded checks, whose imports may become unused
 	keptImports     []keptImport
+
+	forwards       map[*ast.ReturnStmt]bool // `return f()` of a changed f, in a function that changes with it
+	forwarded      map[*ast.FuncDecl]bool   // declarations changed only because they forward a removed result
+	forwardRefused bool                     // a forwarding return was refused for lack of propagate
 }
 
 // AlteredDecl is a declaration whose signature a ChangeSignatureOperation rewrites.
@@ -357,6 +361,7 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 
 	op.removedSpans = nil
 	op.keptImports = nil
+	op.forwards, op.forwarded, op.forwardRefused = nil, nil, false
 
 	if op.GroupParams {
 		if isIface || op.PropagateToInterface {
@@ -453,6 +458,13 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 		targets, err := op.changedFuncs(sourcePackage, sourceFile, typeName, methodName, isIface, members)
 		if err != nil {
 			return nil, err
+		}
+
+		if op.RemovedReturnIndex >= 0 {
+			targets, err = op.withForwarders(ws, idx, targets, plan)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		callSiteCount, err = op.planReturns(ws, idx, targets, plan)
@@ -844,29 +856,7 @@ func (op *ChangeSignatureOperation) writeResults(funcDecl *ast.FuncDecl, signatu
 	}
 
 	if len(namedReturns) > 0 {
-		signature.WriteString(" ")
-
-		needsParens := len(namedReturns) > 1 || namedReturns[0].Name != ""
-		if needsParens {
-			signature.WriteString("(")
-		}
-
-		for i, ret := range namedReturns {
-			if i > 0 {
-				signature.WriteString(", ")
-			}
-
-			if ret.Name != "" {
-				signature.WriteString(ret.Name)
-				signature.WriteString(" ")
-			}
-
-			signature.WriteString(ret.Type)
-		}
-
-		if needsParens {
-			signature.WriteString(")")
-		}
+		signature.WriteString(resultsText(namedReturns))
 	} else if len(op.NewReturns) > 0 {
 		signature.WriteString(" ")
 

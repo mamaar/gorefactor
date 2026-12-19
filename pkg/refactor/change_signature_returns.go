@@ -110,7 +110,7 @@ func (op *ChangeSignatureOperation) planReturns(
 		for _, site := range idx.CallSitesOf(t) {
 			fold := foldPlan{Refusals: addedResultRefusals(site)}
 			if op.RemovedReturnIndex >= 0 {
-				fold = removedResultFold(site.Pkg.TypesInfo, idx, site, op.RemovedReturnIndex)
+				fold = op.removedFold(idx, site)
 			}
 
 			calls = append(calls, plannedCall{site: site, target: t, fold: fold})
@@ -128,6 +128,24 @@ func (op *ChangeSignatureOperation) planReturns(
 	}
 
 	return sites, nil
+}
+
+// removedFold plans how the call at site loses its removed result. A call
+// returned whole by a function that changes with the target needs no edit;
+// one returned by a function that does not is refused.
+func (op *ChangeSignatureOperation) removedFold(idx *analysis.ReferenceIndex, site analysis.CallSite) foldPlan {
+	ret, decl := forwardOf(site)
+
+	switch {
+	case ret == nil:
+		return removedResultFold(site.Pkg.TypesInfo, idx, site, op.RemovedReturnIndex)
+	case op.forwards[ret] || op.PropagateToInterface:
+		return foldPlan{} // the function changes too, or propagate recorded why it cannot
+	}
+
+	op.forwardRefused = true
+
+	return foldPlan{Refusals: []returnRefusal{forwardRefusal(site, decl)}}
 }
 
 // plannedCall is a call site of a target with how its result change folds.
@@ -205,7 +223,19 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 		op.refuse(ws, d.Decl.Name.Pos(), fmt.Sprintf("%s has no results and does not end in a return, so an added result has nothing to return", d.Decl.Name.Name))
 	}
 
+	losesError := false
+
+	if op.forwarded[d.Decl] {
+		fn, ok := info.Defs[d.Decl.Name].(*gotypes.Func)
+		losesError = ok && gotypes.AssignableTo(fn.Signature().Results().At(op.RemovedReturnIndex).Type(), errorType)
+	}
+
 	walkBodyForReturnStmts(d.Decl.Body, func(ret *ast.ReturnStmt) {
+		if op.forwards[ret] {
+			op.planForward(ws, d, ret, n, plan)
+			return
+		}
+
 		if len(ret.Results) != n {
 			reason := "return forwards a multi-value call, so its results cannot be changed"
 			if len(ret.Results) == 0 {
@@ -214,6 +244,11 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 
 			op.refuse(ws, ret.Pos(), reason)
 
+			return
+		}
+
+		if losesError && !isUniverseNil(info, ret.Results[op.RemovedReturnIndex]) {
+			op.refuse(ws, ret.Results[op.RemovedReturnIndex].Pos(), fmt.Sprintf("%s forwards a result that is being removed, and this return gives an error other than nil there, which would be lost", d.Decl.Name.Name))
 			return
 		}
 

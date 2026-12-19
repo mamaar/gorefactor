@@ -1,0 +1,246 @@
+package refactor
+
+import (
+	"fmt"
+	"go/ast"
+	gotypes "go/types"
+	"slices"
+	"strings"
+
+	"github.com/mamaar/gorefactor/pkg/analysis"
+	pkgtypes "github.com/mamaar/gorefactor/pkg/types"
+)
+
+// forwardOf returns the return statement whose only result is the call at site
+// and the function declaration holding it. Both are nil for a call anywhere
+// else, including inside a func literal.
+func forwardOf(site analysis.CallSite) (*ast.ReturnStmt, *ast.FuncDecl) {
+	ret, ok := site.Cursor.Parent().Node().(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 || ret.Results[0] != site.Call {
+		return nil, nil
+	}
+
+	decl, ok := enclosingFunc(site.Cursor).(*ast.FuncDecl)
+	if !ok {
+		return nil, nil
+	}
+
+	return ret, decl
+}
+
+// withForwarders returns targets plus, with propagate, the functions that
+// forward a target's results with `return target()`, their interface methods and
+// implementations, and the forwarders of those in turn. It adds the
+// result change of each to plan and records the forwarding returns in op.forwards.
+func (op *ChangeSignatureOperation) withForwarders(
+	ws *pkgtypes.Workspace, idx *analysis.ReferenceIndex, targets []*gotypes.Func, plan *pkgtypes.RefactoringPlan,
+) ([]*gotypes.Func, error) {
+	decls := buildFuncDeclIndex(ws)
+	in := make(map[*gotypes.Func]bool, len(targets))
+
+	for _, t := range targets {
+		in[canonicalFunc(t)] = true
+	}
+
+	var survey *ifaceSurvey
+
+	op.forwards = make(map[*ast.ReturnStmt]bool)
+	op.forwarded = make(map[*ast.FuncDecl]bool)
+	all := slices.Clone(targets)
+
+	for i := 0; i < len(all); i++ { // all grows as forwarders are found
+		for _, site := range idx.CallSitesOf(all[i]) {
+			ret, decl := forwardOf(site)
+			if ret == nil {
+				continue
+			}
+
+			w, ok := site.Pkg.TypesInfo.Defs[decl.Name].(*gotypes.Func)
+			if !ok {
+				continue
+			}
+
+			w = canonicalFunc(w)
+			if !in[w] && op.PropagateToInterface {
+				if survey == nil {
+					survey = surveyInterfaces(ws)
+				}
+
+				added, err := op.addForwarder(ws, survey, decls, w, in, plan)
+				if err != nil {
+					return nil, err
+				}
+
+				all = append(all, added...)
+			}
+
+			if in[w] {
+				op.forwards[ret] = true
+			}
+		}
+	}
+
+	return all, nil
+}
+
+// addForwarder adds the result change of the forwarder w and of the methods
+// that must change with it, and returns those it added to in. A function that
+// cannot change is recorded as a refusal and left out.
+func (op *ChangeSignatureOperation) addForwarder(
+	ws *pkgtypes.Workspace, survey *ifaceSurvey, decls map[*gotypes.Func]*funcDecl, w *gotypes.Func,
+	in map[*gotypes.Func]bool, plan *pkgtypes.RefactoringPlan,
+) ([]*gotypes.Func, error) {
+	group := []*gotypes.Func{w}
+
+	if w.Signature().Recv() != nil {
+		var err error
+
+		group, err = methodClosure(survey, w, func(f *gotypes.Func, ext ifaceCandidate) error {
+			return externalInterfaceError("change", f, ext)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("forwarder %s: %w", funcLabel(w), err)
+		}
+	}
+
+	var added []*gotypes.Func
+
+	for _, f := range group {
+		f = canonicalFunc(f)
+		if in[f] {
+			continue
+		}
+
+		err := stdMethodError("change", f)
+		if err != nil {
+			return nil, err
+		}
+
+		d := decls[f]
+		if d == nil {
+			return nil, &pkgtypes.RefactorError{
+				Type:    pkgtypes.SymbolNotFound,
+				Message: fmt.Sprintf("cannot change %s: its declaration is not in a file of the workspace; no changes were made", funcLabel(f)),
+			}
+		}
+
+		if op.refuseForwarder(ws, d, f) {
+			continue
+		}
+
+		in[f] = true
+		added = append(added, f)
+		op.addResultChange(ws, d, f, plan)
+	}
+
+	return added, nil
+}
+
+// refuseForwarder records why the declaration d of f cannot lose a result and
+// reports whether it did.
+func (op *ChangeSignatureOperation) refuseForwarder(ws *pkgtypes.Workspace, d *funcDecl, f *gotypes.Func) bool {
+	if d.Decl == nil {
+		return false
+	}
+
+	switch {
+	case hasTypeParams(d.Decl):
+		op.refuse(ws, d.Decl.Name.Pos(), fmt.Sprintf("%s %s", funcLabel(f), genericUnsupported))
+	case isTestEntryPoint(d.File.Path, d.Decl):
+		op.refuse(ws, d.Decl.Name.Pos(), fmt.Sprintf("%s %s", funcLabel(f), testEntryPointRefusal))
+	default:
+		return false
+	}
+
+	return true
+}
+
+// addResultChange adds to plan the removal of the result from the signature of
+// d, the declaration of f, and records it as altered.
+func (op *ChangeSignatureOperation) addResultChange(ws *pkgtypes.Workspace, d *funcDecl, f *gotypes.Func, plan *pkgtypes.RefactoringPlan) {
+	var recv string
+
+	if d.Decl == nil {
+		recv = receiverNamed(f).Obj().Name()
+	} else {
+		recv = receiverTypeName(d.Decl)
+		op.forwarded[d.Decl] = true
+	}
+
+	ft := d.FuncType()
+	results := slices.Delete(op.extractNamedReturnParams(ft), op.RemovedReturnIndex, op.RemovedReturnIndex+1)
+	start, end := op.tokenPosToOffset(ws, ft.Params.End()), op.tokenPosToOffset(ws, ft.Results.End())
+
+	plan.Changes = append(plan.Changes, pkgtypes.Change{
+		File:        d.File.Path,
+		Start:       start,
+		End:         end,
+		OldText:     string(d.File.OriginalContent[start:end]),
+		NewText:     resultsText(results),
+		Description: fmt.Sprintf("Remove result of %s, which forwards a removed result", funcLabel(f)),
+	})
+	op.recordAltered(d.Pkg, recv, f.Name(), d.File.Path)
+	addAffected(plan, d.File.Path)
+}
+
+// resultsText writes a result list after the parameters, with its leading space.
+func resultsText(results []Parameter) string {
+	if len(results) == 0 {
+		return ""
+	}
+
+	parts := make([]string, len(results))
+	for i, r := range results {
+		parts[i] = strings.TrimSpace(r.Name + " " + r.Type)
+	}
+
+	if len(results) == 1 && results[0].Name == "" {
+		return " " + parts[0]
+	}
+
+	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+// forwardRefusal is the refusal of a `return f()` whose enclosing function
+// would have to lose the result too, which needs propagate.
+func forwardRefusal(site analysis.CallSite, decl *ast.FuncDecl) returnRefusal {
+	return returnRefusal{
+		Pos:    site.Call.Pos(),
+		Reason: fmt.Sprintf("the call is returned by %s, so its results cannot be reduced unless %s loses the result too; set propagate to change %s as well", decl.Name.Name, decl.Name.Name, decl.Name.Name),
+	}
+}
+
+// planForward rewrites ret, a `return f()` that forwards the one result of f,
+// which d's function no longer has: it keeps the call and returns nothing.
+// With more results the statement stays as it is.
+func (op *ChangeSignatureOperation) planForward(ws *pkgtypes.Workspace, d *funcDecl, ret *ast.ReturnStmt, n int, plan *pkgtypes.RefactoringPlan) {
+	if n > 1 {
+		return
+	}
+
+	content := d.File.OriginalContent
+	start, end := ws.FileSet.Position(ret.Pos()).Offset, ws.FileSet.Position(ret.End()).Offset
+	call := string(content[ws.FileSet.Position(ret.Results[0].Pos()).Offset:ws.FileSet.Position(ret.Results[0].End()).Offset])
+
+	list := d.Decl.Body.List
+	if list[len(list)-1] != ret {
+		lineStart := strings.LastIndexByte(string(content[:start]), '\n') + 1
+
+		sep := "; "
+		if strings.TrimSpace(string(content[lineStart:start])) == "" {
+			sep = "\n" + string(content[lineStart:start])
+		}
+
+		call += sep + "return"
+	}
+
+	plan.Changes = append(plan.Changes, pkgtypes.Change{
+		File:        d.File.Path,
+		Start:       start,
+		End:         end,
+		OldText:     string(content[start:end]),
+		NewText:     call,
+		Description: fmt.Sprintf("Update return statement in %s", d.Decl.Name.Name),
+	})
+	addAffected(plan, d.File.Path)
+}
