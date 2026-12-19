@@ -178,3 +178,109 @@ func TestAlwaysNilErrors_FunctionDeclaredUnderOneConfigurationIsFixableWhenNothi
 		t.Errorf("f fixable=%v propagate=%v reason=%q, want fixable with propagate", f.Fixable, f.Propagate, f.Reason)
 	}
 }
+
+// settledSets are workspaces whose set of changing declarations is only complete
+// when every build configuration has been looked at; the result must not depend
+// on which configuration forwards.
+func settledSets() map[string]func(forward, other string) (files map[string]string, want map[string]string) {
+	use := "package p\n\nfunc Use() int {\n\tx, err := f(1)\n\tif err != nil {\n\t\treturn 0\n\t}\n\treturn x\n}\n"
+
+	return map[string]func(string, string) (map[string]string, map[string]string){
+		"the named function returns W's call": func(forward, other string) (map[string]string, map[string]string) {
+			return map[string]string{
+					"p/f.go":   "package p\n\nfunc f(n int) (int, error) {\n\tif n == 0 {\n\t\treturn 0, nil\n\t}\n\treturn W(n - 1)\n}\n",
+					"p/w_a.go": tagged(forward, "func W(n int) (int, error) { return f(n) }\n"),
+					"p/w_b.go": tagged(other, "func W(n int) (int, error) { return 3, nil }\n"),
+					"p/use.go": use,
+				}, map[string]string{
+					"p/f.go":   "return W(n - 1)",
+					"p/w_b.go": "func W(n int) int { return 3 }",
+				}
+		},
+		"a shared function returns W's call and f's": func(forward, other string) (map[string]string, map[string]string) {
+			return map[string]string{
+					"p/f.go":   "package p\n\nfunc f(n int) (int, error) { return n, nil }\n\nvar c bool\n\nfunc A(n int) (int, error) {\n\tif c {\n\t\treturn W(n)\n\t}\n\treturn f(n)\n}\n",
+					"p/w_a.go": tagged(forward, "func W(n int) (int, error) { return f(n) }\n"),
+					"p/w_b.go": tagged(other, "func W(n int) (int, error) { return 3, nil }\n"),
+					"p/use.go": use,
+				}, map[string]string{
+					"p/f.go":   "func A(n int) int {",
+					"p/w_b.go": "func W(n int) int { return 3 }",
+				}
+		},
+		"the forwarder of W is an interface method": func(forward, other string) (map[string]string, map[string]string) {
+			return map[string]string{
+					"p/f.go":   "package p\n\nfunc f(n int) (int, error) { return n, nil }\n\ntype R interface{ Run() (int, error) }\n\ntype T struct{}\n\nfunc (T) Run() (int, error) { return W(1) }\n\ntype U struct{}\n\nfunc (U) Run() (int, error) { return 2, nil }\n\nvar _, _ = R(T{}), R(U{})\n",
+					"p/w_a.go": tagged(forward, "func W(n int) (int, error) { return f(n) }\n"),
+					"p/w_b.go": tagged(other, "func W(n int) (int, error) { return 3, nil }\n"),
+					"p/use.go": use,
+				}, map[string]string{
+					"p/f.go":   "Run() int",
+					"p/w_b.go": "func W(n int) int { return 3 }",
+				}
+		},
+	}
+}
+
+func TestChangeSignature_RemoveReturnFindsEveryChangingDeclarationBeforePlanningAnyBody(t *testing.T) {
+	for name, build := range settledSets() {
+		for _, tags := range [][2]string{{"!tagx", "tagx"}, {"tagx", "!tagx"}} {
+			t.Run(name+" "+tags[0], func(t *testing.T) {
+				files, want := build(tags[0], tags[1])
+
+				dir, isErr, msg := removeOf(t, files, "f", "p/f.go", "int")
+				if isErr {
+					t.Fatalf("refused: %s", msg)
+				}
+
+				for file, text := range want {
+					assertFileContains(t, dir, file, text)
+				}
+
+				goVets(t, dir, "", "tagx")
+			})
+		}
+	}
+}
+
+func TestAlwaysNilErrors_AgreesWithRemoveReturnWhateverConfigurationForwards(t *testing.T) {
+	for name, build := range settledSets() {
+		if name == "the named function returns W's call" {
+			continue // f returns a call, so it is not an always-nil function
+		}
+
+		for _, tags := range [][2]string{{"!tagx", "tagx"}, {"tagx", "!tagx"}} {
+			t.Run(name+" "+tags[0], func(t *testing.T) {
+				files, _ := build(tags[0], tags[1])
+
+				f := findAlwaysNilIn(t, callAlwaysNilErrors(t, files), "f", "p/f.go")
+				if !f.Fixable || !f.Propagate {
+					t.Errorf("f fixable=%v propagate=%v reason=%q, want fixable with propagate", f.Fixable, f.Propagate, f.Reason)
+				}
+			})
+		}
+	}
+}
+
+func TestChangeSignature_RemoveReturnInterfaceVariantFindsEveryChangingDeclarationFirst(t *testing.T) {
+	// T.Run, named in the request, returns W's call; W forwards T.Run under one tag.
+	for _, tags := range [][2]string{{"!tagx", "tagx"}, {"tagx", "!tagx"}} {
+		t.Run(tags[0], func(t *testing.T) {
+			files := map[string]string{
+				"p/f.go":   "package p\n\ntype R interface{ Run() (int, error) }\n\ntype T struct{}\n\nfunc (T) Run() (int, error) { return W() }\n\ntype U struct{}\n\nfunc (U) Run() (int, error) { return 2, nil }\n\nvar _, _ = R(T{}), R(U{})\n",
+				"p/w_a.go": tagged(tags[0], "func W() (int, error) { return T{}.Run() }\n"),
+				"p/w_b.go": tagged(tags[1], "func W() (int, error) { return 3, nil }\n"),
+				"p/use.go": "package p\n\nfunc Use(r R) int {\n\tx, err := r.Run()\n\tif err != nil {\n\t\treturn 0\n\t}\n\treturn x\n}\n",
+			}
+
+			dir, isErr, msg := removeOf(t, files, "T.Run", "p/f.go", "int")
+			if isErr {
+				t.Fatalf("refused: %s", msg)
+			}
+
+			assertFileContains(t, dir, "p/f.go", "Run() int")
+			assertFileContains(t, dir, "p/w_b.go", "func W() int { return 3 }")
+			goVets(t, dir, "", "tagx")
+		})
+	}
+}

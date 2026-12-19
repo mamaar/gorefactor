@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	gotypes "go/types"
@@ -161,6 +162,9 @@ type signatureRun struct {
 	// among them needs no run of its own.
 	covered types.SymbolKeySet
 	altered []AlteredDecl
+	// refused is the first refusal of an operation that found sites it cannot
+	// rewrite, which the run reports once no view can link a key that removes it.
+	refused error
 	decls   map[types.SymbolKey]funcTarget
 	// linked holds the targets the view declares for keys linked from other
 	// views, in key order.
@@ -172,15 +176,24 @@ func (r *signatureRun) execute(op *ChangeSignatureOperation) ([]AlteredDecl, err
 	op.CachedIndex = r.idx
 
 	plan, err := op.Execute(r.view.Workspace)
-	if err != nil {
+
+	var refusals *refusalsError
+	if err != nil && !errors.As(err, &refusals) {
 		return nil, fmt.Errorf("execute: %w", err)
 	}
 
-	r.add(plan)
+	if err == nil {
+		r.add(plan)
+	}
 
+	// An operation that refuses has still found the declarations it changes.
 	for _, d := range op.AlteredDecls() {
 		r.covered[d.Key] = struct{}{}
 		r.altered = append(r.altered, d)
+	}
+
+	if err != nil {
+		return op.AlteredDecls(), fmt.Errorf("execute: %w", err)
 	}
 
 	return op.AlteredDecls(), nil
@@ -256,10 +269,10 @@ func planSignatureView(c *viewIndexes, s signatureStrategy, v *analysis.View, li
 		names[i] = d.Key.Name
 	}
 
-	res := configResult{plan: run.plan(), changed: run.covered, reach: run.reach(names), declared: declared}
+	res := configResult{plan: run.plan(), changed: run.covered, reach: run.reach(names), declared: declared, refused: run.refused}
 
 	pv, ok := s.(planVerifier)
-	if ok {
+	if ok && run.refused == nil {
 		pv.verify(v, res.plan)
 	}
 

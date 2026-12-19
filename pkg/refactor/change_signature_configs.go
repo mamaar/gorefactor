@@ -1,6 +1,8 @@
 package refactor
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -259,7 +261,16 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 	p.needsPropagate = p.needsPropagate || op.forwardRefused
 
 	if err != nil {
-		return fmt.Errorf("failed to generate change signature plan: %w", err)
+		err = fmt.Errorf("failed to generate change signature plan: %w", err)
+
+		var refusals *refusalsError
+		if !errors.As(err, &refusals) || p.req.Subcommand != "remove_return" {
+			return err
+		}
+
+		// Another configuration may yet link a declaration that this view's
+		// refused sites need; its last plan decides.
+		r.refused = cmp.Or(r.refused, err)
 	}
 
 	if p.forwarded == nil {

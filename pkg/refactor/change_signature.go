@@ -532,11 +532,16 @@ func (op *ChangeSignatureOperation) refusalError() error {
 			lines[i] = r.String()
 		}
 
-		return fmt.Errorf("%s: %s cannot be changed:\n%s", op.subcommandName(), op.FunctionName, strings.Join(lines, "\n"))
+		return &refusalsError{fmt.Sprintf("%s: %s cannot be changed:\n%s", op.subcommandName(), op.FunctionName, strings.Join(lines, "\n"))}
 	}
 
 	return nil
 }
+
+// refusalsError is the error of an operation that found sites it cannot rewrite.
+type refusalsError struct{ msg string }
+
+func (e *refusalsError) Error() string { return e.msg }
 
 func (op *ChangeSignatureOperation) planDerefParam(isIface bool, sourceFile *pkgtypes.File, ws *pkgtypes.Workspace, sourcePackage *pkgtypes.Package, plan *pkgtypes.RefactoringPlan) error {
 	if op.DerefParam {

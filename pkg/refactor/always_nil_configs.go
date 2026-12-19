@@ -109,9 +109,11 @@ func (r *alwaysNilRun) confirmAcrossConfigs(e *DefaultEngine, views []*analysis.
 	}
 
 	for _, d := range r.decls {
-		if d.Reason != "" || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" || r.viewsAgree(d.key, len(views)) {
+		if d.Reason != "" && !d.sites || r.nilViews[d.key] != r.declViews[d.key] || r.signatureRefusal(d.key, d.Function, d.File, d.shape) != "" || r.viewsAgree(d.key, len(views)) {
 			continue
 		}
+
+		d.Reason = ""
 
 		req := ChangeSignatureRequest{
 			FunctionName: d.key.displayName(), SourceFile: d.File, Subcommand: "remove_return",
@@ -248,6 +250,9 @@ type alwaysNilDecl struct {
 	key   declKey
 	shape string
 	keep  []string // the result types left when the last is removed
+	// sites is set when the reason is sites a view could not rewrite, which
+	// the declarations of another view may remove.
+	sites bool
 }
 
 // alwaysNilRun gathers the always-nil declarations and the calls of each view.
@@ -317,7 +322,7 @@ func (r *alwaysNilRun) visit(v *analysis.View) error {
 
 		j := r.judge(v, idx, decls, survey, fn, key, decl)
 
-		if j.reason == "" {
+		if j.fingerprint != "" {
 			r.plans[key] = append(r.plans[key], j.fingerprint)
 		}
 
@@ -343,8 +348,12 @@ func (r *alwaysNilRun) visit(v *analysis.View) error {
 type nilJudgement struct {
 	reason    string
 	propagate bool
-	// fingerprint identifies the plan that was accepted.
+	// fingerprint identifies the plan that was accepted, or the sites that were
+	// refused when sites is set.
 	fingerprint string
+	// sites is set when the refusal is of sites that another configuration's
+	// declarations can remove.
+	sites bool
 }
 
 // fingerprintOf identifies the changes of plan, whatever their order.
@@ -352,6 +361,19 @@ func fingerprintOf(plan *types.RefactoringPlan) string {
 	ids := make([]string, len(plan.Changes))
 	for i, c := range plan.Changes {
 		ids[i] = fmt.Sprintf("%#v", identityOf(c))
+	}
+
+	slices.Sort(ids)
+	sum := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+
+	return string(sum[:])
+}
+
+// refusalFingerprint identifies refusals, whatever their order.
+func refusalFingerprint(refusals []siteRefusal) string {
+	ids := make([]string, len(refusals))
+	for i, r := range refusals {
+		ids[i] = r.String()
 	}
 
 	slices.Sort(ids)
@@ -412,7 +434,7 @@ func (r *alwaysNilRun) judge(v *analysis.View, idx *analysis.ReferenceIndex, dec
 
 	if err != nil {
 		if len(op.refusals) > 0 {
-			return nilJudgement{reason: slices.MinFunc(op.refusals, compareRefusals).String()}
+			return nilJudgement{reason: slices.MinFunc(op.refusals, compareRefusals).String(), sites: true, fingerprint: refusalFingerprint(op.refusals)}
 		}
 
 		return nilJudgement{reason: err.Error()}
@@ -464,8 +486,8 @@ func (r *alwaysNilRun) add(v *analysis.View, fn *gotypes.Func, decl *funcDecl, k
 		r.decls[site] = d
 	}
 
-	if d.Reason == "" {
-		d.Reason = j.reason
+	if d.Reason == "" && j.reason != "" {
+		d.Reason, d.sites = j.reason, j.sites
 	}
 
 	d.Propagate = d.Propagate || j.propagate

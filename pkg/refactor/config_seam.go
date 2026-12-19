@@ -28,6 +28,10 @@ type configResult struct {
 	// blockers holds the uses in the view that the operation of a gatedPlanner
 	// must not proceed past. Their Configs are filled in when views are combined.
 	blockers []types.Blocker
+	// refused is set when the view's plan found sites it cannot rewrite. Another
+	// view may still link keys that remove them, so only the error of the view's
+	// last plan counts.
+	refused error
 }
 
 // declaredFuncKeys returns the keys of the functions and interface methods ws
@@ -309,6 +313,13 @@ func planAcrossViews(views []*analysis.View, p configPlanner, maxRounds int) (*t
 	if err != nil {
 		return nil, rounds, err
 	}
+
+	for i, res := range run.results {
+		if res.refused != nil {
+			return nil, rounds, run.configError(views[i], res.refused)
+		}
+	}
+
 	var unverified []types.Blocker
 
 	g, ok := p.(gatedPlanner)
