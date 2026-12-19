@@ -29,7 +29,7 @@ func TestMutationRun_InBackground(t *testing.T) {
 
 	state := NewMCPServer(slog.New(slog.DiscardHandler))
 
-	_, err := state.LoadWorkspace(t.Context(), dir)
+	_, err := state.LoadWorkspace(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

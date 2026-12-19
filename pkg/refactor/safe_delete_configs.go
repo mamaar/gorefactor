@@ -56,8 +56,8 @@ func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeyS
 	)
 
 	for i, req := range p.reqs {
-		found, err := p.operation(req, nil).rootsIn(ws, nil)
-		if err != nil && len(found) == 0 {
+		_, _, _, symbol, err := p.operation(req, nil).resolveSourceAndSymbol(ws)
+		if err != nil {
 			err = p.stepError(i, err)
 			if p.lookupErrs[i] == nil {
 				p.lookupErrs[i] = err
@@ -71,7 +71,8 @@ func (p *safeDeletePlanner) rootsIn(ws *types.Workspace, linked types.SymbolKeyS
 		}
 
 		p.found[i] = true
-		roots = append(roots, found...)
+
+		roots = append(roots, symbol)
 	}
 
 	return withLinkedSymbols(ws, roots, linked), notFound

@@ -42,6 +42,7 @@ package switchchain
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -342,7 +343,7 @@ func (w *walker) tryChain(root *ast.IfStmt, fnName string) bool {
 
 	// The hazard checks describe the chain itself rather than the shape it maps
 	// onto, so their explanation is the more useful one when both fire.
-	reason := firstReason(w.hazards(root, links, final), classReason)
+	reason := cmp.Or(w.hazards(root, links, final), classReason)
 
 	text := ""
 	if reason == "" {
@@ -1174,16 +1175,4 @@ func chainOf(root *ast.IfStmt) ([]*ast.IfStmt, *ast.BlockStmt) {
 			return links, nil
 		}
 	}
-}
-
-// firstReason returns the first non-empty reason, which is the explanation the
-// caller is meant to act on.
-func firstReason(reasons ...string) string {
-	for _, r := range reasons {
-		if r != "" {
-			return r
-		}
-	}
-
-	return ""
 }

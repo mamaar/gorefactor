@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -41,7 +40,7 @@ func TestSyncWorkspaceChanges_ReachesBuiltSecondaryViews(t *testing.T) {
 	s := NewMCPServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer s.Close()
 
-	_, err := s.LoadWorkspace(context.Background(), root)
+	_, err := s.LoadWorkspace(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +123,14 @@ func TestApplyWatchedChanges_DropsBatchesOfAReplacedWatcher(t *testing.T) {
 		}
 	}
 
-	_, err := s.LoadWorkspace(t.Context(), roots[0])
+	_, err := s.LoadWorkspace(roots[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	replaced := s.watcher
 
-	_, err = s.LoadWorkspace(t.Context(), roots[1])
+	_, err = s.LoadWorkspace(roots[1])
 	if err != nil {
 		t.Fatal(err)
 	}

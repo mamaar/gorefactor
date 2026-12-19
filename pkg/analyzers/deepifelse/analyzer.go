@@ -37,6 +37,7 @@
 package deepifelse
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -574,7 +575,7 @@ func (w *walker) flattenChain(root *ast.IfStmt, d dest) flattened {
 		stmts = append(stmts, text)
 		// why describes this chain; reason came from a nested one. The outer
 		// explanation is the one that says where flattening actually stopped.
-		return flattened{strings.Join(stmts, "\n"), lifted, firstReason(why, reason)}
+		return flattened{strings.Join(stmts, "\n"), lifted, cmp.Or(why, reason)}
 	}
 
 	for i, link := range links {
@@ -585,18 +586,18 @@ func (w *walker) flattenChain(root *ast.IfStmt, d dest) flattened {
 			switch {
 			case ok:
 				stmts = append(stmts, res.text)
-				return flattened{strings.Join(stmts, "\n"), lifted + res.lifted, firstReason(reason, res.reason)}
+				return flattened{strings.Join(stmts, "\n"), lifted + res.lifted, cmp.Or(reason, res.reason)}
 			case finalClash != "":
 				// Neither move is available: inversion was refused and eliding
 				// would leave the final else to be dedented, which collides.
-				return stop(link, firstReason(why, finalClash))
+				return stop(link, cmp.Or(why, finalClash))
 			default:
 				// Elision will still flatten this link, but a level of nesting
 				// stays that inverting would have removed. That is worth
 				// reporting: it is usually the "run fix_if_init_assignments
 				// first" case, where a second tool gets the caller the rest of
 				// the way.
-				reason = firstReason(why, reason)
+				reason = cmp.Or(why, reason)
 			}
 		}
 
@@ -617,7 +618,7 @@ func (w *walker) flattenChain(root *ast.IfStmt, d dest) flattened {
 
 		stmts = append(stmts, header+" {\n"+srctext.IndentLines(body.text, "\t")+"\n}")
 		lifted += 1 + body.lifted
-		reason = firstReason(reason, body.reason)
+		reason = cmp.Or(reason, body.reason)
 	}
 
 	if final != nil {
@@ -628,7 +629,7 @@ func (w *walker) flattenChain(root *ast.IfStmt, d dest) flattened {
 
 		stmts = append(stmts, res.text)
 		lifted += res.lifted
-		reason = firstReason(reason, res.reason)
+		reason = cmp.Or(reason, res.reason)
 	}
 
 	return flattened{strings.Join(stmts, "\n"), lifted, reason}
@@ -685,7 +686,7 @@ func (w *walker) invert(link *ast.IfStmt, final *ast.BlockStmt, d dest, read map
 	return flattened{
 		text:   text,
 		lifted: 1 + guard.lifted + body.lifted,
-		reason: firstReason(guard.reason, body.reason),
+		reason: cmp.Or(guard.reason, body.reason),
 	}, true, ""
 }
 
@@ -744,7 +745,7 @@ func (w *walker) flattenBlock(block *ast.BlockStmt, d dest) flattened {
 
 		res := w.flattenChain(ifStmt, d)
 
-		reason = firstReason(reason, res.reason)
+		reason = cmp.Or(reason, res.reason)
 		if res.lifted == 0 {
 			continue
 		}
@@ -1042,18 +1043,6 @@ func union(a, b map[string]bool) map[string]bool {
 	}
 
 	return names
-}
-
-// firstReason keeps the reason closest to the outside of the rewrite, which is
-// the one describing where flattening actually stopped.
-func firstReason(reasons ...string) string {
-	for _, r := range reasons {
-		if r != "" {
-			return r
-		}
-	}
-
-	return ""
 }
 
 // nameList renders a set of identifiers for a reason string, sorted so the

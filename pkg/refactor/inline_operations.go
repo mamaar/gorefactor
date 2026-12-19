@@ -335,24 +335,24 @@ func (op *InlineFunctionOperation) Description() string {
 		op.FunctionName, op.SourceFile, strings.Join(op.TargetFiles, " "))
 }
 
-// functionSymbol returns the function to inline and the package holding
-// op.SourceFile, or nil when that package declares no such function.
-func (op *InlineFunctionOperation) functionSymbol(ws *types.Workspace) (*types.Symbol, *types.Package, error) {
+// functionSymbol returns the function to inline, or nil when the package
+// holding op.SourceFile declares no such function.
+func (op *InlineFunctionOperation) functionSymbol(ws *types.Workspace) (*types.Symbol, error) {
 	_, pkg, err := ws.FindFile(op.SourceFile)
 	if errors.Is(err, types.ErrFileNotFound) {
-		return nil, nil, nil
+		return nil, nil //nolint:nilnil // nil is documented as no such function
 	}
 
 	if err != nil || pkg.Symbols == nil {
-		return nil, pkg, err
+		return nil, err
 	}
 
-	return pkg.Symbols.Functions[op.FunctionName], pkg, nil
+	return pkg.Symbols.Functions[op.FunctionName], nil
 }
 
 // target returns the function to inline, or an error when there is none.
 func (op *InlineFunctionOperation) target(ws *types.Workspace) (*types.Symbol, error) {
-	sym, _, err := op.functionSymbol(ws)
+	sym, err := op.functionSymbol(ws)
 	if err != nil {
 		return nil, fmt.Errorf("find function implementation: %w", err)
 	}

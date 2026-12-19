@@ -17,7 +17,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-// DefaultEngine implements the Engine interface
+// DefaultEngine plans refactorings of the workspace it loaded and applies them.
 type DefaultEngine struct {
 	set        *analysis.WorkspaceSet
 	validator  *Validator

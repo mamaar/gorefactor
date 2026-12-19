@@ -52,7 +52,7 @@ func NewMCPServer(logger *slog.Logger) *MCPServer {
 // It builds the reference index upfront and starts a background watcher for incremental updates.
 // On failure the previous workspace and its watcher stay.
 // Returns (indexBuilt, error) where indexBuilt indicates if the reference index was successfully built.
-func (s *MCPServer) LoadWorkspace(ctx context.Context, path string) (bool, error) {
+func (s *MCPServer) LoadWorkspace(path string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

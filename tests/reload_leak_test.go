@@ -92,7 +92,7 @@ func TestLoadWorkspace_ReloadDoesNotLeakDescriptorsOrGoroutines(t *testing.T) {
 	dir := reloadFixture(t)
 	s := mcp.NewMCPServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	_, err := s.LoadWorkspace(context.Background(), dir)
+	_, err := s.LoadWorkspace(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestLoadWorkspace_ReloadDoesNotLeakDescriptorsOrGoroutines(t *testing.T) {
 	fdsBefore, goroutinesBefore := openFDs(t), runtime.NumGoroutine()
 
 	for range reloadCount {
-		_, err := s.LoadWorkspace(context.Background(), dir)
+		_, err := s.LoadWorkspace(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,13 +115,13 @@ func TestLoadWorkspace_FailedLoadKeepsTheWatcherWithoutLeaking(t *testing.T) {
 	s := mcp.NewMCPServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	fdsBefore, goroutinesBefore := openFDs(t), runtime.NumGoroutine()
 
-	_, err := s.LoadWorkspace(context.Background(), dir)
+	_, err := s.LoadWorkspace(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for range reloadCount {
-		_, err = s.LoadWorkspace(context.Background(), dir+"/does-not-exist")
+		_, err = s.LoadWorkspace(dir+"/does-not-exist")
 		if err == nil {
 			t.Fatal("expected load of a missing path to fail")
 		}

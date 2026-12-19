@@ -125,7 +125,7 @@ func (p *inlineFunctionPlanner) planIn(v *analysis.View, linked types.SymbolKeyS
 		return configResult{}, fmt.Errorf("inline function operation validation failed: %w", err)
 	}
 
-	sym, _, err := op.functionSymbol(ws)
+	sym, err := op.functionSymbol(ws)
 	if err != nil {
 		return configResult{}, err
 	}

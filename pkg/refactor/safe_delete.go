@@ -111,7 +111,7 @@ func (op *SafeDeleteOperation) BlockingReferences(ws *pkgtypes.Workspace) ([]pkg
 		return op.blocking, nil
 	}
 
-	targets, err := op.targetsIn(ws, nil)
+	targets, err := op.targetsIn(ws)
 	if err != nil {
 		return nil, err
 	}
@@ -127,27 +127,13 @@ func (op *SafeDeleteOperation) BlockingReferences(ws *pkgtypes.Workspace) ([]pkg
 }
 
 // targetsIn returns the declarations to delete in ws.
-func (op *SafeDeleteOperation) targetsIn(ws *pkgtypes.Workspace, linked pkgtypes.SymbolKeySet) ([]deletionTarget, error) {
-	roots, notFound := op.rootsIn(ws, linked)
-	if len(roots) == 0 {
-		return nil, notFound
+func (op *SafeDeleteOperation) targetsIn(ws *pkgtypes.Workspace) ([]deletionTarget, error) {
+	_, _, _, symbol, err := op.resolveSourceAndSymbol(ws)
+	if err != nil {
+		return nil, err
 	}
 
-	return op.targetsOf(ws, roots)
-}
-
-// rootsIn returns the symbols ws is asked to delete: the requested one and
-// those the linked keys name. When there are none it also returns the
-// requested symbol's lookup error.
-func (op *SafeDeleteOperation) rootsIn(ws *pkgtypes.Workspace, linked pkgtypes.SymbolKeySet) ([]*pkgtypes.Symbol, error) {
-	var roots []*pkgtypes.Symbol
-
-	_, _, _, symbol, notFound := op.resolveSourceAndSymbol(ws)
-	if notFound == nil {
-		roots = append(roots, symbol)
-	}
-
-	return withLinkedSymbols(ws, roots, linked), notFound
+	return op.targetsOf(ws, []*pkgtypes.Symbol{symbol})
 }
 
 // targetsOf returns the declarations of roots and of what goes with them,
@@ -425,7 +411,7 @@ func declaredInFile(pkg *pkgtypes.Package, file *pkgtypes.File, name string) map
 }
 
 func (op *SafeDeleteOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.RefactoringPlan, error) {
-	targets, err := op.targetsIn(ws, nil)
+	targets, err := op.targetsIn(ws)
 	if err != nil {
 		return nil, err
 	}

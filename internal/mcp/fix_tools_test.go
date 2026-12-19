@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"go/parser"
 	"go/token"
 	"io"
@@ -161,7 +160,7 @@ func loadFixWorkspace(t *testing.T, files map[string]string) (*MCPServer, *types
 
 	state := NewMCPServer(slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	_, err := state.LoadWorkspace(context.Background(), root)
+	_, err := state.LoadWorkspace(root)
 	if err != nil {
 		t.Fatal(err)
 	}
