@@ -31,6 +31,9 @@ type usageNode struct {
 	ifaceMethod bool
 	// embeddedBy holds, on an interface type node, the interface types that embed it.
 	embeddedBy []*usageNode
+	// exposed is set on an interface type the type of an exported
+	// declaration reaches, which makes its methods API whatever its name.
+	exposed bool
 
 	out     []*usageNode // declarations this one references (counted edges only)
 	testOut []*usageNode // non-test declarations a test declaration references
@@ -52,15 +55,15 @@ func (n *usageNode) exported() bool {
 	return n.symbol.Exported && len(n.exposers()) > 0
 }
 
-// exposers returns the exported interface types among the interface of the
-// interface method n and those that embed it at any depth.
+// exposers returns the interface types among the interface of the interface
+// method n and those that embed it at any depth that are exported or exposed.
 func (n *usageNode) exposers() []*usageNode {
 	var out []*usageNode
 
 	var visit func(t *usageNode)
 
 	visit = func(t *usageNode) {
-		if t.symbol != nil && t.symbol.Exported {
+		if t.symbol != nil && (t.symbol.Exported || t.exposed) {
 			out = append(out, t)
 		}
 
@@ -340,6 +343,14 @@ func (g *usageGraph) linkEmbeddedInterfaces(ws *types.Workspace) {
 func buildUsageGraph(ws *types.Workspace, resolver *SymbolResolver, idx *ReferenceIndex) *usageGraph {
 	g := newUsageGraph(ws)
 	g.linkEmbeddedInterfaces(ws)
+
+	for pos := range exposedInterfaces(ws) {
+		n := g.nodes[pos]
+		if n != nil {
+			n.exposed = true
+		}
+	}
+
 	typed := g.addTypedEdges(idx.workspaceIdx)
 	g.addNameEdges(resolver, idx, typed)
 	g.addEmbeddedEdges(ws, resolver, idx.workspaceIdx)

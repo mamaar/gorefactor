@@ -217,8 +217,8 @@ func TestUnused_MethodsOfAnUnusedInterfaceAreNotReportedApart(t *testing.T) {
 
 func TestUnused_InterfaceMethodReportRespectsPackageFilter(t *testing.T) {
 	files := map[string]string{
-		"p/p.go": "package p\n\ntype store interface{ Save() }\n\nvar V store\n",
-		"q/q.go": "package q\n\ntype store interface{ Load() }\n\nvar V store\n",
+		"p/p.go": "package p\n\ntype store interface{ Save() }\n\nvar v store\n\nfunc init() { _ = v }\n",
+		"q/q.go": "package q\n\ntype store interface{ Load() }\n\nvar v store\n\nfunc init() { _ = v }\n",
 	}
 
 	if got := uimReported(t, map[string]any{"package": "q"}, files); !reflect.DeepEqual(got, []string{"q.go:Load"}) {
@@ -411,7 +411,7 @@ func TestUnused_InterfaceMethodOnlyAnotherPackagesTestNeedsIsReportedAsOnlyTests
 		"lib/lib.go":      "package lib\n\ntype a interface {\n\tM() int\n\tKeep()\n}\n\ntype impl struct{}\n\nfunc (impl) M() int { return 0 }\nfunc (impl) Keep()  {}\n\nfunc Mk() a { return impl{} }\n",
 		"main.go":         "package main\n\nimport \"example.com/ot/lib\"\n\nfunc main() { lib.Mk().Keep() }\n",
 		"lib/lib_test.go": "package lib_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/ot/lib\"\n)\n\ntype y interface{ M() int }\n\nfunc TestY(t *testing.T) { var _ y = lib.Mk() }\n",
-	}, nil, "a", "M", "lib/lib.go")
+	}, map[string]any{"include_exported": true}, "a", "M", "lib/lib.go")
 
 	if finding == nil || !strings.HasPrefix(finding["reason"].(string), "Only referenced from tests") || finding["safe_to_delete"] != false {
 		t.Errorf("finding = %v, want only tests, not safe", finding)
@@ -559,5 +559,140 @@ func TestLint_UnusedExportNamesSafeDeleteForInterfaceMethodWhateverTheCause(t *t
 		if !strings.Contains(line, "safe_delete") {
 			t.Errorf("%s: finding does not name safe_delete: %s", method, line)
 		}
+	}
+}
+
+const uimDynamic = `package main
+
+import (
+%s
+)
+
+type shape interface {
+	%s
+	Keep()
+}
+
+type impl struct{}
+
+func (impl) %s
+func (impl) Keep() {}
+
+func mk() shape { return impl{} }
+
+type wrap struct {
+	shape
+	n int
+}
+
+%s
+
+func main() {
+	mk().Keep()
+	%s
+}
+`
+
+// A method that live code reaches through a value that is not statically the
+// interface (a struct embedding it, handed to any or to an outside interface)
+// is used for unused as for safe_delete: both judge it by the same uses.
+func TestUnused_InterfaceMethodReachedDynamicallyIsNotReportedAndAgreesWithSafeDelete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		imports, method, impl, decls, body string
+		reported                           bool
+	}{
+		"struct embedding it reaches any":    {imports: `"fmt"`, method: "String() string", impl: `String() string { return "" }`, body: "fmt.Println(wrap{mk(), 1})"},
+		"pointer to such a struct":           {imports: `"fmt"`, method: "String() string", impl: `String() string { return "" }`, body: "fmt.Println(&wrap{mk(), 1})"},
+		"embedded two levels deep":           {imports: `"fmt"`, method: "String() string", impl: `String() string { return "" }`, decls: "type inner struct{ shape }\n\ntype outer struct{ inner }", body: "fmt.Println(outer{inner{mk()}})"},
+		"MarshalJSON through json.Marshal":   {imports: `"encoding/json"`, method: "MarshalJSON() ([]byte, error)", impl: `MarshalJSON() ([]byte, error) { return nil, nil }`, body: "_, _ = json.Marshal(wrap{mk(), 1})"},
+		"Unwrap through errors.Is":           {imports: "\"errors\"\n\t\"io\"", method: "Unwrap() error", impl: `Unwrap() error { return nil }`, decls: "type wrapErr struct{ shape }\n\nfunc (wrapErr) Error() string { return \"\" }", body: "_ = errors.Is(wrapErr{mk()}, io.EOF)"},
+		"Flush asserted to http.Flusher":     {imports: `"net/http"`, method: "Flush()", impl: `Flush() {}`, body: "var w any = wrap{mk(), 1}\n\t_, _ = w.(http.Flusher)"},
+		"selected by a template string":      {imports: "\"os\"\n\t\"text/template\"", method: "Title() string", impl: `Title() string { return "" }`, body: "_ = template.Must(template.New(\"t\").Parse(\"{{.Title}}\")).Execute(os.Stdout, wrap{mk(), 1})"},
+		"embedding struct never leaves":      {method: "String() string", impl: `String() string { return "" }`, body: "_ = wrap{mk(), 1}", reported: true},
+		"nothing builds an embedding struct": {method: "String() string", impl: `String() string { return "" }`, reported: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := fmt.Sprintf(uimDynamic, tc.imports, tc.method, tc.impl, tc.decls, tc.body)
+			method := tc.method[:strings.IndexByte(tc.method, '(')]
+
+			finding, accepted := uimFinding(t, map[string]string{"p/p.go": src}, nil, "shape", method, "p/p.go")
+
+			if (finding != nil) != tc.reported {
+				t.Errorf("reported = %v, want %v: %v", finding != nil, tc.reported, finding)
+			}
+
+			if accepted != tc.reported {
+				t.Errorf("safe_delete accepted = %v, want %v", accepted, tc.reported)
+			}
+		})
+	}
+}
+
+const uimAPI = `package main
+
+type closer interface {
+	Shut() error
+	Keep()
+}
+
+type impl struct{}
+
+func (impl) Shut() error { return nil }
+func (impl) Keep()       {}
+
+func mk() closer { return impl{} }
+
+%s
+
+func main() {
+	mk().Keep()
+}
+`
+
+// A method with an exported name is part of the exported API when its
+// interface is reachable from the type of an exported package-level
+// declaration, whatever the interface's own name.
+func TestUnused_InterfaceMethodOfAnUnexportedInterfaceTheAPIExposesIsExported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		decls    string
+		exported bool
+	}{
+		"alias of it":                      {decls: "type Wide = closer", exported: true},
+		"defined type from it":             {decls: "type Wide closer", exported: true},
+		"exported struct embedding it":     {decls: "type Box struct{ closer }", exported: true},
+		"result of an exported function":   {decls: "func Mk() closer { return mk() }", exported: true},
+		"parameter of an exported func":    {decls: "func Use(c closer) { c.Keep() }", exported: true},
+		"exported variable":                {decls: "var V closer", exported: true},
+		"exported field":                   {decls: "type Cfg struct{ C closer }", exported: true},
+		"result of an exported method":     {decls: "type S struct{}\n\nfunc (S) Get() closer { return mk() }", exported: true},
+		"field of an unexported type":      {decls: "type holder struct{ C closer }\n\nfunc Mk() holder { return holder{} }", exported: true},
+		"element of an exported slice":     {decls: "var Vs []closer", exported: true},
+		"value of an exported map param":   {decls: "func F(m map[string]closer) {}", exported: true},
+		"unexported function":              {decls: "func mk2() closer { return mk() }"},
+		"unexported field of exported one": {decls: "type Cfg struct{ c closer }"},
+		"unexported variable":              {decls: "var v closer"},
+		"nothing mentions it":              {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"p/p.go": fmt.Sprintf(uimAPI, tc.decls)}
+
+			finding, accepted := uimFinding(t, files, nil, "closer", "Shut", "p/p.go")
+			if (finding == nil) != tc.exported {
+				t.Fatalf("reported without include_exported = %v, want %v: %v", finding != nil, !tc.exported, finding)
+			}
+
+			if finding != nil && (finding["safe_to_delete"] != true || !accepted) {
+				t.Errorf("an unexported method is safe to delete and safe_delete accepts it: %v accepted=%v", finding, accepted)
+			}
+
+			if !tc.exported {
+				return
+			}
+
+			finding, _ = uimFinding(t, files, map[string]any{"include_exported": true}, "closer", "Shut", "p/p.go")
+			if finding == nil || finding["exported"] != true || finding["safe_to_delete"] != false {
+				t.Errorf("with include_exported finding = %v, want an exported one that is not safe to delete", finding)
+			}
+		})
 	}
 }

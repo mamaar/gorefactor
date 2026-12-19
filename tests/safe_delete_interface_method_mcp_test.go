@@ -390,3 +390,49 @@ func TestSafeDelete_ForcedInterfaceMethodCapsTheTypeErrorsPerPackage(t *testing.
 		t.Errorf("last entry = %q, want the 15 left out counted", last)
 	}
 }
+
+// A second build of a workspace package, which the loader hands to packages
+// reached through test files, is the package itself, not an imported one: the
+// interface being edited does not keep its own method by name.
+func TestSafeDelete_InterfaceMethodIsNotKeptByAnotherBuildOfItsPackage(t *testing.T) {
+	files := map[string]string{
+		"go.mod": "module example.com/lt\n\ngo 1.22\n",
+		"p/p.go": `package p
+
+import "fmt"
+
+type I interface {
+	M()
+	Keep()
+}
+
+type t struct{}
+
+func (t) M()    {}
+func (t) Keep() {}
+
+type holder struct{ i I }
+
+func Mk() I { return t{} }
+
+func Show() { fmt.Println(holder{Mk()}) }
+`,
+		"p/in_test.go": "package p\n\nimport (\n\t\"testing\"\n\n\t\"example.com/lt/x\"\n)\n\nfunc TestIn(t *testing.T) { _ = x.X() }\n",
+		"x/x.go":       "package x\n\nfunc X() int { return 1 }\n",
+		"x/x_test.go":  "package x\n\nimport (\n\t\"testing\"\n\n\t\"example.com/lt/p\"\n\t\"example.com/lt/q\"\n)\n\nfunc TestX(t *testing.T) { _ = q.Run(p.Mk()) }\n",
+		"q/q.go":       "package q\n\nimport \"example.com/lt/p\"\n\nfunc Run(i p.I) int { i.Keep(); return 1 }\n",
+	}
+
+	for range 6 {
+		dir := writeInlineWorkspace(t, files)
+		sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+
+		r, text := sdCall(t, sess, "safe_delete", map[string]any{"symbol": "I.M", "source_file": "p/p.go", "dry_run": true})
+		if r.IsError || strings.Contains(text, "blocking_issue") {
+			sess.Close()
+			t.Fatalf("refused: %s", text)
+		}
+
+		sess.Close()
+	}
+}

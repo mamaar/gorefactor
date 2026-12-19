@@ -190,8 +190,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	plan := op.removalPlan(ws, targets, blocking)
 	plan.Operations = []types.Operation{op}
 
-	implicit := append(interfaceUses(ws, targets), embeddedUses(ws, targets)...)
-	implicit = append(implicit, assertionUses(ws, targets)...)
+	implicit := implicitBlockers(v, targets)
 
 	if len(keys) > 0 {
 		for _, f := range keys {
@@ -221,13 +220,10 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 		res.blockers[i] = types.Blocker{Reference: ref}
 	}
 
-	res.blockers = append(res.blockers, unresolvedUses(v, targets)...)
-	res.blockers = append(res.blockers, runtimeValueUses(ws, targets)...)
-
 	for _, b := range implicit {
 		res.blockers = append(res.blockers, b)
 
-		if op.Force {
+		if op.Force && b.Implicit != "" {
 			plan.SkippedSites = append(plan.SkippedSites, types.SkippedSite{
 				File: b.File, Line: b.Line, Snippet: b.Context,
 				Reason: fmt.Sprintf("%s was force-deleted; %s", op.SymbolName, b.Implicit),
@@ -243,6 +239,21 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	p.planned(v, plan)
 
 	return res, nil
+}
+
+// implicitBlockers returns the uses of targets that no reference names: places
+// a type-check left unresolved, run-time values equal to a constant, values
+// that reach a method through an interface, an embedded file or a type
+// assertion. unused judges interface methods by the same uses.
+func implicitBlockers(v *analysis.View, targets []deletionTarget) []types.Blocker {
+	ws := v.Workspace
+
+	out := unresolvedUses(v, targets)
+	out = append(out, runtimeValueUses(ws, targets)...)
+	out = append(out, interfaceUses(ws, targets)...)
+	out = append(out, embeddedUses(ws, targets)...)
+
+	return append(out, assertionUses(ws, targets)...)
 }
 
 // fieldReads returns, for each field among targets, a blocker at a place that

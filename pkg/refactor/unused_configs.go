@@ -185,7 +185,8 @@ func (r *unusedRun) visit(v *analysis.View) {
 
 // methodCheck returns the check of interface methods in v: where type-checking
 // the files without the method, and the packages that depend on its package,
-// finds errors, as safe_delete checks it.
+// finds errors, as safe_delete checks it, and where it finds uses no reference
+// names.
 func methodCheck(v *analysis.View) analysis.MethodCheck {
 	return func(sym *types.Symbol) ([]token.Pos, bool) {
 		ws := v.Workspace
@@ -204,6 +205,10 @@ func methodCheck(v *analysis.View) analysis.MethodCheck {
 		}
 
 		var sites []token.Pos
+
+		for _, b := range implicitBlockers(v, targets) {
+			sites = append(sites, b.Position)
+		}
 
 		for _, e := range result.NewErrors {
 			file, line, _ := originalTypeError(ws, plan, e)

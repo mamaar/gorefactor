@@ -231,15 +231,14 @@ func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool) map[st
 }
 
 // importedPackages returns the type-checked packages the workspace imports,
-// transitively, that are not themselves in the workspace.
+// transitively, that are not themselves in the workspace. A package is in the
+// workspace by import path: the loader hands other packages a second build of
+// a workspace package that a test cycle goes through.
 func importedPackages(ws *types.Workspace) []*gotypes.Package {
-	inWorkspace := make(map[*gotypes.Package]bool)
-	for _, pkg := range ws.Packages {
-		inWorkspace[pkg.TypesPkg] = true
-		inWorkspace[pkg.ExternalTestTypesPkg] = true
-	}
 	var imported []*gotypes.Package
+
 	seen := make(map[*gotypes.Package]bool)
+
 	var walk func(p *gotypes.Package)
 
 	walk = func(p *gotypes.Package) {
@@ -248,7 +247,9 @@ func importedPackages(ws *types.Workspace) []*gotypes.Package {
 		}
 
 		seen[p] = true
-		if !inWorkspace[p] {
+
+		_, local := ws.ImportToPath[p.Path()]
+		if !local {
 			imported = append(imported, p)
 		}
 
@@ -256,8 +257,10 @@ func importedPackages(ws *types.Workspace) []*gotypes.Package {
 			walk(imp)
 		}
 	}
-	for p := range inWorkspace {
-		walk(p)
+
+	for _, pkg := range ws.Packages {
+		walk(pkg.TypesPkg)
+		walk(pkg.ExternalTestTypesPkg)
 	}
 
 	return imported
