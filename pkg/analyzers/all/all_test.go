@@ -56,9 +56,9 @@ func runnerFindings(t *testing.T, root string) map[string]bool {
 		t.Fatal(err)
 	}
 
-	engine.(*refactor.DefaultEngine).EnsureTypeCheckedPackage(ws, "")
+	engine.EnsureTypeCheckedPackage(ws, "")
 
-	m := module.Of(engine.(*refactor.DefaultEngine))
+	m := module.Of(engine)
 
 	found := make(map[string]bool)
 

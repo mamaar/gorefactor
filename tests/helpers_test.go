@@ -57,7 +57,7 @@ func copyFixture(t *testing.T, fixtureDir string) string {
 }
 
 // createEngine creates a refactoring engine with SkipCompilation and AllowBreaking enabled.
-func createEngine(t *testing.T) refactor.RefactorEngine {
+func createEngine(t *testing.T) *refactor.DefaultEngine {
 	t.Helper()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -69,7 +69,7 @@ func createEngine(t *testing.T) refactor.RefactorEngine {
 }
 
 // loadWorkspace loads a workspace from the given directory.
-func loadWorkspace(t *testing.T, eng refactor.RefactorEngine, dir string) *types.Workspace {
+func loadWorkspace(t *testing.T, eng *refactor.DefaultEngine, dir string) *types.Workspace {
 	t.Helper()
 
 	ws, err := eng.LoadWorkspace(dir)

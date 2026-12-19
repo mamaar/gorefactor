@@ -89,7 +89,7 @@ func run(pass *analysis.Pass) (any, error) {
 
 func loadFrom(root string) (*Module, error) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, logger).(*refactor.DefaultEngine)
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, logger)
 
 	_, err := engine.LoadWorkspace(root)
 	if err != nil {

@@ -34,7 +34,7 @@ func TestEngine_ThreadContextRunsAgainstASecondaryView(t *testing.T) {
 	})
 	cfg := analysis.NewBuildConfig("linux", "amd64", true)
 	eng := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true, BuildConfig: &cfg},
-		slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	primary, err := eng.LoadWorkspace(dir)
 	if err != nil {

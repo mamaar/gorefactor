@@ -43,7 +43,7 @@ func NewMCPServer(logger *slog.Logger) *MCPServer {
 	}, logger)
 
 	return &MCPServer{
-		engine: eng.(*refactor.DefaultEngine),
+		engine: eng,
 		logger: logger,
 	}
 }

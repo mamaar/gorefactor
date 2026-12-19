@@ -13,7 +13,7 @@ import (
 
 // writeRenameFieldWorkspace writes the given files (relative path -> content)
 // under a temp module directory and loads a fully type-checked workspace.
-func writeRenameFieldWorkspace(t *testing.T, files map[string]string) (RefactorEngine, *types.Workspace) {
+func writeRenameFieldWorkspace(t *testing.T, files map[string]string) (*DefaultEngine, *types.Workspace) {
 	t.Helper()
 	dir := t.TempDir()
 

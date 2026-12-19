@@ -57,7 +57,7 @@ func runModernizeIn(t *testing.T, goDirective string, files map[string]string, a
 		t.Fatal(err)
 	}
 
-	engine.(*refactor.DefaultEngine).EnsureTypeCheckedPackage(ws, filter)
+	engine.EnsureTypeCheckedPackage(ws, filter)
 
 	rr, err := analyzers.Run(ws, a, filter)
 	if err != nil {
@@ -395,7 +395,7 @@ func TestRun_GoVersionOfWorkspaceLoadedBelowItsModuleRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	engine.(*refactor.DefaultEngine).EnsureTypeCheckedPackage(ws, "")
+	engine.EnsureTypeCheckedPackage(ws, "")
 
 	rr, err := analyzers.Run(ws, modernize.RangeIntAnalyzer, "")
 	if err != nil {

@@ -17,62 +17,6 @@ import (
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-// Engine is the main interface for refactoring operations
-type RefactorEngine interface {
-	// Workspace management
-	LoadWorkspace(path string) (*types.Workspace, error)
-	SaveWorkspace(ws *types.Workspace) error
-
-	// Refactoring operations
-	MoveSymbol(ws *types.Workspace, req types.MoveSymbolRequest) (*types.RefactoringPlan, error)
-	RenameSymbol(ws *types.Workspace, req types.RenameSymbolRequest) (*types.RefactoringPlan, error)
-	RenamePackage(ws *types.Workspace, req types.RenamePackageRequest) (*types.RefactoringPlan, error)
-	RenameMethod(ws *types.Workspace, req types.RenameMethodRequest) (*types.RefactoringPlan, error)
-	RenameField(ws *types.Workspace, req types.RenameFieldRequest) (*types.RefactoringPlan, error)
-	ThreadContext(ws *types.Workspace, req types.ThreadContextRequest) (*types.RefactoringPlan, error)
-	ExtractMethod(ws *types.Workspace, req types.ExtractMethodRequest) (*types.RefactoringPlan, error)
-	ExtractFunction(ws *types.Workspace, req types.ExtractFunctionRequest) (*types.RefactoringPlan, error)
-	ExtractInterface(ws *types.Workspace, req types.ExtractInterfaceRequest) (*types.RefactoringPlan, error)
-	ExtractVariable(ws *types.Workspace, req types.ExtractVariableRequest) (*types.RefactoringPlan, error)
-	ExtractConstant(ws *types.Workspace, req types.ExtractConstantRequest) (*types.RefactoringPlan, error)
-	InlineMethod(ws *types.Workspace, req types.InlineMethodRequest) (*types.RefactoringPlan, error)
-	InlineVariable(ws *types.Workspace, req types.InlineVariableRequest) (*types.RefactoringPlan, error)
-	InlineFunction(ws *types.Workspace, req types.InlineFunctionRequest) (*types.RefactoringPlan, error)
-	SafeDelete(ws *types.Workspace, req types.SafeDeleteRequest) (*types.RefactoringPlan, error)
-	ChangeSignature(ws *types.Workspace, req ChangeSignatureRequest) (*types.RefactoringPlan, error)
-
-	// Bulk operations
-	MovePackage(ws *types.Workspace, req types.MovePackageRequest) (*types.RefactoringPlan, error)
-	MoveDir(ws *types.Workspace, req types.MoveDirRequest) (*types.RefactoringPlan, error)
-	MovePackages(ws *types.Workspace, req types.MovePackagesRequest) (*types.RefactoringPlan, error)
-
-	// Facade operations
-	CreateFacade(ws *types.Workspace, req types.CreateFacadeRequest) (*types.RefactoringPlan, error)
-	GenerateFacades(ws *types.Workspace, req types.GenerateFacadesRequest) (*types.RefactoringPlan, error)
-	UpdateFacades(ws *types.Workspace, req types.UpdateFacadesRequest) (*types.RefactoringPlan, error)
-
-	// Import alias operations
-	CleanAliases(ws *types.Workspace, req types.CleanAliasesRequest) (*types.RefactoringPlan, error)
-	StandardizeImports(ws *types.Workspace, req types.StandardizeImportsRequest) (*types.RefactoringPlan, error)
-
-	// Dependency graph operations
-	MoveByDependencies(ws *types.Workspace, req types.MoveByDependenciesRequest) (*types.RefactoringPlan, error)
-	OrganizeByLayers(ws *types.Workspace, req types.OrganizeByLayersRequest) (*types.RefactoringPlan, error)
-	AnalyzeDependencies(ws *types.Workspace, req types.AnalyzeDependenciesRequest) (*types.RefactoringPlan, error)
-
-	// Batch operations
-	BatchOperations(ws *types.Workspace, req types.BatchOperationRequest) (*types.RefactoringPlan, error)
-
-	// Analysis
-	ValidateRefactoring(plan *types.RefactoringPlan) error
-	EnsureTypeChecked(ws *types.Workspace)
-	EnsureTypeCheckedPackage(ws *types.Workspace, pkgPath string)
-
-	// Execution
-	ExecutePlan(plan *types.RefactoringPlan) error
-	PreviewPlan(plan *types.RefactoringPlan) (string, error)
-}
-
 // DefaultEngine implements the Engine interface
 type DefaultEngine struct {
 	set        *analysis.WorkspaceSet
@@ -101,7 +45,7 @@ func DefaultConfig() *EngineConfig {
 	}
 }
 
-func CreateEngineWithConfig(config *EngineConfig, logger *slog.Logger) RefactorEngine {
+func CreateEngineWithConfig(config *EngineConfig, logger *slog.Logger) *DefaultEngine {
 	return &DefaultEngine{
 		validator:  NewValidator(logger),
 		serializer: NewSerializer(),

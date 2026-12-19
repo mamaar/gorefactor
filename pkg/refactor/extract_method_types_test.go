@@ -22,7 +22,7 @@ import (
 // through the engine, which is also what wires the parser the lazy
 // type-checking needs.
 
-func writeExtractWorkspace(t *testing.T, files map[string]string) (RefactorEngine, *types.Workspace) {
+func writeExtractWorkspace(t *testing.T, files map[string]string) (*DefaultEngine, *types.Workspace) {
 	t.Helper()
 	dir := t.TempDir()
 

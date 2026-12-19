@@ -26,7 +26,7 @@ func loadConfigsEngine(t *testing.T, files map[string]string) (*DefaultEngine, s
 	dir := writeThreadContextWorkspace(t, files)
 	cfg := analysis.NewBuildConfig("linux", "amd64", true)
 	eng := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true, BuildConfig: &cfg},
-		slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	_, err := eng.LoadWorkspace(dir)
 	if err != nil {

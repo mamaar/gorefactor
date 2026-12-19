@@ -11,7 +11,7 @@ func TestBuildFilePackageIndex_KeysByAbsoluteFilePath(t *testing.T) {
 		"src/src.go":      "package src\n\nfunc Shared() int { return 1 }\n",
 		"src/src_test.go": "package src\n\nimport \"testing\"\n\nfunc TestShared(t *testing.T) {}\n",
 	})
-	eng.(*DefaultEngine).EnsureTypeChecked(ws)
+	eng.EnsureTypeChecked(ws)
 
 	index := buildFilePackageIndex(ws)
 
@@ -36,7 +36,7 @@ func TestSuggestedMoves_FindsSymbolReferencedByTwoPackages(t *testing.T) {
 		"a/a.go":     "package a\n\nimport \"example.com/extracttest/src\"\n\nfunc A() int { return src.Shared() }\n",
 		"b/b.go":     "package b\n\nimport \"example.com/extracttest/src\"\n\nfunc B() int { return src.Shared() }\n",
 	})
-	eng.(*DefaultEngine).EnsureTypeChecked(ws)
+	eng.EnsureTypeChecked(ws)
 
 	moves := (&AnalyzeDependenciesOperation{}).generateSuggestedMoves(ws)
 

@@ -459,7 +459,7 @@ func extractConstantFixture(t *testing.T, files map[string]string) (*DefaultEngi
 		}
 	}
 
-	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ws, err := engine.LoadWorkspace(dir)
 	if err != nil {

@@ -19,14 +19,14 @@ func TestCreateEngine(t *testing.T) {
 	}
 
 	// Test that it implements the Engine interface
-	_, ok := engine.(*DefaultEngine)
+	_, ok := engine, true
 	if !ok {
 		t.Error("Expected CreateEngine to return a DefaultEngine")
 	}
 }
 
 func TestDefaultEngine_ValidateRefactoring(t *testing.T) {
-	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	// Test with nil plan
 	err := engine.ValidateRefactoring(nil)
@@ -50,7 +50,7 @@ func TestDefaultEngine_ValidateRefactoring(t *testing.T) {
 }
 
 func TestDefaultEngine_PreviewPlan(t *testing.T) {
-	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	plan := &types.RefactoringPlan{
 		Changes: []types.Change{
@@ -85,7 +85,7 @@ func TestDefaultEngine_PreviewPlan(t *testing.T) {
 }
 
 func TestDefaultEngine_ExecutePlan_WithErrors(t *testing.T) {
-	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	// Create a plan with critical errors
 	plan := &types.RefactoringPlan{
@@ -118,7 +118,7 @@ func TestDefaultEngine_ExecutePlan_WithErrors(t *testing.T) {
 }
 
 func TestDefaultEngine_ExecutePlan_Success(t *testing.T) {
-	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+	engine := CreateEngineWithConfig(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	// Create a plan with only warnings
 	plan := &types.RefactoringPlan{
@@ -170,7 +170,7 @@ func Standalone() int {
 `,
 	})
 
-	de, ok := engine.(*DefaultEngine)
+	de, ok := engine, true
 	if !ok {
 		t.Fatalf("engine is not *DefaultEngine")
 	}
@@ -205,7 +205,7 @@ func TestDefaultEngine_ExecutePlan_RefusesGeneratedFileDespiteAllowBreaking(t *t
 	}
 
 	engine := CreateEngineWithConfig(&EngineConfig{SkipCompilation: true, AllowBreaking: true},
-		slog.New(slog.NewTextHandler(io.Discard, nil))).(*DefaultEngine)
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	err = engine.ExecutePlan(&types.RefactoringPlan{
 		Changes: []types.Change{{File: gen, NewText: "// edited\n", Description: "Replace text"}},
