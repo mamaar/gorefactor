@@ -25,6 +25,9 @@ type changeSignaturePlanner struct {
 	// before holds the signature of each altered declaration as first seen; a
 	// linked declaration must match it to receive the same change.
 	before map[types.SymbolKey]declSignature
+	// forwarded holds the declarations changed because they forward a removed
+	// result; under another build configuration they must lose no error either.
+	forwarded types.SymbolKeySet
 }
 
 // planTypeChecks holds the latest type check of each view's plan, in planning
@@ -220,6 +223,8 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 		if err != nil {
 			return fmt.Errorf("change signature operation validation failed: %w", err)
 		}
+
+		op.forwardedLinked = p.forwarded.Has(t.key)
 	}
 
 	op.Importer = r.view.Parser.Importer()
@@ -227,6 +232,14 @@ func (p *changeSignaturePlanner) run(r *signatureRun, t funcTarget, requested bo
 	altered, err := r.execute(op)
 	if err != nil {
 		return fmt.Errorf("failed to generate change signature plan: %w", err)
+	}
+
+	if p.forwarded == nil {
+		p.forwarded = make(types.SymbolKeySet)
+	}
+
+	for _, k := range op.forwardedKeys {
+		p.forwarded[k] = struct{}{}
 	}
 
 	if p.before == nil {

@@ -153,6 +153,10 @@ type ChangeSignatureOperation struct {
 	forwards       map[*ast.ReturnStmt]bool // `return f()` of a changed f, in a function that changes with it
 	forwarded      map[*ast.FuncDecl]bool   // declarations changed only because they forward a removed result
 	forwardRefused bool                     // a forwarding return was refused for lack of propagate
+	forwardedKeys  []pkgtypes.SymbolKey     // declarations in forwarded, by key
+	// forwardedLinked is set when every declaration this operation changes is
+	// changed because a declaration forwards a removed result in another build configuration.
+	forwardedLinked bool
 }
 
 // AlteredDecl is a declaration whose signature a ChangeSignatureOperation rewrites.
@@ -288,6 +292,10 @@ func (op *ChangeSignatureOperation) signatureChange(ws *pkgtypes.Workspace, file
 		return op.removedParamChange(ws, file, decl.Type.Params, description)
 	}
 
+	if op.RemovedReturnIndex >= 0 {
+		return op.removedResultChange(ws, file, decl.Type, description)
+	}
+
 	start, end := op.tokenPosToOffset(ws, decl.Type.Pos()), op.tokenPosToOffset(ws, decl.Type.End())
 
 	return pkgtypes.Change{
@@ -361,7 +369,7 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 
 	op.removedSpans = nil
 	op.keptImports = nil
-	op.forwards, op.forwarded, op.forwardRefused = nil, nil, false
+	op.forwards, op.forwarded, op.forwardRefused, op.forwardedKeys = nil, nil, false, nil
 
 	if op.GroupParams {
 		if isIface || op.PropagateToInterface {
@@ -1634,9 +1642,12 @@ func (op *ChangeSignatureOperation) generateInterfaceMethodSignatureChange(ws *p
 			description := fmt.Sprintf("Update interface method signature %s.%s", typeName, methodName)
 
 			funcType, ok := field.Type.(*ast.FuncType)
-			if ok && op.RemoveParam {
+			switch {
+			case ok && op.RemoveParam:
 				change = op.removedParamChange(ws, file, funcType.Params, description)
-			} else {
+			case ok && op.RemovedReturnIndex >= 0:
+				change = op.removedResultChange(ws, file, funcType, description)
+			default:
 				change = pkgtypes.Change{
 					File:        file.Path,
 					Start:       start,

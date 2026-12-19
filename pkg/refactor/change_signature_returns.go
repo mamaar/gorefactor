@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -95,14 +96,10 @@ func (op *ChangeSignatureOperation) planReturns(
 	}
 
 	decls := buildFuncDeclIndex(ws)
+	lost := op.lostAssignments(idx, targets)
 	var calls []plannedCall
 
 	for _, t := range targets {
-		d := decls[canonicalFunc(t)]
-		if d != nil && d.Decl != nil {
-			op.planReturnBody(ws, d, n, plan)
-		}
-
 		for _, u := range idx.NonCallUsesOf(t) {
 			op.refuse(ws, u.Pos, fmt.Sprintf("%s is used as a func value, so its results cannot be changed", t.Name()))
 		}
@@ -110,7 +107,7 @@ func (op *ChangeSignatureOperation) planReturns(
 		for _, site := range idx.CallSitesOf(t) {
 			fold := foldPlan{Refusals: addedResultRefusals(site)}
 			if op.RemovedReturnIndex >= 0 {
-				fold = op.removedFold(idx, site)
+				fold = op.removedFold(idx, site, lost)
 			}
 
 			calls = append(calls, plannedCall{site: site, target: t, fold: fold})
@@ -118,6 +115,15 @@ func (op *ChangeSignatureOperation) planReturns(
 	}
 
 	live := op.liveCalls(ws, calls)
+
+	for _, t := range targets {
+		d := decls[canonicalFunc(t)]
+		if d != nil && d.Decl != nil {
+			op.planReturnBody(ws, d, n, plan, func(p token.Pos) bool {
+				return slices.ContainsFunc(live, func(c plannedCall) bool { return c.site.File == d.File && foldDeletes(c.fold, p) })
+			})
+		}
+	}
 
 	sites := 0
 
@@ -130,15 +136,36 @@ func (op *ChangeSignatureOperation) planReturns(
 	return sites, nil
 }
 
+// lostAssignments returns the assignments of a call to a target that give the
+// removed result a variable: after the change they no longer write it.
+func (op *ChangeSignatureOperation) lostAssignments(idx *analysis.ReferenceIndex, targets []*gotypes.Func) map[*ast.AssignStmt]bool {
+	lost := make(map[*ast.AssignStmt]bool)
+
+	if op.RemovedReturnIndex < 0 {
+		return lost
+	}
+
+	for _, t := range targets {
+		for _, site := range idx.CallSitesOf(t) {
+			use, parent := callUseOf(site.Cursor)
+			if use == useAssigned && op.RemovedReturnIndex < len(parent.(*ast.AssignStmt).Lhs) {
+				lost[parent.(*ast.AssignStmt)] = true
+			}
+		}
+	}
+
+	return lost
+}
+
 // removedFold plans how the call at site loses its removed result. A call
 // returned whole by a function that changes with the target needs no edit;
 // one returned by a function that does not is refused.
-func (op *ChangeSignatureOperation) removedFold(idx *analysis.ReferenceIndex, site analysis.CallSite) foldPlan {
+func (op *ChangeSignatureOperation) removedFold(idx *analysis.ReferenceIndex, site analysis.CallSite, lost map[*ast.AssignStmt]bool) foldPlan {
 	ret, decl := forwardOf(site)
 
 	switch {
 	case ret == nil:
-		return removedResultFold(site.Pkg.TypesInfo, idx, site, op.RemovedReturnIndex)
+		return removedResultFold(site.Pkg.TypesInfo, idx, site, op.RemovedReturnIndex, lost)
 	case op.forwards[ret] || op.PropagateToInterface:
 		return foldPlan{} // the function changes too, or propagate recorded why it cannot
 	}
@@ -209,8 +236,9 @@ func (op *ChangeSignatureOperation) namedResultsAfterChange(decl *ast.FuncDecl) 
 }
 
 // planReturnBody rewrites the return statements of d, a function with n results,
-// and refuses the ones it cannot.
-func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *funcDecl, n int, plan *pkgtypes.RefactoringPlan) {
+// and refuses the ones it cannot. It leaves those at positions that dropped
+// reports deleted, by the fold of a call.
+func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *funcDecl, n int, plan *pkgtypes.RefactoringPlan, dropped func(token.Pos) bool) {
 	if d.Decl.Body == nil {
 		return
 	}
@@ -225,12 +253,20 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 
 	losesError := false
 
-	if op.forwarded[d.Decl] {
+	if op.RemovedReturnIndex >= 0 {
+		op.refuseUsedResultName(ws, d)
+	}
+
+	if op.forwarded[d.Decl] || op.forwardedLinked {
 		fn, ok := info.Defs[d.Decl.Name].(*gotypes.Func)
 		losesError = ok && gotypes.AssignableTo(fn.Signature().Results().At(op.RemovedReturnIndex).Type(), errorType)
 	}
 
 	walkBodyForReturnStmts(d.Decl.Body, func(ret *ast.ReturnStmt) {
+		if dropped(ret.Pos()) {
+			return
+		}
+
 		if op.forwards[ret] {
 			op.planForward(ws, d, ret, n, plan)
 			return
@@ -284,6 +320,38 @@ func (op *ChangeSignatureOperation) planReturnBody(ws *pkgtypes.Workspace, d *fu
 		})
 		addAffected(plan, d.File.Path)
 	})
+}
+
+// refuseUsedResultName refuses d when the result being removed is named and the
+// body reads or writes the name: the use would have nothing to refer to.
+func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace, d *funcDecl) {
+	info := d.Pkg.TypesInfo
+	first := 0
+
+	for _, field := range listOf(d.Decl.Type.Results) {
+		count := max(len(field.Names), 1)
+		if op.RemovedReturnIndex >= first+count {
+			first += count
+			continue
+		}
+
+		if len(field.Names) == 0 {
+			return
+		}
+
+		name := field.Names[op.RemovedReturnIndex-first]
+
+		ast.Inspect(d.Decl.Body, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if ok && info.Uses[id] != nil && info.Uses[id] == info.Defs[name] {
+				op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and uses it here, so the use would have nothing to refer to", d.Decl.Name.Name, name.Name))
+			}
+
+			return true
+		})
+
+		return
+	}
 }
 
 // finalReturnSpan returns where to start deleting ret when it is the last
@@ -460,7 +528,7 @@ func embeddedCallRefusal(call *ast.CallExpr, verb string) returnRefusal {
 // or is a named result returned bare. No refusals means the call can be
 // rewritten; the edits then fold the nil checks of an error variable that goes
 // away with the result.
-func removedResultFold(info *gotypes.Info, refs *analysis.ReferenceIndex, site analysis.CallSite, idx int) foldPlan {
+func removedResultFold(info *gotypes.Info, refs *analysis.ReferenceIndex, site analysis.CallSite, idx int, lost map[*ast.AssignStmt]bool) foldPlan {
 	refuse := func(pos token.Pos, why string) foldPlan {
 		return foldPlan{Refusals: []returnRefusal{{Pos: pos, Reason: why}}}
 	}
@@ -499,16 +567,21 @@ func removedResultFold(info *gotypes.Info, refs *analysis.ReferenceIndex, site a
 	private := obj.Pos() >= fn.Pos() && obj.Pos() < fn.End() && !isResultVar(obj) && !stmtfacts.Captures(info, funcBody(fn), obj)
 	uses := slices.DeleteFunc(refs.NonCallUsesOf(obj), func(u analysis.ValueUse) bool { return u.Pos == id.Pos() })
 
-	var kill *ast.AssignStmt
+	var kills []*ast.AssignStmt
 	if private {
-		kill = killingWrite(site.Cursor, obj, uses)
+		kills = killingWrites(site.Cursor, obj, uses)
+	}
+
+	var kill *ast.AssignStmt
+	if len(kills) > 0 {
+		kill = kills[0]
 	}
 
 	var plan foldPlan
 
 	switch {
 	case info.Defs[id] == obj:
-		plan = declaredResultFold(info, site, assign, idx, obj, uses, kill)
+		plan = declaredResultFold(info, site, assign, idx, obj, uses, kills, lost)
 	case private:
 		plan = reassignedResultFold(info, site, assign, idx, obj, uses, kill)
 	default:
@@ -529,21 +602,47 @@ func removedResultFold(info *gotypes.Info, refs *analysis.ReferenceIndex, site a
 
 // declaredResultFold plans the removal of obj, which the call's `:=` declares
 // and so loses its declaration. Every use must fold or go with a dead branch,
-// except those after kill, a later `:=` that then declares obj.
-func declaredResultFold(info *gotypes.Info, site analysis.CallSite, assign *ast.AssignStmt, idx int, obj gotypes.Object, uses []analysis.ValueUse, kill *ast.AssignStmt) foldPlan {
-	if kill != nil && (kill.Tok != token.DEFINE || !defineKeepsType(info, kill, obj)) {
-		kill = nil
+// except those after next, the first of writes (the assignments to obj after
+// the call in its block) that survives the change, when it is a `:=` that then
+// declares obj. A write that is a call losing obj does not survive: the uses
+// up to next are the business of that call, which refuses what it cannot fold.
+func declaredResultFold(info *gotypes.Info, site analysis.CallSite, assign *ast.AssignStmt, idx int, obj gotypes.Object, uses []analysis.ValueUse, writes []*ast.AssignStmt, lost map[*ast.AssignStmt]bool) foldPlan {
+	loses := func(w *ast.AssignStmt) bool {
+		id, ok := w.Lhs[min(idx, len(w.Lhs)-1)].(*ast.Ident)
+		return lost[w] && ok && info.ObjectOf(id) == obj
 	}
+
+	var next *ast.AssignStmt
+
+	for _, w := range writes {
+		if !loses(w) {
+			next = w
+			break
+		}
+	}
+
+	declares := next != nil && next.Tok == token.DEFINE && defineKeepsType(info, next, obj)
 
 	var rest []returnRefusal
 
 	for _, u := range uses {
-		target := isAssignTarget(u.Cursor)
+		var w *ast.AssignStmt
+
+		if isAssignTarget(u.Cursor) {
+			w = u.Cursor.Parent().Node().(*ast.AssignStmt)
+		}
+
+		assigned := returnRefusal{Pos: u.Pos, Reason: fmt.Sprintf("%s is assigned here, so it does not hold only the result being removed", obj.Name())}
 
 		switch {
-		case kill != nil && (u.Pos >= kill.End() || target && u.Cursor.Parent().Node() == kill):
-		case target:
-			rest = append(rest, returnRefusal{Pos: u.Pos, Reason: fmt.Sprintf("%s is assigned here, so it does not hold only the result being removed", obj.Name())})
+		case w != nil && loses(w):
+		case len(writes) > 0 && u.Pos >= writes[0].End() && (next == nil || u.Pos < next.Pos()):
+			if w != nil {
+				rest = append(rest, assigned)
+			}
+		case declares && (u.Pos >= next.End() || w == next):
+		case w != nil:
+			rest = append(rest, assigned)
 		default:
 			rest = append(rest, returnRefusal{Pos: u.Pos, Reason: readReason(obj), Read: &u})
 		}
@@ -685,13 +784,13 @@ func enclosingFunc(c inspector.Cursor) ast.Node {
 	return nil
 }
 
-// killingWrite returns the first assignment (= or :=) to a local variable obj
-// in the same block as the call's assignment and after it. Whenever a later read
-// executes after the call, this assignment has run in between, so the read
-// never sees the call's value. It is nil when a loop, switch or select holds the
+// killingWrites returns the assignments (= or :=) to a local variable obj in
+// the same block as the call's assignment and after it, in source order.
+// Whenever a later read executes after the call, the first has run in between,
+// so the read never sees the call's value. It is nil when a loop, switch or select holds the
 // call and obj outlives its body, or the function has a goto, where a break,
 // continue or jump could skip it.
-func killingWrite(call inspector.Cursor, obj gotypes.Object, uses []analysis.ValueUse) *ast.AssignStmt {
+func killingWrites(call inspector.Cursor, obj gotypes.Object, uses []analysis.ValueUse) []*ast.AssignStmt {
 	block := call.Parent().Parent().Node()
 
 	switch block.(type) {
@@ -715,7 +814,7 @@ func killingWrite(call inspector.Cursor, obj gotypes.Object, uses []analysis.Val
 		}
 	}
 
-	var best *ast.AssignStmt
+	var writes []*ast.AssignStmt
 
 	for _, u := range uses {
 		if !isAssignTarget(u.Cursor) {
@@ -727,12 +826,12 @@ func killingWrite(call inspector.Cursor, obj gotypes.Object, uses []analysis.Val
 			continue
 		}
 
-		if best == nil || stmt.Node().Pos() < best.Pos() {
-			best = stmt.Node().(*ast.AssignStmt)
-		}
+		writes = append(writes, stmt.Node().(*ast.AssignStmt))
 	}
 
-	return best
+	slices.SortFunc(writes, func(a, b *ast.AssignStmt) int { return cmp.Compare(a.Pos(), b.Pos()) })
+
+	return slices.CompactFunc(writes, func(a, b *ast.AssignStmt) bool { return a == b })
 }
 
 // funcBody returns the body of a function declaration or literal.

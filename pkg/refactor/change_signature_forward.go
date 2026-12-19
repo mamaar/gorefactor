@@ -3,6 +3,7 @@ package refactor
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	gotypes "go/types"
 	"slices"
 	"strings"
@@ -11,12 +12,23 @@ import (
 	pkgtypes "github.com/mamaar/gorefactor/pkg/types"
 )
 
-// forwardOf returns the return statement whose only result is the call at site
-// and the function declaration holding it. Both are nil for a call anywhere
-// else, including inside a func literal.
+// forwardOf returns the return statement whose only result is the call at
+// site, in parentheses or not, and the function declaration holding it. Both
+// are nil for a call anywhere else, including inside a func literal.
 func forwardOf(site analysis.CallSite) (*ast.ReturnStmt, *ast.FuncDecl) {
-	ret, ok := site.Cursor.Parent().Node().(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 1 || ret.Results[0] != site.Call {
+	result := site.Cursor
+
+	for {
+		_, ok := result.Parent().Node().(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+
+		result = result.Parent()
+	}
+
+	ret, ok := result.Parent().Node().(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 || ret.Results[0] != result.Node() {
 		return nil, nil
 	}
 
@@ -76,6 +88,7 @@ func (op *ChangeSignatureOperation) withForwarders(
 
 			if in[w] {
 				op.forwards[ret] = true
+				op.checkForwardedType(ws, all[i], w, ret)
 			}
 		}
 	}
@@ -156,7 +169,7 @@ func (op *ChangeSignatureOperation) refuseForwarder(ws *pkgtypes.Workspace, d *f
 }
 
 // addResultChange adds to plan the removal of the result from the signature of
-// d, the declaration of f, and records it as altered.
+// d, the declaration of f, and records it as altered and as changed by forwarding.
 func (op *ChangeSignatureOperation) addResultChange(ws *pkgtypes.Workspace, d *funcDecl, f *gotypes.Func, plan *pkgtypes.RefactoringPlan) {
 	var recv string
 
@@ -167,20 +180,28 @@ func (op *ChangeSignatureOperation) addResultChange(ws *pkgtypes.Workspace, d *f
 		op.forwarded[d.Decl] = true
 	}
 
-	ft := d.FuncType()
+	plan.Changes = append(plan.Changes, op.removedResultChange(ws, d.File, d.FuncType(), fmt.Sprintf("Remove result of %s, which forwards a removed result", funcLabel(f))))
+	op.recordAltered(d.Pkg, recv, f.Name(), d.File.Path)
+	op.forwardedKeys = append(op.forwardedKeys, pkgtypes.SymbolKey{PkgPath: d.Pkg.ImportPath, Recv: recv, Name: f.Name()})
+	addAffected(plan, d.File.Path)
+}
+
+// removedResultChange returns the change that drops the removed result from the
+// result list of ft, a function type declared in file. It leaves the rest of
+// the declaration as it is, so every way of changing a declaration agrees.
+func (op *ChangeSignatureOperation) removedResultChange(ws *pkgtypes.Workspace, file *pkgtypes.File, ft *ast.FuncType, description string) pkgtypes.Change {
 	results := slices.Delete(op.extractNamedReturnParams(ft), op.RemovedReturnIndex, op.RemovedReturnIndex+1)
 	start, end := op.tokenPosToOffset(ws, ft.Params.End()), op.tokenPosToOffset(ws, ft.Results.End())
 
-	plan.Changes = append(plan.Changes, pkgtypes.Change{
-		File:        d.File.Path,
+	return pkgtypes.Change{
+		File:        file.Path,
 		Start:       start,
 		End:         end,
-		OldText:     string(d.File.OriginalContent[start:end]),
+		OldText:     string(file.OriginalContent[start:end]),
 		NewText:     resultsText(results),
-		Description: fmt.Sprintf("Remove result of %s, which forwards a removed result", funcLabel(f)),
-	})
-	op.recordAltered(d.Pkg, recv, f.Name(), d.File.Path)
-	addAffected(plan, d.File.Path)
+		Fragment:    true,
+		Description: description,
+	}
 }
 
 // resultsText writes a result list after the parameters, with its leading space.
@@ -210,17 +231,34 @@ func forwardRefusal(site analysis.CallSite, decl *ast.FuncDecl) returnRefusal {
 	}
 }
 
+// checkForwardedType refuses the forward ret of a call to callee by w when the
+// removed result is an interface in w and a concrete type in callee: the
+// forwarded value is then never nil, which callers' checks of it would lose.
+func (op *ChangeSignatureOperation) checkForwardedType(ws *pkgtypes.Workspace, callee, w *gotypes.Func, ret *ast.ReturnStmt) {
+	from := callee.Signature().Results().At(op.RemovedReturnIndex).Type()
+	to := w.Signature().Results().At(op.RemovedReturnIndex).Type()
+
+	if gotypes.IsInterface(to) && !gotypes.IsInterface(from) {
+		op.refuse(ws, ret.Pos(), fmt.Sprintf("%s returns a %s as the interface %s, which is never nil, so the result cannot be removed without changing what its callers see", w.Name(), from, to))
+	}
+}
+
 // planForward rewrites ret, a `return f()` that forwards the one result of f,
 // which d's function no longer has: it keeps the call and returns nothing.
-// With more results the statement stays as it is.
+// With more results the statement stays as it is. It edits only the return
+// keyword and the parentheses around the call, so folds inside the call stay
+// apart from it.
 func (op *ChangeSignatureOperation) planForward(ws *pkgtypes.Workspace, d *funcDecl, ret *ast.ReturnStmt, n int, plan *pkgtypes.RefactoringPlan) {
 	if n > 1 {
 		return
 	}
 
 	content := d.File.OriginalContent
-	start, end := ws.FileSet.Position(ret.Pos()).Offset, ws.FileSet.Position(ret.End()).Offset
-	call := string(content[ws.FileSet.Position(ret.Results[0].Pos()).Offset:ws.FileSet.Position(ret.Results[0].End()).Offset])
+	off := func(p token.Pos) int { return ws.FileSet.Position(p).Offset }
+	call := ast.Unparen(ret.Results[0])
+	start, end := off(ret.Pos()), off(ret.End())
+
+	after := ""
 
 	list := d.Decl.Body.List
 	if list[len(list)-1] != ret {
@@ -231,16 +269,29 @@ func (op *ChangeSignatureOperation) planForward(ws *pkgtypes.Workspace, d *funcD
 			sep = "\n" + string(content[lineStart:start])
 		}
 
-		call += sep + "return"
+		after = sep + "return"
 	}
 
-	plan.Changes = append(plan.Changes, pkgtypes.Change{
-		File:        d.File.Path,
-		Start:       start,
-		End:         end,
-		OldText:     string(content[start:end]),
-		NewText:     call,
-		Description: fmt.Sprintf("Update return statement in %s", d.Decl.Name.Name),
-	})
+	edits := []struct {
+		start, end int
+		text       string
+	}{{start, off(call.Pos()), ""}, {off(call.End()), end, after}}
+
+	for _, e := range edits {
+		if e.start == e.end && e.text == "" {
+			continue
+		}
+
+		plan.Changes = append(plan.Changes, pkgtypes.Change{
+			File:        d.File.Path,
+			Start:       e.start,
+			End:         e.end,
+			OldText:     string(content[e.start:e.end]),
+			NewText:     e.text,
+			Fragment:    true,
+			Description: fmt.Sprintf("Update return statement in %s", d.Decl.Name.Name),
+		})
+	}
+
 	addAffected(plan, d.File.Path)
 }
