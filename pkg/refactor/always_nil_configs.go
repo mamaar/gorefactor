@@ -209,7 +209,7 @@ func (r *alwaysNilRun) judge(v *analysis.View, idx *analysis.ReferenceIndex, dec
 		return nilJudgement{reason: err.Error()}
 	}
 
-	check := VerifyPlanTypesWithImporter(ws, plan, v.Parser.Importer())
+	check := verifyWithoutUnused(v, plan)
 	if len(check.NewErrors) > 0 {
 		return nilJudgement{reason: "the change would introduce type errors: " + check.NewErrors[0]}
 	}

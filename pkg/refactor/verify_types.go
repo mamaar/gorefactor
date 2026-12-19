@@ -33,6 +33,8 @@ type TypeCheckResult struct {
 	// that ignores Skipped can be fooled by a plan whose one broken package
 	// happens to be the one nobody could check.
 	Skipped string
+	// unused are the names that NewErrors reports as left unused.
+	unused []unusedName
 }
 
 // OK reports whether verification found no new type errors. It says nothing
@@ -128,7 +130,7 @@ func VerifyPlanTypesWithImporter(ws *types.Workspace, plan *types.RefactoringPla
 		// runs over the same plan (touched is a map).
 		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].ImportPath < pkgs[j].ImportPath })
 
-		result.NewErrors, skipped = verifyTouched(ws, pkgs, changesByFile, importer)
+		result.NewErrors, result.unused, skipped = verifyTouched(ws, pkgs, changesByFile, importer)
 	}
 
 	if len(untracked) > 0 {
@@ -165,6 +167,7 @@ func packagesByFile(ws *types.Workspace) map[string]*types.Package {
 // (verification ran) or skipped (it didn't, with a reason) — never both.
 type packageVerifyResult struct {
 	newErrors []string
+	unused    []unusedName // those that newErrors reports
 	skipped   string
 	// modified is the package as type-checked with the plan applied.
 	modified *gotypes.Package
@@ -297,7 +300,7 @@ func orderVerification(ws *types.Workspace, touched []*types.Package, changesByF
 // adds. Packages that change or import a changed package are checked first
 // against the plan's API, and the rest are checked against them. The own
 // errors of packages the plan does not edit are not counted.
-func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map[string][]types.Change, importer gotypes.Importer) (newErrors, skipped []string) {
+func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map[string][]types.Change, importer gotypes.Importer) (newErrors []string, unused []unusedName, skipped []string) {
 	ser := NewSerializer()
 	over := &overlayImporter{base: importer, over: make(map[string]*gotypes.Package)}
 	order := orderVerification(ws, pkgs, changesByFile)
@@ -314,6 +317,7 @@ func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map
 		}
 
 		newErrors = append(newErrors, res.newErrors...)
+		unused = append(unused, res.unused...)
 	}
 
 	checked := make(map[*types.Package]bool)
@@ -359,7 +363,7 @@ func verifyTouched(ws *types.Workspace, pkgs []*types.Package, changesByFile map
 		}
 	}
 
-	return newErrors, skipped
+	return newErrors, unused, skipped
 }
 
 // productionFiles returns the non-test files among files.
@@ -442,16 +446,27 @@ func verifyFileGroup(importPath, goVersion string, files []*types.File, changesB
 
 	modPkg, _, modErrs := checkPackageErrors(modFset, modImporter, importPath, goVersion, modFiles)
 
-	var newErrs []string
+	var (
+		newErrs []string
+		unused  []unusedName
+	)
 
 	for _, e := range modErrs {
 		key, full := normalizeTypeError(e)
-		if !baseline[key] {
-			newErrs = append(newErrs, full)
+		if baseline[key] {
+			continue
+		}
+
+		newErrs = append(newErrs, full)
+
+		typeErr, ok := errors.AsType[gotypes.Error](e)
+		if ok && unusedError.MatchString(full) {
+			at := modFset.Position(typeErr.Pos)
+			unused = append(unused, unusedName{file: at.Filename, offset: at.Offset})
 		}
 	}
 
-	return packageVerifyResult{newErrors: newErrs, modified: modPkg}
+	return packageVerifyResult{newErrors: newErrs, unused: unused, modified: modPkg}
 }
 
 // fileContents returns file-path -> original content for files.

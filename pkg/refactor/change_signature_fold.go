@@ -95,7 +95,7 @@ func foldErrorReads(info *gotypes.Info, site analysis.CallSite, assign *ast.Assi
 		}
 	}
 
-	f.checkLastUses(site)
+	f.checkLastLabelUses(site)
 
 	return foldPlan{Edits: mergeTouching(f.edits), Dropped: f.dropped, Refusals: f.refuse}
 }
@@ -535,83 +535,35 @@ func mergeTouching(edits []foldEdit) []foldEdit {
 	return out
 }
 
-// checkLastUses refuses when the dropped source holds the last use of a local
-// variable or label declared outside it, which would leave it unused.
-func (f *errFold) checkLastUses(site analysis.CallSite) {
-	if len(f.dropped) == 0 {
-		return
-	}
+// checkLastLabelUses refuses when the dropped source holds the last use of a
+// label declared outside it, which would leave it unused.
+func (f *errFold) checkLastLabelUses(site analysis.CallSite) {
+	lastUse := map[gotypes.Object]token.Pos{} // invalid for a label also used outside the dropped source
 
-	var fn ast.Node
-	for enc := range site.Cursor.Enclosing((*ast.FuncDecl)(nil), (*ast.FuncLit)(nil)) {
-		fn = enc.Node()
-	}
+	ast.Inspect(funcBody(enclosingFunc(site.Cursor)), func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok {
+			return true
+		}
 
-	if fn == nil {
-		return
-	}
-	var params [][2]token.Pos
-	written := map[*ast.Ident]bool{}
-	type count struct {
-		dropped token.Pos
-		outside int
-	}
-	counts := map[gotypes.Object]*count{}
+		label, ok := f.info.Uses[id].(*gotypes.Label)
+		if !ok || f.inDropped(label.Pos()) {
+			return true
+		}
 
-	ast.Inspect(fn, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.FieldList:
-			params = append(params, [2]token.Pos{n.Pos(), n.End()})
-		case *ast.AssignStmt:
-			if n.Tok == token.ASSIGN {
-				for _, l := range n.Lhs {
-					id, ok := l.(*ast.Ident)
-					if ok {
-						written[id] = true
-					}
-				}
-			}
-		case *ast.IncDecStmt:
-			id, ok := n.X.(*ast.Ident)
-			if ok {
-				written[id] = true
-			}
-		case *ast.Ident:
-			obj := f.info.Uses[n]
-			switch v := obj.(type) {
-			case *gotypes.Var:
-				if v.IsField() || v == f.obj || written[n] {
-					return true
-				}
-			case *gotypes.Label:
-			default:
-				return true
-			}
-
-			if obj.Pos() < fn.Pos() || obj.Pos() >= fn.End() || f.inDropped(obj.Pos()) {
-				return true
-			}
-
-			c := counts[obj]
-			if c == nil {
-				c = &count{}
-				counts[obj] = c
-			}
-
-			if f.inDropped(n.Pos()) {
-				c.dropped = n.Pos()
-			} else {
-				c.outside++
-			}
+		last, seen := lastUse[label]
+		if !f.inDropped(id.Pos()) || seen && !last.IsValid() {
+			lastUse[label] = token.NoPos
+		} else {
+			lastUse[label] = id.Pos()
 		}
 
 		return true
 	})
 
-	for obj, c := range counts {
-		inParams := slices.ContainsFunc(params, func(r [2]token.Pos) bool { return r[0] <= obj.Pos() && obj.Pos() < r[1] })
-		if c.dropped.IsValid() && c.outside == 0 && !inParams {
-			f.refusal(c.dropped, fmt.Sprintf("folding the nil check removes the last use of %s, which would be left unused", obj.Name()))
+	for label, pos := range lastUse {
+		if pos.IsValid() {
+			f.refusal(pos, fmt.Sprintf("folding the nil check removes the last use of %s, which would be left unused", label.Name()))
 		}
 	}
 }

@@ -117,10 +117,11 @@ func (p *changeSignaturePlanner) planIn(v *analysis.View, linked types.SymbolKey
 	return planSignatureView(&p.viewIndexes, p, v, linked)
 }
 
-// verify type-checks plan in v and keeps the result for reportTypeChecks. It
-// checks only the packages the plan touches, under v's build configuration.
+// verify type-checks plan in v and keeps the result for reportTypeChecks, after
+// adding to plan the removal of what its changes leave unused. It checks only
+// the packages the plan touches, under v's build configuration.
 func (p *planTypeChecks) verify(v *analysis.View, plan *types.RefactoringPlan) {
-	check := viewTypeCheck{view: v, result: VerifyPlanTypesWithImporter(v.Workspace, plan, v.Parser.Importer())}
+	check := viewTypeCheck{view: v, result: verifyWithoutUnused(v, plan)}
 	for i, c := range p.checks {
 		if c.view == v {
 			p.checks[i] = check

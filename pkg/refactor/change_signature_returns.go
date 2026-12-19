@@ -528,14 +528,12 @@ func defineKeepsType(info *gotypes.Info, kill *ast.AssignStmt, obj gotypes.Objec
 // read must be one the call's value cannot reach.
 func reassignedResultFold(info *gotypes.Info, site analysis.CallSite, assign *ast.AssignStmt, idx int, obj gotypes.Object, uses []analysis.ValueUse, kill *ast.AssignStmt) foldPlan {
 	check, checked := checkingIf(site.Cursor.Parent())
-	kept := false // a read that stays after the fold
 	var reads []returnRefusal
 
 	for _, u := range uses {
 		switch {
 		case isAssignTarget(u.Cursor):
 		case cannotReach(site.Cursor, u.Cursor), kill != nil && u.Pos >= kill.End():
-			kept = true
 		case checked && check.Cond.Pos() <= u.Pos && u.Pos < check.Cond.End():
 			reads = append(reads, returnRefusal{Pos: u.Pos, Reason: readReason(obj), Read: &u})
 		default:
@@ -543,14 +541,7 @@ func reassignedResultFold(info *gotypes.Info, site analysis.CallSite, assign *as
 		}
 	}
 
-	plan := foldErrorReads(info, site, assign, idx, obj, reads)
-
-	fn := enclosingFunc(site.Cursor)
-	if obj.Pos() >= funcBody(fn).Pos() && !kept && len(plan.Refusals) == 0 {
-		plan.Refusals = append(plan.Refusals, returnRefusal{Pos: assign.Lhs[idx].Pos(), Reason: fmt.Sprintf("removing the result leaves %s declared and not used", obj.Name())})
-	}
-
-	return plan
+	return foldErrorReads(info, site, assign, idx, obj, reads)
 }
 
 func readReason(obj gotypes.Object) string {

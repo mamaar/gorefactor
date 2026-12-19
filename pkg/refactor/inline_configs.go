@@ -62,7 +62,7 @@ func (d *inlineDecls) refuse([]types.Blocker) error {
 }
 
 // unusedError matches a type error about an unused variable or import.
-var unusedError = regexp.MustCompile(`^(.+):(\d+):\d+: (declared and not used: \S+|"[^"]+" imported(?: as \S+)? and not used)$`)
+var unusedError = regexp.MustCompile(`^(.+):(\d+):\d+: (declared and not used: \S+|\S+ declared and not used|"[^"]+" imported(?: as \S+)? and not used)$`)
 
 // reportInlineChecks reports the type checks of plan. What only the inlined
 // calls used does not block it, but is left as skipped sites to remove by hand.

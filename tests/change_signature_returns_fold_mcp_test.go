@@ -108,6 +108,31 @@ func TestChangeSignature_RemoveReturnFoldsDeadErrorChecks(t *testing.T) {
 			want: []string{"\tx = f()\n", "return x + n, nil"},
 			omit: []string{"x, err = f()"},
 		},
+		"local read only in a dropped operand": {
+			use:  "package p\n\nfunc Use() int {\n\tn := 3\n\tx, err := f()\n\tif n > 0 || err == nil {\n\t\tx++\n\t}\n\treturn x\n}\n",
+			want: []string{"{\n\tx := f()\n\tx++\n\treturn x\n}"},
+		},
+		"init variable read only in a dropped operand": {
+			use:  "package p\n\nfunc Use() int {\n\tif x, err := f(); x > 0 || err == nil {\n\t\tprintln(1)\n\t}\n\treturn 0\n}\n",
+			want: []string{"f()\n", "println(1)\n"},
+			omit: []string{"x", "err"},
+		},
+		"local read only in a decided inner chain": {
+			use:  "package p\n\nfunc Use(m int) int {\n\tk := 2\n\tx, err := f()\n\tif m > 0 || (k > 0 && err != nil) {\n\t\tx++\n\t}\n\treturn x\n}\n",
+			want: []string{"{\n\tx := f()\n\tif m > 0 {"},
+		},
+		"earlier declaration nothing reads any more": {
+			use:  "package p\n\nimport \"fmt\"\n\nfunc h() (int, error) { return 2, nil }\n\nfunc Use() {\n\tx, err := h()\n\tfmt.Println(x)\n\t_, err = f()\n\tif err != nil {\n\t\tfmt.Println(\"bad\")\n\t}\n}\n",
+			want: []string{"x, _ := h()\n\tfmt.Println(x)\n\t_ = f()\n}"},
+		},
+		"variable used only by the dead branch": {
+			use:  "package p\n\nfunc Use() int {\n\tvar msg string\n\tx, err := f()\n\tif err != nil {\n\t\tmsg = err.Error()\n\t\tprintln(msg)\n\t\treturn 0\n\t}\n\treturn x\n}\n",
+			want: []string{"{\n\tx := f()\n\treturn x\n}"},
+		},
+		"result read only by the dead branch": {
+			use:  "package p\n\nfunc Use() int {\n\tx, err := f()\n\tif err != nil {\n\t\treturn x\n\t}\n\treturn 1\n}\n",
+			want: []string{"{\n\tf()\n\treturn 1\n}"},
+		},
 		"no blank line before the closing brace of a wrapped init": {
 			use:  "package p\n\nfunc Use() int {\n\tx := 5\n\tif x, err := f(); err == nil {\n\t\tprintln(x)\n\t}\n\treturn x\n}\n",
 			want: []string{"println(x)\n\t}\n"},
@@ -153,9 +178,6 @@ func TestChangeSignature_RemoveReturnRefusesErrorReadsItCannotFold(t *testing.T)
 		"dereference before the decided operand":        "package p\n\ntype T struct{ n int }\n\nfunc Use(p *T) int {\n\tx, err := f()\n\tif p.n > 0 || err == nil {\n\t\tx++\n\t}\n\treturn x\n}\n",
 		"type assertion before the decided operand":     "package p\n\nfunc Use(v any) int {\n\tx, err := f()\n\tif v.(int) > 0 || err == nil {\n\t\tx++\n\t}\n\treturn x\n}\n",
 		"else-if with an init statement":                "package p\n\nfunc Use(n int) int {\n\tx, err := f()\n\tif n > 0 {\n\t\treturn 1\n\t} else if y := n; err == nil {\n\t\treturn y + x\n\t}\n\treturn 0\n}\n",
-		"local read only in a dropped operand":          "package p\n\nfunc Use() int {\n\tn := 3\n\tx, err := f()\n\tif n > 0 || err == nil {\n\t\tx++\n\t}\n\treturn x\n}\n",
-		"init variable read only in a dropped operand":  "package p\n\nfunc Use() int {\n\tif x, err := f(); x > 0 || err == nil {\n\t\tprintln(1)\n\t}\n\treturn 0\n}\n",
-		"local read only in a decided inner chain":      "package p\n\nfunc Use(m int) int {\n\tk := 2\n\tx, err := f()\n\tif m > 0 || (k > 0 && err != nil) {\n\t\tx++\n\t}\n\treturn x\n}\n",
 		"label used only by the dead branch":            "package p\n\nfunc Use() int {\n\tx, err := f()\n\tif err != nil {\n\t\tgoto fail\n\t}\n\treturn x\nfail:\n\treturn 0\n}\n",
 		"continue label used only by the dead branch":   "package p\n\nfunc Use(xs []int) int {\n\ts := 0\nouter:\n\tfor _, v := range xs {\n\t\tx, err := f()\n\t\tif err != nil {\n\t\t\tcontinue outer\n\t\t}\n\t\ts += x + v\n\t}\n\treturn s\n}\n",
 		"two removed errors in one condition":           "package p\n\nfunc Use() int {\n\tx, err1 := f()\n\ty, err2 := f()\n\tif err1 != nil || err2 != nil {\n\t\treturn 0\n\t}\n\treturn x + y\n}\n",
@@ -175,8 +197,6 @@ func TestChangeSignature_RemoveReturnRefusesErrorReadsItCannotFold(t *testing.T)
 		"closure with a return before the kill":         "package p\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc Use() {\n\terr := errors.New(\"old\")\n\th := func(c bool) {\n\t\t_, err = f()\n\t\tif c {\n\t\t\treturn\n\t\t}\n\t\terr = errors.New(\"k\")\n\t}\n\th(true)\n\tfmt.Println(err)\n}\n",
 		"switch break before the kill":                  "package p\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc Use() {\n\tc := true\n\terr := errors.New(\"old\")\n\tswitch {\n\tdefault:\n\t\tif c {\n\t\t\t_, err = f()\n\t\t\tif c {\n\t\t\t\tbreak\n\t\t\t}\n\t\t\terr = errors.New(\"k\")\n\t\t}\n\t}\n\tfmt.Println(err)\n}\n",
 		"address taken before the call":                 "package p\n\nfunc Use() {\n\tvar err error\n\tp := &err\n\t_, err = f()\n\tif err != nil {\n\t\tprintln(\"bad\")\n\t}\n\tprintln(*p)\n}\n",
-		"earlier declaration left unused":               "package p\n\nimport \"fmt\"\n\nfunc h() (int, error) { return 2, nil }\n\nfunc Use() {\n\tx, err := h()\n\tfmt.Println(x)\n\t_, err = f()\n\tif err != nil {\n\t\tfmt.Println(\"bad\")\n\t}\n}\n",
-		"variable used only by the dead branch":         "package p\n\nfunc Use() int {\n\tvar msg string\n\tx, err := f()\n\tif err != nil {\n\t\tmsg = err.Error()\n\t\tprintln(msg)\n\t\treturn 0\n\t}\n\treturn x\n}\n",
 		"parameter reassigned under an if":              "package p\n\nimport \"fmt\"\n\nfunc Use(err error, c bool) {\n\tif c {\n\t\t_, err = f()\n\t}\n\tif err != nil {\n\t\tfmt.Println(\"bad\")\n\t}\n}\n",
 		"local read earlier then reassigned under if":   "package p\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc Use(c bool) {\n\terr := errors.New(\"old\")\n\tfmt.Println(err)\n\tif c {\n\t\t_, err = f()\n\t}\n\tif err != nil {\n\t\tfmt.Println(\"bad\")\n\t}\n}\n",
 		"closure invoked before the call":               "package p\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc Use() {\n\terr := errors.New(\"old\")\n\tfmt.Println(err)\n\th := func() {\n\t\tif err != nil {\n\t\t\tfmt.Println(\"bad\")\n\t\t}\n\t}\n\th()\n\t_, err = f()\n\th()\n}\n",
@@ -219,20 +239,4 @@ func TestChangeSignature_RemoveReturnKeepsTrailingCommentOnTheFinalReturn(t *tes
 
 	assertFileContains(t, dir, "p/f.go", "\tprintln(1)\n\treturn // done\n")
 	goVets(t, dir, "")
-}
-
-func TestChangeSignature_RemoveReturnRefusesToLeaveAnEarlierDeclarationUnused(t *testing.T) {
-	use := "package p\n\nimport \"fmt\"\n\nfunc h() (int, error) { return 2, nil }\n\nfunc Use() {\n\tx, err := h()\n\tfmt.Println(x)\n\t_, err = f()\n\tif err != nil {\n\t\tfmt.Println(\"bad\")\n\t}\n}\n"
-	dir := writeInlineWorkspace(t, map[string]string{"p/f.go": foldF, "p/use.go": use})
-
-	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
-	defer sess.Close()
-
-	res := changeSig(t, sess, returnArgs("f", "p/f.go", "remove_return", "int"))
-
-	if !res.IsError || !strings.Contains(errText(res), "leaves err declared") {
-		t.Errorf("want a refusal that names the unused declaration, got IsError=%v %q", res.IsError, errText(res))
-	}
-
-	assertFileUnchanged(t, dir, "p/use.go", use)
 }

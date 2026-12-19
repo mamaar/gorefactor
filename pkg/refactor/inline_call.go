@@ -965,16 +965,7 @@ func (c *inlineCall) shiftsUntyped(expr ast.Expr) bool {
 
 // hasRoom reports whether the call is a statement among others.
 func (c *inlineCall) hasRoom() bool {
-	if c.at.ParentEdgeKind() != edge.ExprStmt_X {
-		return false
-	}
-
-	switch c.at.Parent().ParentEdgeKind() {
-	case edge.BlockStmt_List, edge.CaseClause_Body, edge.CommClause_Body:
-		return true
-	}
-
-	return false
+	return c.at.ParentEdgeKind() == edge.ExprStmt_X && inStmtList(c.at.Parent())
 }
 
 // declares reports whether block declares names of its own.

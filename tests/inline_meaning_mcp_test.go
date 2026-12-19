@@ -60,6 +60,7 @@ func TestInline_KeepsWhatTheProgramPrints(t *testing.T) {
 		{"call inside another", "func f(x int) int { return x * 2 }", "a := 1\nfmt.Println(f(f(a) + 1))", "f(a*2 + 1)", "6"},
 		{"import the caller lacks", "func f(s string) string { return strings.ToUpper(s) }", "fmt.Println(f(\"x\"))", "strings.ToUpper(\"x\")", "X"},
 
+		{"variable only the call used", "func f(x int) int { return 7 }" + next, "a := next()\nfmt.Println(f(a), n)", "{\n\tnext()\n", "7 1"},
 		{"several results assigned", "func g(x int) (int, error) { return x + 1, nil }\n\nfunc f(a, b int) (int, error) { return g(b) }", "v, err := f(1, 2)\nfmt.Println(v, err)", "v, err := g(2)", "3 <nil>"},
 		{"several results returned", "func g(x int) (int, error) { return x + 1, nil }\n\nfunc f(x int) (int, error) { return g(x * 2) }", "h := func() (int, error) { return f(2) }\nfmt.Println(h())", "return g(2 * 2)", "5 <nil>"},
 		{"several results passed on", "func g(x int) (int, error) { return x + 1, nil }\n\nfunc f(x int) (int, error) { return g(x) }", "fmt.Println(f(2))", "fmt.Println(g(2))", "3 <nil>"},
@@ -115,7 +116,6 @@ func TestInline_KeepsWhatTheProgramPrints(t *testing.T) {
 func TestInline_ReportsWhatIsLeftToDo(t *testing.T) {
 	for _, tc := range []struct{ name, main, field, want string }{
 		{"call inside another", "fmt.Println(f(f(1)))", "warnings", "main.go:6: f(f(1)) is left as a call"},
-		{"variable nothing uses any more", "a := 1\nfmt.Println(f(a))", "skipped_sites", "declared and not used: a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeInlineWorkspace(t, map[string]string{

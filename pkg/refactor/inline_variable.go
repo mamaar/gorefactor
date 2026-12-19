@@ -252,8 +252,7 @@ func (d *localVariable) obstacle() string {
 // next returns the code that runs right after the declaration: the next
 // statement, or the one whose init statement the declaration is.
 func (d *localVariable) next() (inspector.Cursor, bool) {
-	switch d.stmt.ParentEdgeKind() {
-	case edge.BlockStmt_List, edge.CaseClause_Body, edge.CommClause_Body:
+	if inStmtList(d.stmt) {
 		next, ok := d.stmt.NextSibling()
 		return next, ok && d.last
 	}
