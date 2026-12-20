@@ -433,6 +433,10 @@ func TestFindUnusedSymbols_MethodCalledThroughInlineTypeConstraintKeepsItsCallee
 	assertMethodThroughInterfaceLiteralIsLive(t, "func use[X interface{ foo(); bar() }](x X) { x.foo(); x.bar() }\n\nfunc main() { use(T{}) }\n")
 }
 
+func TestFindUnusedSymbols_MethodCalledThroughTheConstraintOfATypeArgumentNoValuePassesKeepsItsCalleesAlive(t *testing.T) {
+	assertMethodThroughInterfaceLiteralIsLive(t, "type box[X interface{ foo(); bar() }] struct{ x X }\n\nfunc (b box[X]) run() { b.x.foo(); b.x.bar() }\n\nfunc main() { box[T]{}.run() }\n")
+}
+
 func TestFindUnusedSymbols_MethodCalledThroughAnonymousInterfaceFieldKeepsItsCalleesAlive(t *testing.T) {
 	assertMethodThroughInterfaceLiteralIsLive(t, "type holder struct{ x interface{ foo(); bar() } }\n\nfunc main() {\n\th := holder{x: T{}}\n\th.x.foo()\n\th.x.bar()\n}\n")
 }

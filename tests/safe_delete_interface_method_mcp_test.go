@@ -2,6 +2,8 @@ package tests_test
 
 import (
 	"fmt"
+	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -218,7 +220,7 @@ func TestSafeDelete_ConversionToTheInterfaceNoLongerNeedsTheImplementation(t *te
 
 func TestSafeDelete_InterfaceMethodStillDeclaredByAnotherInterfaceBlocks(t *testing.T) {
 	for _, tc := range []struct{ name, extra, want string }{
-		{"converted to another interface", "type Saver interface{ Save() error }\n\nfunc Use(s Store) Saver { return s }\n", "type errors"},
+		{"converted to another interface", "type Saver interface{ Save() error }\n\nfunc Use(s Store) Saver { return s }\n", "converted to the interface p.Saver"},
 		{"embedded and converted", "type Saver interface{ Save() error }\n\ntype S struct{ Store }\n\nvar _ Saver = S{}\n", "converted to the interface"},
 		{"promoted by an embedding type", "type S struct{ Store }\n\nfunc Use(s S) error { return s.Save() }\n", "found 1 references"},
 		{"type assertion", "func Use(v any) bool { _, ok := v.(Store); return ok }\n", "type assertion"},
@@ -255,8 +257,8 @@ func TestSafeDelete_InterfaceMethodConvertedInATestToAnotherInterfaceBlocks(t *t
 	files := map[string]string{"p/p.go": sdimTwo, "p/p_test.go": test}
 	dir, text, failed := sdimDelete(t, files, map[string]any{"symbol": "Store.Save", "source_file": "p/p.go"})
 
-	if !failed || !strings.Contains(text, "type errors") {
-		t.Errorf("want a refusal with type errors, got %v %s", failed, text)
+	if !failed || !strings.Contains(text, "p_test.go:5 (a value is converted to the interface p.saver") {
+		t.Errorf("want a refusal at the conversion in the test, got %v %s", failed, text)
 	}
 
 	assertFileUnchanged(t, dir, "p/p.go", sdimTwo)
@@ -440,7 +442,7 @@ func Show() { fmt.Println(holder{Mk()}) }
 
 // The type errors a delete causes are mapped back to the lines they have
 // before it only for those listed, so a delete that breaks thousands of places
-// costs what it does for ten.
+// costs what it does for ten. The first conversion is listed as one.
 func TestSafeDelete_ForcedInterfaceMethodWithThousandsOfTypeErrorsListsTenAndCountsTheRest(t *testing.T) {
 	var b strings.Builder
 
@@ -462,7 +464,7 @@ func TestSafeDelete_ForcedInterfaceMethodWithThousandsOfTypeErrorsListsTenAndCou
 	res := callJSON(t, sess, "safe_delete", map[string]any{"symbol": "Store.Close", "source_file": "p/p.go", "force": true, "dry_run": true})
 	elapsed := time.Since(start)
 
-	var typeErrors, more int
+	var listed, more int
 
 	for _, s := range res["skipped_sites"].([]any) {
 		reason := s.(map[string]any)["reason"].(string)
@@ -470,13 +472,13 @@ func TestSafeDelete_ForcedInterfaceMethodWithThousandsOfTypeErrorsListsTenAndCou
 		switch {
 		case strings.Contains(reason, "more in this package"):
 			more++
-		case strings.HasPrefix(reason, "type error after the deletion"):
-			typeErrors++
+		case strings.HasPrefix(reason, "type error after the deletion"), strings.Contains(reason, "converted to the interface io.Closer"):
+			listed++
 		}
 	}
 
-	if typeErrors != 10 || more != 1 {
-		t.Errorf("skipped sites: %d type errors and %d counts, want 10 and 1", typeErrors, more)
+	if listed != 10 || more != 1 {
+		t.Errorf("skipped sites: %d listed and %d counts, want 10 and 1", listed, more)
 	}
 
 	if elapsed > 4*time.Second {
@@ -508,20 +510,23 @@ func TestSafeDelete_ForcedInterfaceMethodUnderTwoBuildConfigsListsTenAndOneCount
 
 	res := callJSON(t, sess, "safe_delete", map[string]any{"symbol": "Store.Close", "source_file": "p/p.go", "force": true, "dry_run": true})
 
-	var typeErrors, counts int
+	listed := make(map[string]int)
+	counts := 0
 
 	for _, s := range res["skipped_sites"].([]any) {
-		reason := s.(map[string]any)["reason"].(string)
+		site := s.(map[string]any)
+		reason := site["reason"].(string)
 
 		switch {
 		case strings.Contains(reason, "14 more in this package"):
 			counts++
-		case strings.HasPrefix(reason, "type error after the deletion"):
-			typeErrors++
+		case strings.HasPrefix(reason, "type error after the deletion"), strings.Contains(reason, "converted to the interface io.Closer"):
+			listed[filepath.Base(site["file"].(string))]++
 		}
 	}
 
-	if typeErrors != 10 || counts != 1 {
-		t.Errorf("skipped sites: %d type errors and %d counts of 14, want 10 and 1: %v", typeErrors, counts, res["skipped_sites"])
+	// The type errors of one configuration are listed, the first conversion of each.
+	if !maps.Equal(listed, map[string]int{"a.go": 10, "na.go": 1}) || counts != 1 {
+		t.Errorf("skipped sites: %v listed and %d counts of 14, want 10 in a.go, 1 in na.go and 1 count: %v", listed, counts, res["skipped_sites"])
 	}
 }

@@ -45,9 +45,7 @@ func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[to
 
 	tests := &conversionCollector{used: make(map[token.Pos]conversion), convs: testConversions(ws, deleted), gone: gone}
 	for _, c := range tests.convs {
-		if !gotypes.IsInterface(c.src) {
-			tests.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
-		}
+		tests.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
 	}
 
 	for pos, c := range tests.used {
@@ -98,29 +96,8 @@ func InterfaceFlows(ws *types.Workspace, method string, mayComeOut func(gotypes.
 	}
 
 	eachTypedFile(ws, allFiles, func(file *types.File, info *gotypes.Info) {
-		if file.AST == nil {
-			return
-		}
-
 		b.info = info
 		b.collectFile(file)
-		ast.Inspect(file.AST, func(n ast.Node) bool {
-			if n != nil {
-				b.at = n.Pos()
-			}
-
-			compared(info, n, func(x, y gotypes.Type) {
-				b.add(x, y)
-				b.add(y, x)
-			})
-
-			r, ok := n.(*ast.RangeStmt)
-			if ok && r.Tok == token.ASSIGN {
-				ranged(info, r, b.add)
-			}
-
-			return true
-		})
 	})
 
 	for _, a := range b.typeArgs {
@@ -183,9 +160,11 @@ func compared(info *gotypes.Info, n ast.Node, pass func(x, y gotypes.Type)) {
 }
 
 // CollectInterfaceConversions finds every place a type-checked, non-test
-// expression of a concrete type becomes an interface value: assignments, call
-// arguments, returns, composite literal elements, explicit conversions, channel
-// sends, map keys and arguments passed for a type parameter.
+// expression becomes an interface value: assignments, call arguments, returns,
+// composite literal elements, explicit conversions, channel sends, map keys,
+// comparisons, range assignments and arguments passed for a type parameter,
+// which need the methods of its constraint. A value of another interface type
+// needs the methods its new interface declares.
 //
 // Ceiling: a conversion to any, or to an interface from outside the workspace,
 // keeps the methods named like those of any known interface (callers may assert
@@ -454,6 +433,15 @@ func (b *conversionCollector) walk(root ast.Node, results *gotypes.Tuple) {
 			}
 		case *ast.CompositeLit:
 			b.compositeLit(n)
+		case *ast.BinaryExpr, *ast.SwitchStmt:
+			compared(b.info, n, func(x, y gotypes.Type) {
+				b.add(x, y)
+				b.add(y, x)
+			})
+		case *ast.RangeStmt:
+			if n.Tok == token.ASSIGN {
+				ranged(b.info, n, b.add)
+			}
 		case *ast.SendStmt:
 			ch, ok := underlying(b.info.TypeOf(n.Chan)).(*gotypes.Chan)
 			if ok {
@@ -677,9 +665,16 @@ func (b *conversionCollector) add(src, dst gotypes.Type) {
 	}
 
 	_, ok = dst.Underlying().(*gotypes.Interface)
-	if ok {
-		b.convs = append(b.convs, conversion{src: src, dst: dst, at: b.at, file: b.file})
+	if !ok || gotypes.Identical(src, dst) {
+		return
 	}
+
+	basic, ok := src.(*gotypes.Basic)
+	if ok && basic.Kind() == gotypes.UntypedNil {
+		return
+	}
+
+	b.convs = append(b.convs, conversion{src: src, dst: dst, at: b.at, file: b.file})
 }
 
 // broad reports whether dst is any or an interface from outside the workspace.
@@ -703,14 +698,21 @@ func (b *conversionCollector) resolve() {
 		}
 	}
 
+	for _, a := range b.typeArgs {
+		iface, ok := a.param.Constraint().Underlying().(*gotypes.Interface)
+		if ok {
+			b.keepDeclared(conversion{src: a.arg, dst: a.param.Constraint(), at: a.at, file: a.file}, iface)
+		}
+	}
+
 	seen := make(map[gotypes.Type]bool)
 
 	for _, c := range b.convs {
+		b.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
+
 		if gotypes.IsInterface(c.src) {
 			continue
 		}
-
-		b.keepDeclared(c, c.dst.Underlying().(*gotypes.Interface))
 
 		for _, iface := range b.asserted {
 			if gotypes.Implements(c.src, iface) {

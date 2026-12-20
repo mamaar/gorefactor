@@ -337,12 +337,6 @@ func (l *FieldLinks) collect(info *gotypes.Info, file *ast.File) {
 					l.add(f)
 				}
 			}
-		case *ast.BinaryExpr, *ast.SwitchStmt:
-			compared(info, n, l.pass)
-		case *ast.RangeStmt:
-			if n.Tok == token.ASSIGN {
-				ranged(info, n, l.pass)
-			}
 		case *ast.CallExpr:
 			l.copied(info, n)
 		case *ast.IndexExpr:

@@ -65,7 +65,7 @@ func TestSafeDelete_InterfaceMethodChecksEveryPackageThatDependsOnIt(t *testing.
 			files := map[string]string{"p/p.go": sdrP}
 			maps.Copy(files, tc.files)
 
-			sdrRefused(t, files, map[string]any{"symbol": "Store." + tc.method, "source_file": "p/p.go"}, "type errors")
+			sdrRefused(t, files, map[string]any{"symbol": "Store." + tc.method, "source_file": "p/p.go"}, "which needs the method")
 		})
 	}
 }

@@ -372,6 +372,7 @@ func TestUnused_InterfaceMethodTheTypeCheckNeedsIsNotReportedAndSafeToDeleteMatc
 		"comparison with a y":                {body: "_ = mk() == other"},
 		"switch on it with a y case":         {body: "switch mk() {\n\tcase other:\n\t}"},
 		"range assigning to a y":             {body: "var v y\n\tfor _, v = range []a{mk()} {\n\t\t_ = v\n\t}\n\t_ = v"},
+		"iterator range assigning to a y":    {body: "var v y\n\tfor v = range func(yield func(a) bool) { yield(mk()) } {\n\t\t_ = v\n\t}\n\t_ = v", extra: map[string]string{"go.mod": "module example.com/threadmcp\n\ngo 1.23\n"}},
 		"nothing uses it":                    {reported: true, reasonStart: "No references found", safe: true},
 		"converted in unused code":           {decls: "func dead() y { return mk() }", reported: true, reasonStart: "Only referenced from unused code"},
 		"converted in a test of the package": {reported: true, reasonStart: "Only referenced from tests", extra: map[string]string{"p/p_test.go": "package main\n\nimport \"testing\"\n\nfunc TestY(t *testing.T) { useY(mk()) }\n"}},
