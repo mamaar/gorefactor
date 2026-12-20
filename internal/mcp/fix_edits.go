@@ -192,7 +192,7 @@ func unusedImportRemovals(ws *types.Workspace, changes []types.Change, errs []st
 			}
 
 			// Another change inserting into a parenthesized decl must keep its parentheses.
-			if len(gone) == len(gd.Specs) && (!gd.Lparen.IsValid() || !insertedInside(f.Path, offset(gd.Pos()), offset(gd.End()), changes)) {
+			if len(gone) > 0 && len(gone) == len(gd.Specs) && (!gd.Lparen.IsValid() || !insertedInside(f.Path, offset(gd.Pos()), offset(gd.End()), changes)) {
 				removals = append(removals, removalRange(f.Path, offset(gd.Pos()), offset(gd.End()), slices.Concat(changes, removals))...)
 				continue
 			}

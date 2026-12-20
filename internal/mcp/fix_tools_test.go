@@ -225,6 +225,18 @@ func TestUnusedImportRemovals_KeepsParenthesesAroundInsertionAndDropsDocComment(
 	})
 }
 
+func TestUnusedImportRemovals_LeavesEmptyDeclarationsAlone(t *testing.T) {
+	src := "package p\n\nimport ()\n\nimport \"sort\"\n\nvar ()\n"
+	_, ws := loadFixWorkspace(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n", "p/p.go": src})
+	file := onlyFile(ws)
+
+	got := unusedImportRemovals(ws, nil, []string{file + `:5:8: "sort" imported and not used`})
+
+	if out := applyChanges(src, got); out != "package p\n\nimport ()\n\n\n\nvar ()\n" {
+		t.Errorf("result = %q, want only the sort import gone", out)
+	}
+}
+
 func onlyFile(ws *types.Workspace) string {
 	for _, pkg := range ws.Packages {
 		for _, f := range pkg.Files {
