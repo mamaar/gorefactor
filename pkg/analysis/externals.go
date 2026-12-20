@@ -105,12 +105,12 @@ func (s *externalSet) add(meta *packages.Package) *externalPackage {
 
 // lists reports whether the load listed path. A nil set lists nothing.
 func (s *externalSet) lists(path string) bool {
-	return s != nil && s.byPath[path] != nil
+	return s != nil && s.byPath[path] != nil //nolint:nilreceiver // nil until the externals are listed
 }
 
 // hasDir reports whether the load listed the package in dir. A nil set lists nothing.
 func (s *externalSet) hasDir(dir string) bool {
-	if s == nil {
+	if s == nil { //nolint:nilreceiver // nil until the externals are listed
 		return false
 	}
 
@@ -130,7 +130,7 @@ var errNotListed = errors.New("package not listed")
 // the load listed none or carried no complete types for it. A package the load listed but could not read is another
 // error. A nil set lists nothing.
 func (s *externalSet) lookup(path string) (*gotypes.Package, error) {
-	if s == nil {
+	if s == nil { //nolint:nilreceiver // nil until the externals are listed
 		return nil, errNotListed
 	}
 
