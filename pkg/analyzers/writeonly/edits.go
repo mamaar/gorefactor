@@ -138,12 +138,18 @@ func (s *scan) groupEdits(sol *solution, l linked, root *types.Var) []analysis.T
 			continue
 		}
 
+		// Two statements on one line each take the separator between them.
+		if last.text == "" && e.text == "" && e.start < last.end {
+			last = s.cut(last.start, e.end)
+			kept[len(kept)-1] = last
+
+			continue
+		}
+
 		last = e
 
 		kept = append(kept, e)
 	}
-
-	s.tidy(kept, s.allDeletions(sol))
 
 	f := s.pass.Fset.File(s.file.FileStart)
 	out := make([]analysis.TextEdit, len(kept))
@@ -153,72 +159,6 @@ func (s *scan) groupEdits(sol *solution, l linked, root *types.Var) []analysis.T
 	}
 
 	return out
-}
-
-// tidy widens each deletion of whole lines over the blank lines below it
-// when a blank line lies above, so no double blank line is left. all holds
-// every deletion of the file, as the lines above may go with another group.
-func (s *scan) tidy(edits, all []edit) {
-	for i, e := range edits {
-		if e.text == "" && wholeLines(s.content, e) && blankAbove(s.content, e.start, all) {
-			edits[i].end += blankLinesLen(s.content[e.end:])
-		}
-	}
-}
-
-func wholeLines(src []byte, e edit) bool {
-	return e.start > 0 && src[e.start-1] == '\n' && src[e.end-1] == '\n'
-}
-
-// blankAbove reports whether the line above pos is blank, looking past deleted lines.
-func blankAbove(src []byte, pos int, all []edit) bool {
-	for {
-		i := slices.IndexFunc(all, func(o edit) bool { return o.end == pos && o.start < o.end && wholeLines(src, o) })
-		if i < 0 {
-			break
-		}
-
-		pos = all[i].start
-	}
-
-	if pos == 0 {
-		return false
-	}
-
-	above := src[:pos-1]
-
-	return len(bytes.TrimSpace(above[bytes.LastIndexByte(above, '\n')+1:])) == 0
-}
-
-// blankLinesLen is the length of the blank lines at the start of text.
-func blankLinesLen(text []byte) int {
-	n := 0
-
-	for {
-		i := bytes.IndexByte(text[n:], '\n')
-		if i < 0 || len(bytes.TrimSpace(text[n:n+i])) != 0 {
-			return n
-		}
-
-		n += i + 1
-	}
-}
-
-// allDeletions returns the deletions of every group.
-func (s *scan) allDeletions(sol *solution) []edit {
-	var all []edit
-
-	for _, st := range s.sites {
-		if st.goes(sol.del) {
-			all = append(all, s.deleteEdit(s.deletedNode(st, sol)))
-		}
-	}
-
-	for _, r := range sol.regions {
-		all = append(all, s.deleteEdit(r.node))
-	}
-
-	return all
 }
 
 // deletedNode returns what to cut out for a statement that goes: the whole
@@ -251,6 +191,12 @@ func (s *scan) offsets(n ast.Node) (int, int) {
 // with its own trailing comment.
 func (s *scan) deleteEdit(node ast.Node) edit {
 	start, end := s.offsets(node)
+
+	return s.cut(start, end)
+}
+
+// cut deletes src[start:end] with its line when nothing else shares it.
+func (s *scan) cut(start, end int) edit {
 	src := s.content
 	lineStart := bytes.LastIndexByte(src[:start], '\n') + 1
 
@@ -312,7 +258,7 @@ func (s *scan) blankEdits(st *site, del map[*types.Var]bool) []edit {
 
 		for i := range a.Lhs {
 			switch {
-			case deleted(i) && s.untyped(a.Rhs[i]):
+			case s.dropped(st, i, del):
 				continue
 			case deleted(i):
 				lhs = append(lhs, "_")
@@ -340,6 +286,13 @@ func (s *scan) blankEdits(st *site, del map[*types.Var]bool) []edit {
 	}
 
 	return edits
+}
+
+// dropped reports whether blankEdits removes the pair i of a parallel assignment.
+func (s *scan) dropped(st *site, i int, del map[*types.Var]bool) bool {
+	a := st.assign
+
+	return a != nil && len(a.Lhs) == len(a.Rhs) && st.elems[i].v != nil && del[st.elems[i].v] && s.untyped(a.Rhs[i])
 }
 
 // untyped reports whether e is nil or a constant.

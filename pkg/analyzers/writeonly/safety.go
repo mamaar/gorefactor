@@ -2,6 +2,7 @@ package writeonly
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 )
@@ -90,19 +91,49 @@ func (s *scan) callReason(call *ast.CallExpr) string {
 	return "calls " + b.Name()
 }
 
-// makeReason accepts a size only when it is constant or a length, as make panics on a negative or huge one.
+// makeReason accepts a size only when it is constant or a length, as make
+// panics on a negative or huge one. A slice takes a length or capacity only
+// as its single size or as the capacity over a length of 0, as len > cap
+// panics, and only of an element small enough for len*size not to overflow.
 func (s *scan) makeReason(call *ast.CallExpr) string {
-	for _, size := range call.Args[1:] {
-		if c, _ := ast.Unparen(size).(*ast.CallExpr); c != nil && (s.isBuiltin(c, "len") || s.isBuiltin(c, "cap")) {
+	const panics = "makes a value of a size that may panic"
+
+	sizes := call.Args[1:]
+	dynamic := 0
+
+	for _, size := range sizes {
+		if s.info.Types[size].Value != nil {
 			continue
 		}
 
-		if s.info.Types[size].Value == nil {
-			return "makes a value of a size that may panic"
+		c, _ := ast.Unparen(size).(*ast.CallExpr)
+		if c == nil || !s.isBuiltin(c, "len") && !s.isBuiltin(c, "cap") {
+			return panics
 		}
+
+		dynamic++
+	}
+
+	sl, ok := s.info.TypeOf(call).Underlying().(*types.Slice)
+	if !ok || dynamic == 0 {
+		return ""
+	}
+
+	if len(sizes) == 2 && !s.isZero(sizes[0]) {
+		return panics
+	}
+
+	if s.pass.TypesSizes.Sizeof(sl.Elem()) > 1<<16 {
+		return panics
 	}
 
 	return ""
+}
+
+func (s *scan) isZero(e ast.Expr) bool {
+	v := s.info.Types[e].Value
+
+	return v != nil && constant.Sign(v) == 0
 }
 
 // appendReason accepts an append only onto a slice built by the expression or

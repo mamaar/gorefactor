@@ -105,8 +105,15 @@ func (s *scan) collect() {
 			s.collectAssign(n)
 		case *ast.RangeStmt:
 			for _, e := range []ast.Expr{n.Key, n.Value} {
-				if id, _ := e.(*ast.Ident); id != nil && n.Tok == token.DEFINE {
+				id, _ := e.(*ast.Ident)
+				if id == nil {
+					continue
+				}
+
+				if n.Tok == token.DEFINE {
 					s.addLocal(id)
+				} else {
+					s.pureLHS[id] = true
 				}
 			}
 		case *ast.TypeSwitchStmt:
@@ -148,12 +155,12 @@ func (s *scan) collectAssign(a *ast.AssignStmt) {
 		}
 
 		id, _ := l.(*ast.Ident)
-		if id == nil || id.Name == "_" {
-			continue
+		if p, _ := ast.Unparen(l).(*ast.Ident); p != nil && plain {
+			s.pureLHS[p] = true
 		}
 
-		if plain {
-			s.pureLHS[id] = true
+		if id == nil || id.Name == "_" {
+			continue
 		}
 
 		v, _ := s.objOf(id).(*types.Var)

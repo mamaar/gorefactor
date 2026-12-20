@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"go/format"
 	"strings"
 	"testing"
 
@@ -80,6 +81,7 @@ func atoi(string) (int, error) { return 0, nil }
 	assertFileContains(t, dir, "p/p.go", "names = append(names, strings.ToUpper(\"a\"))")
 	assertFileContains(t, dir, "p/p.go", "\t_, err := atoi(\"1\")\n\tif err != nil {")
 	assertFileContains(t, dir, "p/p.go", "for range items {\n\t\ttotal++\n\t}")
+	assertGofmtClean(t, dir, "p/p.go")
 	goVets(t, dir, "")
 }
 
@@ -160,5 +162,75 @@ func Upper() {
 		}
 	}
 
+	assertGofmtClean(t, dir, "p/p.go")
 	goVets(t, dir, "")
+}
+
+func assertGofmtClean(t *testing.T, dir, rel string) {
+	t.Helper()
+
+	got := fileText(t, dir, rel)
+
+	want, err := format.Source([]byte(got))
+	if err != nil || string(want) != got {
+		t.Errorf("%s is not gofmt-clean (err %v):\n%s", rel, err, got)
+	}
+}
+
+func TestWriteOnlyLocals_DetectsNothingFixableThatLeavesUsesOrPanicsBehind(t *testing.T) {
+	const src = `package p
+
+func compute() int { return 1 }
+
+func MakeSizes(a, b []int) {
+	l := make([]int, len(a), 2)
+	l = append(l, 1)
+	c := make([]int, 3, len(a))
+	c = append(c, 1)
+	lc := make([]int, len(a), len(b))
+	lc = append(lc, 1)
+}
+
+func Range(s []int) {
+	y := 0
+	for y = range s {
+	}
+	x := 0
+	x += y
+}
+
+func Paren() {
+	y := compute()
+	(y) = 2
+	x := 0
+	x += y
+}
+
+func Pair(n int) int {
+	var arr [3]int
+	x, y := len(arr), n
+	x++
+
+	return y
+}
+`
+
+	dir := writeInlineWorkspace(t, map[string]string{"p/p.go": src})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	found := callJSON(t, sess, "detect_write_only_locals", map[string]any{})
+	for _, v := range found["violations"].([]any) {
+		if v.(map[string]any)["fixable"] == true {
+			t.Errorf("fixable finding that breaks code or behaviour: %v", v)
+		}
+	}
+
+	out := callJSON(t, sess, "fix_write_only_locals", map[string]any{})
+	if out["skipped_count"] != 6.0 {
+		t.Errorf("skipped_count = %v, want 6 in %v", out["skipped_count"], out)
+	}
+
+	assertFileUnchanged(t, dir, "p/p.go", src)
 }

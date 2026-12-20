@@ -274,6 +274,14 @@ func (s *scan) deletedRanges(sol *solution) []removal {
 	for _, st := range s.sites {
 		if st.goes(sol.del) {
 			ranges = append(ranges, removal{st.node, s.targetsOf(st, sol.del)})
+
+			continue
+		}
+
+		for i, e := range st.elems {
+			if s.dropped(st, i, sol.del) {
+				ranges = append(ranges, removal{st.assign.Rhs[i], []*types.Var{e.v}})
+			}
 		}
 	}
 

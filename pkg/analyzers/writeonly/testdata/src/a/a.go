@@ -378,6 +378,21 @@ func sizedByLen(items []string, n int) {
 	big = append(big, 1)
 }
 
+func sizedTogether(a, b []int) {
+	l := make([]int, len(a), 2) // want `write-only variable l, not fixable: makes a value of a size that may panic`
+	l = append(l, 1)
+	c := make([]int, 3, len(a)) // want `write-only variable c, not fixable: makes a value of a size that may panic`
+	c = append(c, 1)
+	lc := make([]int, len(a), len(b)) // want `write-only variable lc, not fixable: makes a value of a size that may panic`
+	lc = append(lc, 1)
+	one := make([]int, len(a)) // want `write-only variable one: delete`
+	one = append(one, 1)
+	capped := make([]int, 0, cap(b)) // want `write-only variable capped: delete`
+	capped = append(capped, 1)
+	huge := make([][1 << 30]byte, len(a)) // want `write-only variable huge, not fixable: makes a value of a size that may panic`
+	huge = append(huge, [1 << 30]byte{})
+}
+
 func grouped(k string, v int) {
 	groups := map[string][]int{} // want `write-only variable groups: delete`
 	groups[k] = append(groups[k], v)
@@ -415,4 +430,31 @@ func conditionGoes(a, b int) {
 	if limit > 3 {
 		hits++
 	}
+}
+
+func rangeAssignUse(s []int) {
+	y := 0
+	for y = range s {
+	}
+	x := 0 // want `write-only variable x, not fixable: removing it would leave y unused`
+	x += y
+}
+
+func parenAssignUse() {
+	y := compute()
+	(y) = 2
+	x := 0 // want `write-only variable x, not fixable: removing it would leave y unused`
+	x += y
+}
+
+func droppedPairUse(n int) int {
+	var arr [3]int
+	x, y := len(arr), n // want `write-only variable x, not fixable: removing it would leave arr unused`
+	x++
+	return y
+}
+
+func sameLine(n int) {
+	x := n // want `write-only variable x: delete`
+	x = 1; x++
 }

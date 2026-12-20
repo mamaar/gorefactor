@@ -28,7 +28,7 @@ func registerWriteOnlyLocalsTools(s *mcpsdk.Server, state *MCPServer) {
 		Description: "Detect local variables that are only written: assigned, incremented, appended to, filled as a map that nothing else holds, or given struct fields, and never read. " +
 			"A write to a slice element, through a pointer, into a map from elsewhere or an append that may write into another slice's array counts as a read, as it is visible elsewhere. " +
 			"Each finding says whether fix_write_only_locals can delete the variable (`fixable`) and, when not, why (`reason`): " +
-			"a write that calls a function, receives from a channel or could panic (index, dereference, division, shift, type assertion, interface comparison, slice-to-array conversion, a make of a size that may be negative) is kept, as are writes in the init or post of a statement or under a label. A variable declared in such a place is listed too.",
+			"a write that calls a function, receives from a channel or could panic (index, dereference, division, shift, type assertion, interface comparison, slice-to-array conversion, a make of a size that may panic: negative, too large, or a length above the capacity) is kept, as are writes in the init or post of a statement or under a label. A variable declared in such a place is listed too.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in DetectWriteOnlyLocalsInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
