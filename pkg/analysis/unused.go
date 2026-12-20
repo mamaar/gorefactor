@@ -69,10 +69,16 @@ type UnusedAnalyzer struct {
 	methodCheck     MethodCheck
 }
 
-// MethodCheck returns the places that stop type-checking when the interface
-// method sym is dropped from its interface. ok is false when that could not be
-// checked.
-type MethodCheck func(sym *types.Symbol) (sites []token.Pos, ok bool)
+// MethodCheck returns, for each of the interface methods syms, the places that
+// stop type-checking when it is dropped from its interface, or that use it
+// without naming it. ok is false for a method that could not be checked.
+type MethodCheck func(syms []*types.Symbol) []MethodSites
+
+// MethodSites is the outcome of checking one interface method.
+type MethodSites struct {
+	Sites []token.Pos
+	OK    bool
+}
 
 // SetMethodCheck gives the analyzer the check that judges the interface methods
 // no reference needs: one that stays whatever the references say is used. Without
@@ -136,16 +142,24 @@ func (ua *UnusedAnalyzer) FindUnusedSymbols() []*UnusedSymbol {
 	r := &unusedReport{ua: ua, graph: g, marker: m, runtime: m.runtime, idx: idx, live: m.live, outside: outsideCallers(g, m.live), callers: deadCallers(g, m.live)}
 	var unused []*UnusedSymbol
 
+	var methods []*usageNode
+
+	findings := make(map[*usageNode]*UnusedSymbol)
+
 	for _, n := range g.nodes {
 		u := r.symbolOf(n)
-		if u != nil && n.ifaceMethod {
-			u = r.judged(n, u)
-		}
 
-		if u != nil {
+		switch {
+		case u == nil:
+		case n.ifaceMethod:
+			methods = append(methods, n)
+			findings[n] = u
+		default:
 			unused = append(unused, u)
 		}
 	}
+
+	unused = append(unused, r.judged(methods, findings)...)
 
 	slices.SortFunc(unused, compareUnused)
 
@@ -604,16 +618,42 @@ func (r *unusedReport) symbolOf(n *usageNode) *UnusedSymbol {
 // interfaceMethodHint is appended to the reason of an interface method.
 const interfaceMethodHint = "; safe_delete removes it from the interface, and with propagate also the implementations nothing else uses"
 
-// judged completes the finding u for the interface method n with what the type
-// check of the workspace without it finds, or returns nil when live code needs
-// the method. Where the check fails only in tests or unused code, those are the
-// cause.
-func (r *unusedReport) judged(n *usageNode, u *UnusedSymbol) *UnusedSymbol {
-	sites, ok := r.ua.methodCheck(n.symbol)
-	if !ok {
+// judged completes the findings of the interface methods with what the check of
+// the workspace without them finds, and drops those live code needs. Where the
+// check fails only in tests or unused code, those are the cause.
+func (r *unusedReport) judged(methods []*usageNode, findings map[*usageNode]*UnusedSymbol) []*UnusedSymbol {
+	if len(methods) == 0 {
 		return nil
 	}
 
+	slices.SortFunc(methods, func(a, b *usageNode) int { return compareSymbols(a.symbol, b.symbol) })
+
+	syms := make([]*types.Symbol, len(methods))
+	for i, n := range methods {
+		syms[i] = n.symbol
+	}
+
+	var out []*UnusedSymbol
+
+	checks := r.ua.methodCheck(syms)
+
+	for i, n := range methods {
+		if !checks[i].OK {
+			continue
+		}
+
+		u := r.judgedBy(n, findings[n], checks[i].Sites)
+		if u != nil {
+			out = append(out, u)
+		}
+	}
+
+	return out
+}
+
+// judgedBy returns the finding u for the interface method n completed with the
+// sites that stop the check, or nil when live code needs the method.
+func (r *unusedReport) judgedBy(n *usageNode, u *UnusedSymbol, sites []token.Pos) *UnusedSymbol {
 	judged := *u
 
 	for _, pos := range sites {

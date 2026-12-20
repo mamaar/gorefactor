@@ -187,41 +187,135 @@ func (r *unusedRun) visit(v *analysis.View) {
 // the files without the method, and the packages that depend on its package,
 // finds errors, as safe_delete checks it, and where it finds uses no reference
 // names.
+//
+// Methods of different names are dropped together. Fewer methods dropped cannot
+// add errors, so a clean check clears them all. Errors cannot be attributed to
+// a method: the error of one removal can hide another's in the same expression
+// (a.M().N() reports only M), so a group with errors is checked one by one.
+// Halving it would cost more where most methods are used.
 func methodCheck(v *analysis.View) analysis.MethodCheck {
-	return func(sym *types.Symbol) ([]token.Pos, bool) {
-		ws := v.Workspace
-		op := &SafeDeleteOperation{SymbolName: sym.Name, SourceFile: sym.File, Scope: types.WorkspaceScope}
+	return func(syms []*types.Symbol) []analysis.MethodSites {
+		c := &methodChecker{v: v, out: make([]analysis.MethodSites, len(syms))}
 
-		targets, err := op.targetsOf(ws, []*types.Symbol{sym})
+		for _, group := range groupsByName(syms) {
+			c.group(syms, group)
+		}
+
+		return c.out
+	}
+}
+
+// groupsByName splits the indexes of syms into groups in which no two
+// methods share a name.
+func groupsByName(syms []*types.Symbol) [][]int {
+	var groups [][]int
+
+	seen := make(map[string]int)
+
+	for i, sym := range syms {
+		k := seen[sym.Name]
+		seen[sym.Name]++
+
+		if k == len(groups) {
+			groups = append(groups, nil)
+		}
+
+		groups[k] = append(groups[k], i)
+	}
+
+	return groups
+}
+
+// methodChecker judges interface methods in a view.
+type methodChecker struct {
+	v   *analysis.View
+	out []analysis.MethodSites
+}
+
+// group judges the methods syms[i] for the indexes i, which have distinct names.
+func (c *methodChecker) group(syms []*types.Symbol, idx []int) {
+	ws := c.v.Workspace
+
+	var targets []deletionTarget
+
+	owner := make(map[token.Pos]int)
+	byIndex := make(map[int][]deletionTarget)
+
+	for _, i := range idx {
+		op := &SafeDeleteOperation{SymbolName: syms[i].Name, SourceFile: syms[i].File, Scope: types.WorkspaceScope}
+
+		found, err := op.targetsOf(ws, []*types.Symbol{syms[i]})
 		if err != nil {
-			return nil, false
+			continue
 		}
 
-		plan := op.removalPlan(ws, targets, nil)
+		byIndex[i] = found
+		targets = append(targets, found...)
+		owner[syms[i].Position] = i
+	}
 
-		result := verifyWithoutUnused(v, plan, packagesLosingMethods(ws, targets)...)
-		if result.Skipped != "" {
-			return nil, false
+	sites := make(map[int][]token.Pos)
+
+	for _, b := range implicitBlockers(c.v, targets) {
+		if b.Symbol == nil {
+			continue
 		}
 
-		var sites []token.Pos
+		i, ok := owner[b.Symbol.Position]
+		if ok {
+			sites[i] = append(sites[i], b.Position)
+		}
+	}
 
-		for _, b := range implicitBlockers(v, targets) {
-			sites = append(sites, b.Position)
+	members := slices.DeleteFunc(slices.Clone(idx), func(i int) bool { return byIndex[i] == nil })
+	c.attribute(members, byIndex, sites)
+}
+
+// attribute type-checks the workspace without the methods at members, one
+// by one when that finds errors.
+func (c *methodChecker) attribute(members []int, byIndex map[int][]deletionTarget, implicit map[int][]token.Pos) {
+	if len(members) == 0 {
+		return
+	}
+
+	ws := c.v.Workspace
+
+	var targets []deletionTarget
+	for _, i := range members {
+		targets = append(targets, byIndex[i]...)
+	}
+
+	op := &SafeDeleteOperation{Scope: types.WorkspaceScope}
+	plan := op.removalPlan(ws, targets, nil)
+
+	result := verifyWithoutUnused(c.v, plan, packagesLosingMethods(ws, targets)...)
+	if result.Skipped != "" {
+		return
+	}
+
+	if len(result.NewErrors) > 0 && len(members) > 1 {
+		for _, i := range members {
+			c.attribute([]int{i}, byIndex, implicit)
 		}
 
-		for _, e := range result.NewErrors {
-			file, line, _ := originalTypeError(ws, plan, e)
+		return
+	}
 
-			f, _, err := ws.FindFile(file)
-			if err != nil || f.AST == nil {
-				return nil, false
-			}
+	var errSites []token.Pos
 
-			sites = append(sites, ws.FileSet.File(f.AST.Pos()).LineStart(line))
+	for _, e := range result.NewErrors {
+		file, line, _ := originalTypeError(ws, plan, e)
+
+		f, _, err := ws.FindFile(file)
+		if err != nil || f.AST == nil {
+			return
 		}
 
-		return sites, true
+		errSites = append(errSites, ws.FileSet.File(f.AST.Pos()).LineStart(line))
+	}
+
+	for _, i := range members {
+		c.out[i] = analysis.MethodSites{Sites: append(errSites, implicit[i]...), OK: true}
 	}
 }
 

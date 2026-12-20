@@ -664,7 +664,7 @@ func (e *DefaultEngine) SafeDeleteWithBlockers(req types.SafeDeleteRequest) (*ty
 	}
 
 	if req.Force {
-		plan.SkippedSites = withNewSites(plan.SkippedSites, cappedPerPackage(p.typeErrorSites()))
+		plan.SkippedSites = withNewSites(plan.SkippedSites, p.typeErrorSites())
 	} else {
 		p.reportTypeChecks(plan)
 	}

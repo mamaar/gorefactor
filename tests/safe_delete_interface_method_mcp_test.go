@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mamaar/gorefactor/tests/mcptest"
 )
@@ -434,5 +435,51 @@ func Show() { fmt.Println(holder{Mk()}) }
 		}
 
 		sess.Close()
+	}
+}
+
+// The type errors a delete causes are mapped back to the lines they have
+// before it only for those listed, so a delete that breaks thousands of places
+// costs what it does for ten.
+func TestSafeDelete_ForcedInterfaceMethodWithThousandsOfTypeErrorsListsTenAndCountsTheRest(t *testing.T) {
+	var b strings.Builder
+
+	b.WriteString("package p\n\nimport \"io\"\n\ntype Store interface {\n\tClose() error\n\tKeep()\n}\n\n")
+
+	for i := range 16000 {
+		fmt.Fprintf(&b, "func F%d(v Store) io.Closer { return v }\n\n", i)
+	}
+
+	dir := writeInlineWorkspace(t, map[string]string{
+		"go.mod": "module example.com/many\n\ngo 1.22\n",
+		"p/p.go": b.String(),
+	})
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+
+	defer sess.Close()
+
+	start := time.Now()
+	res := callJSON(t, sess, "safe_delete", map[string]any{"symbol": "Store.Close", "source_file": "p/p.go", "force": true, "dry_run": true})
+	elapsed := time.Since(start)
+
+	var typeErrors, more int
+
+	for _, s := range res["skipped_sites"].([]any) {
+		reason := s.(map[string]any)["reason"].(string)
+
+		switch {
+		case strings.Contains(reason, "more in this package"):
+			more++
+		case strings.HasPrefix(reason, "type error after the deletion"):
+			typeErrors++
+		}
+	}
+
+	if typeErrors != 10 || more != 1 {
+		t.Errorf("skipped sites: %d type errors and %d counts, want 10 and 1", typeErrors, more)
+	}
+
+	if elapsed > 4*time.Second {
+		t.Errorf("forced safe_delete took %v, want the type errors mapped only for the ten listed", elapsed)
 	}
 }

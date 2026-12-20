@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -697,6 +698,108 @@ func TestUnused_InterfaceMethodOfAnUnexportedInterfaceTheAPIExposesIsExported(t 
 	}
 }
 
+// Methods dropped from their interfaces in one check are still judged each by
+// itself: those live code needs stay, whatever else is checked with them.
+func TestUnused_InterfaceMethodsCheckedTogetherAreJudgedEachOnItsOwn(t *testing.T) {
+	const src = `package main
+
+type a interface {
+	M() int
+	N() int
+	Keep()
+}
+
+type b interface {
+	P() int
+	Q() int
+	Keep()
+}
+
+type s1 interface {
+	Stop() int
+	Keep()
+}
+
+type s2 interface {
+	Stop() int
+	Keep()
+}
+
+type needM interface{ M() int }
+type needQ interface{ Q() int }
+type needStop interface{ Stop() int }
+
+type impl struct{}
+
+func (impl) M() int { return 0 }
+func (impl) N() int { return 0 }
+func (impl) P() int { return 0 }
+func (impl) Q() int { return 0 }
+func (impl) Stop() int { return 0 }
+func (impl) Keep()  {}
+
+func useM(v needM) {}
+func useQ(v needQ) {}
+func useStop(v needStop) {}
+
+func main() {
+	var x a = impl{}
+	var y b = impl{}
+	var z1 s1 = impl{}
+	var z2 s2 = impl{}
+
+	x.Keep()
+	y.Keep()
+	z1.Keep()
+	z2.Keep()
+	useM(x)
+	useQ(y)
+	useStop(z2)
+}
+`
+
+	var got []string
+
+	for _, it := range uimUnusedMethods(t, map[string]string{"p/p.go": src}) {
+		line := int(it["line"].(float64))
+
+		for _, iface := range []string{"a", "b", "s1", "s2", "needM", "needQ", "needStop"} {
+			first, last := interfaceLines(src, iface)
+			if line >= first && line <= last {
+				got = append(got, iface+"."+it["name"].(string))
+			}
+		}
+	}
+
+	slices.Sort(got)
+
+	want := []string{"a.N", "b.P", "needM.M", "needQ.Q", "needStop.Stop", "s1.Stop"}
+	if !slices.Equal(got, want) {
+		t.Errorf("reported interface methods = %v, want %v", got, want)
+	}
+}
+
+func uimUnusedMethods(t *testing.T, files map[string]string) []map[string]any {
+	t.Helper()
+
+	dir := writeInlineWorkspace(t, files)
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+
+	defer sess.Close()
+
+	var out []map[string]any
+
+	items, _ := callJSON(t, sess, "unused", nil)["unused_symbols"].([]any)
+	for _, it := range items {
+		m := it.(map[string]any)
+		if m["kind"] == "Method" {
+			out = append(out, m)
+		}
+	}
+
+	return out
+}
+
 // A constraint that names itself (type Ord[T Ord[T]]) reaches itself again
 // through its type parameter; the walk ends and the method counts as exposed.
 func TestUnused_InterfaceMethodOfASelfReferringConstraintIsExported(t *testing.T) {
@@ -719,5 +822,30 @@ func Sort[T Ord[T]](xs []T) {
 		if it.Name == "Unused" {
 			t.Errorf("Unused reported: %s", it.Reason)
 		}
+	}
+}
+
+// The error of one removed method hides another's in the same expression, so a
+// method used only behind another one is still seen as used.
+func TestUnused_InterfaceMethodUsedBehindAnotherDroppedMethodIsNotReported(t *testing.T) {
+	const src = `package main
+
+type a interface{ M() b }
+
+type b interface{ N() int }
+
+type impl struct{}
+
+func (impl) M() b   { return impl{} }
+func (impl) N() int { return 0 }
+
+func main() {
+	var x a = impl{}
+	_ = x.M().N()
+}
+`
+
+	for _, it := range uimUnusedMethods(t, map[string]string{"p/p.go": src}) {
+		t.Errorf("reported %v, want none: both are called in main", it["name"])
 	}
 }

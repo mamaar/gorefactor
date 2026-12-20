@@ -374,30 +374,37 @@ func unresolvedUses(v *analysis.View, targets []deletionTarget) []types.Blocker 
 	reach := analysis.NewImportReach(v)
 
 	for _, m := range unresolvedMentions(v, names) {
-		if insideTargets(ws, targets, &m.Reference) || !usesAnyTarget(reach, m, targets) {
+		if insideTargets(ws, targets, &m.Reference) {
 			continue
 		}
 
-		out = append(out, m.blocker())
+		used := usedTarget(reach, m, targets)
+		if used == nil {
+			continue
+		}
+
+		b := m.blocker()
+		b.Symbol = used.symbol
+		out = append(out, b)
 	}
 
 	return out
 }
 
-// usesAnyTarget reports whether m could be a use of a target of its name.
-func usesAnyTarget(reach *analysis.ImportReach, m unresolvedMention, targets []deletionTarget) bool {
-	for _, t := range targets {
+// usedTarget returns the target of m's name that m could be a use of, or nil.
+func usedTarget(reach *analysis.ImportReach, m unresolvedMention, targets []deletionTarget) *deletionTarget {
+	for i, t := range targets {
 		key, ok := symbolKeyOf(t.symbol)
 		if !ok || t.symbol.Name != m.name {
 			continue
 		}
 
 		if mayUse(reach, filepath.Dir(m.File), m.file.AST, key, filepath.Dir(t.file.Path)) {
-			return true
+			return &targets[i]
 		}
 	}
 
-	return false
+	return nil
 }
 
 // refuse stops an unforced delete that has blockers in any view.

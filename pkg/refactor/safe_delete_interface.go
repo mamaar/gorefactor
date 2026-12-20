@@ -149,7 +149,9 @@ func dependentsOf(ws *types.Workspace, pkg *types.Package) []*types.Package {
 var typeErrorPos = regexp.MustCompile(`^(.+?):(\d+):(\d+): (.*)$`)
 
 // recordTypeErrors keeps the new type errors of plan, as checked in v, to list
-// them when the delete is forced or confirmed.
+// them when the delete is forced or confirmed: the first maxListedBlockers of
+// each directory and a site that counts the rest. Only those are mapped back to
+// the lines they have before the plan, which costs a file's worth each.
 func (p *safeDeletePlanner) recordTypeErrors(v *analysis.View, plan *types.RefactoringPlan, result *TypeCheckResult) {
 	if p.typeSites == nil {
 		p.typeSites = make(map[*analysis.View][]types.SkippedSite)
@@ -157,9 +159,48 @@ func (p *safeDeletePlanner) recordTypeErrors(v *analysis.View, plan *types.Refac
 
 	p.typeSites[v] = nil
 
+	type found struct {
+		text      string
+		file      string
+		line, col int
+	}
+
+	var errs []found
+
 	for _, e := range result.NewErrors {
-		file, line, msg := originalTypeError(v.Workspace, plan, e)
+		m := typeErrorPos.FindStringSubmatch(e)
+		if m == nil {
+			errs = append(errs, found{text: e})
+			continue
+		}
+
+		line, _ := strconv.Atoi(m[2])
+		col, _ := strconv.Atoi(m[3])
+		errs = append(errs, found{text: e, file: m[1], line: line, col: col})
+	}
+
+	slices.SortStableFunc(errs, func(a, b found) int {
+		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.line, b.line), cmp.Compare(a.col, b.col))
+	})
+
+	kept := make(map[string]int)
+	left := make(map[string]int)
+
+	for _, e := range errs {
+		dir := filepath.Dir(e.file)
+		if kept[dir] == maxListedBlockers {
+			left[dir]++
+			continue
+		}
+
+		kept[dir]++
+
+		file, line, msg := originalTypeError(v.Workspace, plan, e.text)
 		p.typeSites[v] = append(p.typeSites[v], types.SkippedSite{File: file, Line: line, Reason: "type error after the deletion: " + msg})
+	}
+
+	for _, dir := range slices.Sorted(maps.Keys(left)) {
+		p.typeSites[v] = append(p.typeSites[v], types.SkippedSite{File: dir, Reason: fmt.Sprintf("type error after the deletion: %d more in this package are not listed", left[dir])})
 	}
 }
 
@@ -172,8 +213,9 @@ func (p *safeDeletePlanner) typeErrorSites() []types.SkippedSite {
 		out = append(out, sites...)
 	}
 
+	// Sites without a line, the counts of those left out, come last.
 	slices.SortFunc(out, func(a, b types.SkippedSite) int {
-		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
+		return cmp.Or(cmp.Compare(min(b.Line, 1), min(a.Line, 1)), cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
 
 	return slices.Compact(out)
@@ -239,33 +281,6 @@ func originalTypeError(ws *types.Workspace, plan *types.RefactoringPlan, e strin
 	}
 
 	return file, 1 + bytes.Count(f.OriginalContent[:before], []byte("\n")), msg
-}
-
-// cappedPerPackage keeps the first maxListedBlockers sites of each directory and
-// adds, for a directory with more, one site that counts those left out.
-func cappedPerPackage(sites []types.SkippedSite) []types.SkippedSite {
-	var out []types.SkippedSite
-
-	kept := make(map[string]int)
-	left := make(map[string]int)
-
-	for _, s := range sites {
-		dir := filepath.Dir(s.File)
-		if kept[dir] == maxListedBlockers {
-			left[dir]++
-			continue
-		}
-
-		kept[dir]++
-
-		out = append(out, s)
-	}
-
-	for _, dir := range slices.Sorted(maps.Keys(left)) {
-		out = append(out, types.SkippedSite{File: dir, Reason: fmt.Sprintf("type error after the deletion: %d more in this package are not listed", left[dir])})
-	}
-
-	return out
 }
 
 // withNewSites appends the sites that are not at a file and line sites has one at.
