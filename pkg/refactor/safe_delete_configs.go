@@ -183,6 +183,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	}
 
 	hasInterfaceMethod := slices.ContainsFunc(targets, deletionTarget.isInterfaceMethod)
+	hasField := slices.ContainsFunc(targets, func(t deletionTarget) bool { return t.field != nil })
 	blocking := op.blockingAmong(ws, targets)
 
 	keys, blocking := splitFieldKeys(v, outsideFiles(blocking, v.ExcludedTestFiles()))
@@ -190,7 +191,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	plan := op.removalPlan(ws, targets, blocking)
 	plan.Operations = []types.Operation{op}
 
-	implicit := implicitBlockers(v, targets)
+	implicit := append(implicitBlockers(v, targets), fieldReads(ws, targets)...)
 
 	if len(keys) > 0 {
 		for _, f := range keys {
@@ -200,8 +201,6 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 
 		plan.Impact.AffectedFiles = plan.AffectedFiles
 		plan.Impact.AffectedPackages = op.getAffectedPackages(ws, plan.AffectedFiles)
-
-		implicit = append(implicit, fieldReads(ws, targets)...)
 	}
 
 	res := configResult{
@@ -231,7 +230,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 		}
 	}
 
-	if len(keys) > 0 || hasInterfaceMethod {
+	if len(keys) > 0 || hasInterfaceMethod || hasField {
 		p.recordTypeErrors(v, plan, p.verify(v, plan, packagesLosingMethods(ws, targets)...))
 	}
 
