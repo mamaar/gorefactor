@@ -61,6 +61,51 @@ func TestUnused_InterfaceMethodNothingLiveCallsIsReported(t *testing.T) {
 	}
 }
 
+func TestUnused_InterfaceMethodsOtherPackagesNeedThroughTheirOwnInterfacesStay(t *testing.T) {
+	out, _ := callUnused(t, map[string]any{"include_exported": true}, map[string]string{
+		"p/p.go": `package p
+
+type Op interface {
+	A() int
+	B() int
+	C() int
+	D() int
+	Run()
+}
+
+type impl struct{}
+
+func (impl) A() int { return 0 }
+func (impl) B() int { return 0 }
+func (impl) C() int { return 0 }
+func (impl) D() int { return 0 }
+func (impl) Run()   {}
+
+func New() Op { return impl{} }
+`,
+		"q/q.go": "package q\n\ntype needsB interface{ B() int }\n\nfunc UseB(x needsB) int { return x.B() }\n",
+		"r/r.go": "package r\n\ntype needsD interface{ D() int }\n\nfunc UseD(x needsD) int { return x.D() }\n",
+		"main.go": `package main
+
+import (
+	"example.com/threadmcp/p"
+	"example.com/threadmcp/q"
+	"example.com/threadmcp/r"
+)
+
+func main() {
+	o := p.New()
+	o.Run()
+	_ = q.UseB(o) + r.UseD(o)
+}
+`,
+	})
+
+	if got := declarations(out.Unused); !reflect.DeepEqual(got, []string{"p.go:A", "p.go:C"}) {
+		t.Fatalf("unused = %v, want A and C: q and r need B and D", got)
+	}
+}
+
 func TestUnused_InterfaceMethodsFollowTheExportRuleOfTheirInterface(t *testing.T) {
 	for _, tc := range []struct {
 		name, iface, method string

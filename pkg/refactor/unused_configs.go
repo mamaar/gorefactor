@@ -183,25 +183,18 @@ func (r *unusedRun) visit(v *analysis.View) {
 	r.planned(v, nil)
 }
 
-// methodCheck returns the check of interface methods in v: where type-checking
-// the files without the method, and the packages that depend on its package,
-// finds errors, as safe_delete checks it, and where it finds uses no reference
-// names.
-//
-// Methods of different names are dropped together. Fewer methods dropped cannot
-// add errors, so a clean check clears them all. Errors cannot be attributed to
-// a method: the error of one removal can hide another's in the same expression
-// (a.M().N() reports only M), so a group with errors is checked one by one.
-// Halving it would cost more where most methods are used.
+// methodCheck returns the check of interface methods in v: the places that use
+// a method without naming it, as safe_delete finds them. Methods sharing a name
+// are judged in separate groups: with both dropped, a conversion between their
+// interfaces would need neither.
 func methodCheck(v *analysis.View) analysis.MethodCheck {
 	return func(syms []*types.Symbol) []analysis.MethodSites {
-		c := &methodChecker{v: v, out: make([]analysis.MethodSites, len(syms))}
-
+		out := make([]analysis.MethodSites, len(syms))
 		for _, group := range groupsByName(syms) {
-			c.group(syms, group)
+			judgeMethods(v, syms, group, out)
 		}
 
-		return c.out
+		return out
 	}
 }
 
@@ -226,96 +219,35 @@ func groupsByName(syms []*types.Symbol) [][]int {
 	return groups
 }
 
-// methodChecker judges interface methods in a view.
-type methodChecker struct {
-	v   *analysis.View
-	out []analysis.MethodSites
-}
-
-// group judges the methods syms[i] for the indexes i, which have distinct names.
-func (c *methodChecker) group(syms []*types.Symbol, idx []int) {
-	ws := c.v.Workspace
-
+// judgeMethods sets out[i] for the methods syms[i] at the indexes idx, which
+// have distinct names, judged without all of them.
+func judgeMethods(v *analysis.View, syms []*types.Symbol, idx []int, out []analysis.MethodSites) {
 	var targets []deletionTarget
 
 	owner := make(map[token.Pos]int)
-	byIndex := make(map[int][]deletionTarget)
 
 	for _, i := range idx {
 		op := &SafeDeleteOperation{SymbolName: syms[i].Name, SourceFile: syms[i].File, Scope: types.WorkspaceScope}
 
-		found, err := op.targetsOf(ws, []*types.Symbol{syms[i]})
+		found, err := op.targetsOf(v.Workspace, []*types.Symbol{syms[i]})
 		if err != nil {
 			continue
 		}
 
-		byIndex[i] = found
 		targets = append(targets, found...)
 		owner[syms[i].Position] = i
+		out[i].OK = true
 	}
 
-	sites := make(map[int][]token.Pos)
-
-	for _, b := range implicitBlockers(c.v, targets) {
+	for _, b := range implicitBlockers(v, targets) {
 		if b.Symbol == nil {
 			continue
 		}
 
 		i, ok := owner[b.Symbol.Position]
 		if ok {
-			sites[i] = append(sites[i], b.Position)
+			out[i].Sites = append(out[i].Sites, b.Position)
 		}
-	}
-
-	members := slices.DeleteFunc(slices.Clone(idx), func(i int) bool { return byIndex[i] == nil })
-	c.attribute(members, byIndex, sites)
-}
-
-// attribute type-checks the workspace without the methods at members, one
-// by one when that finds errors.
-func (c *methodChecker) attribute(members []int, byIndex map[int][]deletionTarget, implicit map[int][]token.Pos) {
-	if len(members) == 0 {
-		return
-	}
-
-	ws := c.v.Workspace
-
-	var targets []deletionTarget
-	for _, i := range members {
-		targets = append(targets, byIndex[i]...)
-	}
-
-	op := &SafeDeleteOperation{Scope: types.WorkspaceScope}
-	plan := op.removalPlan(ws, targets, nil)
-
-	result := verifyWithoutUnused(c.v, plan, packagesLosingMembers(ws, targets)...)
-	if result.Skipped != "" {
-		return
-	}
-
-	if len(result.NewErrors) > 0 && len(members) > 1 {
-		for _, i := range members {
-			c.attribute([]int{i}, byIndex, implicit)
-		}
-
-		return
-	}
-
-	var errSites []token.Pos
-
-	for _, e := range result.NewErrors {
-		file, line, _ := originalTypeError(ws, plan, e)
-
-		f, _, err := ws.FindFile(file)
-		if err != nil || f.AST == nil {
-			return
-		}
-
-		errSites = append(errSites, ws.FileSet.File(f.AST.Pos()).LineStart(line))
-	}
-
-	for _, i := range members {
-		c.out[i] = analysis.MethodSites{Sites: append(errSites, implicit[i]...), OK: true}
 	}
 }
 

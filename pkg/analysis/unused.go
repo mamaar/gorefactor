@@ -70,8 +70,7 @@ type UnusedAnalyzer struct {
 }
 
 // MethodCheck returns, for each of the interface methods syms, the places that
-// stop type-checking when it is dropped from its interface, or that use it
-// without naming it. ok is false for a method that could not be checked.
+// use it without naming it. OK is false for a method that could not be checked.
 type MethodCheck func(syms []*types.Symbol) []MethodSites
 
 // MethodSites is the outcome of checking one interface method.
