@@ -21,8 +21,8 @@ const (
 // non-test code, a conversion to an empty interface or a type argument.
 //
 // Ceiling: a struct behind an interface with methods is not followed into a
-// comparison of two such interfaces, nor into a conversion of the interface to
-// an empty one.
+// comparison of two such interfaces; one with Error or String is not followed
+// into a conversion to an empty interface.
 func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 	r := &fieldReads{
 		convs:     collectConversions(ws, nil),
@@ -33,7 +33,7 @@ func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 
 	for _, c := range r.convs.convs {
 		_, isParam := gotypes.Unalias(c.dst).(*gotypes.TypeParam)
-		if !isParam && c.dst.Underlying().(*gotypes.Interface).NumMethods() == 0 && !hasMethods(c.src) {
+		if !isParam && c.dst.Underlying().(*gotypes.Interface).NumMethods() == 0 && !formattedByMethod(c.src) {
 			r.reflect(c.src, ImplicitUse{Pos: c.at, File: c.file, Reason: reflectedField})
 		}
 	}
@@ -75,12 +75,23 @@ func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 	return r.reads
 }
 
-// hasMethods reports whether t is an interface with methods: fmt and the like
-// call its Error or String instead of reading the fields of the value inside.
-func hasMethods(t gotypes.Type) bool {
-	i, ok := t.Underlying().(*gotypes.Interface)
-	return ok && i.NumMethods() > 0
+// formattedByMethod reports whether t is an interface that has Error or String:
+// fmt calls that method instead of reading the fields of the value inside.
+// Ceiling: such a value given to json or reflect.DeepEqual is not seen.
+func formattedByMethod(t gotypes.Type) bool {
+	if !gotypes.IsInterface(t) {
+		return false
+	}
+
+	return gotypes.Implements(t, errorInterface) || gotypes.Implements(t, stringerInterface)
 }
+
+var (
+	errorInterface    = gotypes.Universe.Lookup("error").Type().Underlying().(*gotypes.Interface)
+	stringerInterface = gotypes.NewInterfaceType([]*gotypes.Func{
+		gotypes.NewFunc(token.NoPos, nil, "String", gotypes.NewSignatureType(nil, nil, nil, nil, gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", gotypes.Typ[gotypes.String])), false)),
+	}, nil).Complete()
+)
 
 // readsNoFields holds the standard packages whose generic code uses no reflection.
 var readsNoFields = map[string]bool{"cmp": true, "iter": true, "maps": true, "slices": true, "sync": true, "sync/atomic": true}
@@ -118,7 +129,7 @@ func (r *fieldReads) reflect(t gotypes.Type, use ImplicitUse) {
 		r.reflect(u.Elem(), use)
 	case *gotypes.Interface:
 		for _, c := range r.convs.convs {
-			if gotypes.Identical(c.dst, t) && !hasMethods(c.src) {
+			if gotypes.Identical(c.dst, t) && !formattedByMethod(c.src) {
 				r.reflect(c.src, use)
 			}
 		}
