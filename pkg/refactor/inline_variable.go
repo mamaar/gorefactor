@@ -24,7 +24,7 @@ type InlineVariableOperation struct {
 	Parser       *analysis.GoParser
 }
 
-func (op *InlineVariableOperation) Validate(ws *types.Workspace) error {
+func (op *InlineVariableOperation) Validate(_ *types.Workspace) error {
 	if op.VariableName == "" {
 		return &types.RefactorError{
 			Type:    types.InvalidOperation,

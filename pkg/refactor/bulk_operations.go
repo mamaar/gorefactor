@@ -575,7 +575,7 @@ type CreateFacadeOperation struct {
 	Request types.CreateFacadeRequest
 }
 
-func (op *CreateFacadeOperation) Validate(ws *types.Workspace) error {
+func (op *CreateFacadeOperation) Validate(_ *types.Workspace) error {
 	if op.Request.TargetPackage == "" {
 		return fmt.Errorf("target package cannot be empty")
 	}

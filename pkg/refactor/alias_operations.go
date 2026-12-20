@@ -17,7 +17,7 @@ type CleanAliasesOperation struct {
 	Request types.CleanAliasesRequest
 }
 
-func (op *CleanAliasesOperation) Validate(ws *types.Workspace) error {
+func (op *CleanAliasesOperation) Validate(_ *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
 	}
@@ -170,7 +170,7 @@ type StandardizeImportsOperation struct {
 	Request types.StandardizeImportsRequest
 }
 
-func (op *StandardizeImportsOperation) Validate(ws *types.Workspace) error {
+func (op *StandardizeImportsOperation) Validate(_ *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
 	}

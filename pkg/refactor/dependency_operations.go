@@ -33,7 +33,7 @@ type sharedSymbolCandidate struct {
 	targetImportPath    string
 }
 
-func (op *MoveByDependenciesOperation) Validate(ws *types.Workspace) error {
+func (op *MoveByDependenciesOperation) Validate(_ *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
 	}
@@ -286,7 +286,7 @@ type OrganizeByLayersOperation struct {
 	Request types.OrganizeByLayersRequest
 }
 
-func (op *OrganizeByLayersOperation) Validate(ws *types.Workspace) error {
+func (op *OrganizeByLayersOperation) Validate(_ *types.Workspace) error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
 	}
@@ -461,7 +461,7 @@ type AnalyzeDependenciesOperation struct {
 	Request types.AnalyzeDependenciesRequest
 }
 
-func (op *AnalyzeDependenciesOperation) Validate(ws *types.Workspace) error {
+func (op *AnalyzeDependenciesOperation) Validate() error {
 	if op.Request.Workspace == "" {
 		return fmt.Errorf("workspace path cannot be empty")
 	}

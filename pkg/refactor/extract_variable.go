@@ -24,7 +24,7 @@ type ExtractVariableOperation struct {
 	Parser       *analysis.GoParser
 }
 
-func (op *ExtractVariableOperation) Validate(ws *types.Workspace) error {
+func (op *ExtractVariableOperation) Validate(_ *types.Workspace) error {
 	if op.SourceFile == "" {
 		return &types.RefactorError{
 			Type:    types.InvalidOperation,

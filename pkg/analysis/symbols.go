@@ -79,16 +79,16 @@ type SymbolResolver struct {
 	cache         *SymbolCache
 	logger        *slog.Logger
 
-	// inspectors is shared with the other views of the workspace set; nil for
-	// a resolver made outside one.
+	// inspectors is shared with the other views of the workspace set.
 	inspectors *inspectorCache
 }
 
 func NewSymbolResolver(ws *types.Workspace, logger *slog.Logger) *SymbolResolver {
 	sr := &SymbolResolver{
-		workspace: ws,
-		cache:     NewSymbolCache(),
-		logger:    logger,
+		workspace:  ws,
+		cache:      NewSymbolCache(),
+		logger:     logger,
+		inspectors: newInspectorCache(),
 	}
 	sr.scopeAnalyzer = NewScopeAnalyzer(sr)
 

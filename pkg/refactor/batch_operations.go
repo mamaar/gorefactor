@@ -341,7 +341,7 @@ type BatchOperationOperation struct {
 	engine  *DefaultEngine
 }
 
-func (op *BatchOperationOperation) Validate(ws *types.Workspace) error {
+func (op *BatchOperationOperation) Validate(_ *types.Workspace) error {
 	if len(op.Request.Operations) == 0 {
 		return fmt.Errorf("no operations specified for batch execution")
 	}

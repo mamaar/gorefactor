@@ -29,12 +29,8 @@ func newInspectorCache() *inspectorCache {
 }
 
 // get returns the inspector over exactly files, building it unless one is
-// alive. A nil cache builds a fresh one.
+// alive.
 func (c *inspectorCache) get(dir string, files []*ast.File) *inspector.Inspector {
-	if c == nil {
-		return inspector.New(files)
-	}
-
 	e := c.entry(dir, files)
 	e.mu.Lock()
 	defer e.mu.Unlock()

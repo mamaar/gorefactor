@@ -89,7 +89,7 @@ func (e *DefaultEngine) AnalyzeDependenciesAcrossConfigs(req types.AnalyzeDepend
 
 	op := &AnalyzeDependenciesOperation{Request: req}
 
-	err = op.Validate(primary)
+	err = op.Validate()
 	if err != nil {
 		return nil, fmt.Errorf("analyze dependencies operation validation failed: %w", err)
 	}

@@ -233,7 +233,7 @@ type InlineFunctionOperation struct {
 // dropAnalysis forgets what the operation planned with.
 func (op *InlineFunctionOperation) dropAnalysis() { op.CachedIndex, op.Parser = nil, nil }
 
-func (op *InlineFunctionOperation) Validate(ws *types.Workspace) error {
+func (op *InlineFunctionOperation) Validate(_ *types.Workspace) error {
 	if op.FunctionName == "" {
 		return &types.RefactorError{
 			Type:    types.InvalidOperation,

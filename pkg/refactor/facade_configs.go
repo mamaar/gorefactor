@@ -411,7 +411,7 @@ type GenerateFacadesOperation struct {
 	Covering analysis.Covering
 }
 
-func (op *GenerateFacadesOperation) Validate(ws *types.Workspace) error {
+func (op *GenerateFacadesOperation) Validate(_ *types.Workspace) error {
 	if op.Request.ModulesDir == "" {
 		return fmt.Errorf("modules directory cannot be empty")
 	}
@@ -488,7 +488,7 @@ type UpdateFacadesOperation struct {
 	Covering analysis.Covering
 }
 
-func (op *UpdateFacadesOperation) Validate(ws *types.Workspace) error {
+func (op *UpdateFacadesOperation) Validate(_ *types.Workspace) error {
 	if len(op.Request.FacadePackages) == 0 && !op.Request.AutoDetect {
 		return fmt.Errorf("no facade packages specified and auto_detect is false")
 	}
