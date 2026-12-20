@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 
+	"golang.org/x/tools/go/types/typeutil"
+
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -37,15 +39,21 @@ type assertionSite struct {
 }
 
 // assertedInterfaces returns the interfaces the non-test code of ws outside the
-// deleted nodes asserts to, in the ways InterfaceAssertions knows.
+// deleted nodes asserts to, in the ways InterfaceAssertions knows, each once.
 func assertedInterfaces(ws *types.Workspace, deleted map[ast.Node]bool) []*gotypes.Interface {
-	var out []*gotypes.Interface
+	var (
+		out  []*gotypes.Interface
+		seen typeutil.Map
+	)
 
 	for _, s := range assertionSites(ws, deleted, func(pkg *types.Package) []*types.File { return sortedFiles(pkg.Files) }) {
 		iface, ok := underlying(s.typ).(*gotypes.Interface)
-		if ok && !isTypeParam(s.typ) {
-			out = append(out, iface)
+		if !ok || isTypeParam(s.typ) || seen.At(iface) != nil {
+			continue
 		}
+
+		seen.Set(iface, true)
+		out = append(out, iface)
 	}
 
 	return out

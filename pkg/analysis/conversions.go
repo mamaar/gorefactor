@@ -254,6 +254,7 @@ type conversionCollector struct {
 	info        *gotypes.Info
 	convs       []conversion
 	asserted    []*gotypes.Interface
+	implements  typeutil.Map   // a converted type to the asserted interfaces it implements
 	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
 	used        map[token.Pos]conversion
 	methodSets  typeutil.MethodSetCache
@@ -714,10 +715,8 @@ func (b *conversionCollector) resolve() {
 			continue
 		}
 
-		for _, iface := range b.asserted {
-			if gotypes.Implements(c.src, iface) {
-				b.keepDeclared(c, iface)
-			}
+		for _, iface := range b.assertedImplementedBy(c.src) {
+			b.keepDeclared(c, iface)
 		}
 
 		if b.broad(c.dst) {
@@ -736,6 +735,27 @@ func (b *conversionCollector) resolve() {
 			}
 		}
 	}
+}
+
+// assertedImplementedBy returns the asserted interfaces t implements, worked
+// out once per type.
+func (b *conversionCollector) assertedImplementedBy(t gotypes.Type) []*gotypes.Interface {
+	known, ok := b.implements.At(t).([]*gotypes.Interface)
+	if ok {
+		return known
+	}
+
+	var out []*gotypes.Interface
+
+	for _, iface := range b.asserted {
+		if gotypes.Implements(t, iface) {
+			out = append(out, iface)
+		}
+	}
+
+	b.implements.Set(t, out)
+
+	return out
 }
 
 func (b *conversionCollector) escape(iface gotypes.Type) {
