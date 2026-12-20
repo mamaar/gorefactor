@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/tools/go/types/typeutil"
+
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -253,7 +255,7 @@ func (c conversion) useOf(ws *types.Workspace, pos token.Pos, gone map[token.Pos
 		return ImplicitUse{Pos: c.at, File: c.file, Reason: reason}
 	}
 
-	for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface), gone) {
+	for _, f := range declaredMethods(gotypes.NewMethodSet(c.src), c.dst.Underlying().(*gotypes.Interface), gone) {
 		if f.Origin().Pos() == pos {
 			reason = "a value is converted to the interface " + name + " here, which needs the method"
 		}
@@ -275,6 +277,7 @@ type conversionCollector struct {
 	asserted    []*gotypes.Interface
 	escaped     []gotypes.Type // interfaces whose values reach a broad conversion
 	used        map[token.Pos]conversion
+	methodSets  typeutil.MethodSetCache
 	deleted     map[ast.Node]bool  // not walked
 	gone        map[token.Pos]bool // positions of the names of deleted fields and interface methods
 
@@ -328,7 +331,7 @@ func (g *usageGraph) addTestConversions(ws *types.Workspace) {
 			continue
 		}
 
-		for _, f := range declaredMethods(c.src, c.dst.Underlying().(*gotypes.Interface), nil) {
+		for _, f := range declaredMethods(gotypes.NewMethodSet(c.src), c.dst.Underlying().(*gotypes.Interface), nil) {
 			method := g.nodes[f.Origin().Pos()]
 			if method != nil && !method.test {
 				g.addUseAt(c.at, method)
@@ -368,12 +371,10 @@ func conversionsIn(ws *types.Workspace, deleted map[ast.Node]bool, files func(*t
 	return b.convs
 }
 
-// declaredMethods returns the methods of src that iface declares, embedded
-// ones included, except those declared at a position in gone.
-func declaredMethods(src gotypes.Type, iface *gotypes.Interface, gone map[token.Pos]bool) []*gotypes.Func {
+// declaredMethods returns the methods of the method set ms that iface declares,
+// embedded ones included, except those declared at a position in gone.
+func declaredMethods(ms *gotypes.MethodSet, iface *gotypes.Interface, gone map[token.Pos]bool) []*gotypes.Func {
 	var out []*gotypes.Func
-
-	ms := gotypes.NewMethodSet(src)
 
 	for m := range iface.Methods() {
 		if gone[m.Origin().Pos()] {
@@ -747,7 +748,7 @@ func (b *conversionCollector) escape(iface gotypes.Type) {
 
 // keepDeclared keeps the methods of the type c converts that iface declares.
 func (b *conversionCollector) keepDeclared(c conversion, iface *gotypes.Interface) {
-	for _, f := range declaredMethods(c.src, iface, b.gone) {
+	for _, f := range declaredMethods(b.methodSets.MethodSet(c.src), iface, b.gone) {
 		b.keep(c, f)
 	}
 }
