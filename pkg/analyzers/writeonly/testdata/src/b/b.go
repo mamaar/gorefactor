@@ -2,6 +2,7 @@ package b
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 )
 
@@ -230,4 +231,15 @@ func blankKeeps() {
 	var t T
 	t.f = 1
 	_, _ = t, m
+}
+
+func keepAliveIsARead(p *T) {
+	var held []*T
+	held = append(held, p)
+	runtime.KeepAlive(held)
+}
+
+func groupedShared(args []int) {
+	g := map[string][]int{"a": args}
+	g["a"] = append(g["a"], 1)
 }

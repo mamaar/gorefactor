@@ -76,9 +76,10 @@ func (s *scan) ownReason(v *types.Var) string {
 func (s *scan) settle(sol *solution) {
 	for changed := true; changed; {
 		changed = false
+		g := s.newGone(sol.del)
 
 		for _, v := range s.order {
-			if sol.del[v] && !s.onlyWritten(v, sol.del) {
+			if sol.del[v] && !s.allUses(v, g, nil) {
 				delete(sol.del, v)
 
 				changed = true
@@ -87,27 +88,27 @@ func (s *scan) settle(sol *solution) {
 	}
 }
 
-// onlyWritten reports whether every use of v is a write to it or a read in a statement that goes.
-func (s *scan) onlyWritten(v *types.Var, del map[*types.Var]bool) bool {
-	return s.allUses(v, func(u use, st *site) bool { return st.goes(del) })
-}
-
-// onlyWrittenToItself is onlyWritten for a variable that stays: its reads in
-// the statements that write it, which stay too, feed nothing but the variable.
-func (s *scan) onlyWrittenToItself(v *types.Var, del map[*types.Var]bool) bool {
-	return s.allUses(v, func(u use, st *site) bool {
-		return st.goes(del) || len(st.elems) == 1 && st.elems[0].v == v && !s.escapes(u.id, st)
-	})
-}
-
-func (s *scan) allUses(v *types.Var, covered func(use, *site) bool) bool {
+// allUses reports whether every use of v is a write to it, or a read in a
+// statement that goes, in the condition of an if that goes, or one that
+// selfFeeding accepts.
+func (s *scan) allUses(v *types.Var, g *goneSet, selfFeeding func(use, *site) bool) bool {
 	for _, u := range s.uses[v] {
-		if !s.targetID[u.id] && !slices.ContainsFunc(u.sites, func(st *site) bool { return covered(u, st) }) {
+		covered := s.targetID[u.id] || slices.ContainsFunc(u.ifs, func(is *ast.IfStmt) bool { return g.stmt(is) }) ||
+			slices.ContainsFunc(u.sites, func(st *site) bool { return st.goes(g.del) || selfFeeding != nil && selfFeeding(u, st) })
+		if !covered {
 			return false
 		}
 	}
 
 	return true
+}
+
+// onlyWrittenToItself is allUses for a variable that stays: its reads in
+// the statements that write it, which stay too, feed nothing but the variable.
+func (s *scan) onlyWrittenToItself(v *types.Var, g *goneSet) bool {
+	return s.allUses(v, g, func(u use, st *site) bool {
+		return len(st.elems) == 1 && st.elems[0].v == v && !s.escapes(u.id, st)
+	})
 }
 
 // escapes reports whether the read id in st can reach anything but the
@@ -138,6 +139,10 @@ type goneSet struct {
 	s    *scan
 	del  map[*types.Var]bool
 	memo map[ast.Stmt]bool
+}
+
+func (s *scan) newGone(del map[*types.Var]bool) *goneSet {
+	return &goneSet{s: s, del: del, memo: make(map[ast.Stmt]bool)}
 }
 
 // stmt reports whether st goes: a write that does, an if left with nothing
@@ -173,7 +178,7 @@ func (g *goneSet) list(list []ast.Stmt) bool {
 // if or an unused variable, and reports whether it dropped any. It also
 // lists the statements that go whole for sol.regions.
 func (s *scan) demoteForStructure(sol *solution) bool {
-	g := &goneSet{s: s, del: sol.del, memo: make(map[ast.Stmt]bool)}
+	g := s.newGone(sol.del)
 	sol.regions = nil
 
 	for _, st := range s.ifs {
@@ -223,7 +228,6 @@ func (sol *solution) demote(vars []*types.Var, why string) bool {
 // demoteForUnused drops the variables whose deleted reads are the only uses of a local variable.
 func (s *scan) demoteForUnused(sol *solution) bool {
 	ranges := s.deletedRanges(sol)
-	demoted := false
 
 	for _, g := range s.locals {
 		if slices.ContainsFunc(g.vars, func(v *types.Var) bool { return sol.del[v] }) {
@@ -254,15 +258,13 @@ func (s *scan) demoteForUnused(sol *solution) bool {
 			continue
 		}
 
-		for _, v := range slices.Compact(slices.SortedFunc(slices.Values(culprits), func(a, b *types.Var) int { return int(a.Pos() - b.Pos()) })) {
-			delete(sol.del, v)
-
-			sol.why[v] = fmt.Sprintf("removing it would leave %s unused", g.vars[0].Name())
-			demoted = true
+		// The ranges are stale once a variable stays: the caller settles and asks again.
+		if sol.demote(culprits, fmt.Sprintf("removing it would leave %s unused", g.vars[0].Name())) {
+			return true
 		}
 	}
 
-	return demoted
+	return false
 }
 
 // deletedRanges lists the spans that go with sol.del.

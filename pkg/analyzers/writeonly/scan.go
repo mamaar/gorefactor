@@ -31,6 +31,7 @@ type elem struct {
 type use struct {
 	id    *ast.Ident
 	sites []*site
+	ifs   []*ast.IfStmt // the ifs whose condition holds the use
 }
 
 // group is a set of local variables the compiler judges unused together.
@@ -44,14 +45,16 @@ type scan struct {
 	file    *ast.File
 	content []byte
 
-	good, bad map[*types.Var]bool // assigned only fresh values / assigned any other
-	cands     map[*types.Var]*ast.Ident
-	order     []*types.Var
-	pureLHS   map[*ast.Ident]bool
-	isElse    map[*ast.IfStmt]bool
-	ifs       []*ast.IfStmt
-	locals    []group
-	declStmts map[*ast.GenDecl]*ast.DeclStmt
+	bad        map[*types.Var]bool // a local given a value something else may hold
+	badElem    map[*types.Var]bool // a map given a slice element that something else may hold
+	selfAppend map[*ast.CallExpr]bool
+	cands      map[*types.Var]*ast.Ident
+	order      []*types.Var
+	pureLHS    map[*ast.Ident]bool
+	isElse     map[*ast.IfStmt]bool
+	ifs        []*ast.IfStmt
+	locals     []group
+	declStmts  map[*ast.GenDecl]*ast.DeclStmt
 
 	sites    []*site
 	siteOf   map[ast.Node]*site
@@ -60,7 +63,8 @@ type scan struct {
 	uses     map[*types.Var][]use
 }
 
-func (s *scan) fresh(v *types.Var) bool { return s.good[v] && !s.bad[v] }
+// fresh reports whether a local v is only ever given values nothing else can reach.
+func (s *scan) fresh(v *types.Var) bool { return !s.bad[v] }
 
 func (s *scan) cand(id *ast.Ident) *types.Var {
 	if id == nil {
@@ -95,41 +99,28 @@ func parentOf(stack []ast.Node, up int) ast.Node {
 // collect finds the candidates, which values each variable is given, and
 // what the compiler counts as using a variable.
 func (s *scan) collect() {
-	var stack []ast.Node
-
 	ast.Inspect(s.file, func(n ast.Node) bool {
-		if n == nil {
-			stack = stack[:len(stack)-1]
-			return true
-		}
-
 		switch n := n.(type) {
 		case *ast.AssignStmt:
-			s.collectAssign(n, placeOf(parentOf(stack, 1), n))
-		case *ast.ValueSpec:
-			if decl, _ := parentOf(stack, 2).(*ast.DeclStmt); decl != nil {
-				s.collectSpec(n, placeOf(parentOf(stack, 3), decl))
-			}
+			s.collectAssign(n)
 		case *ast.RangeStmt:
 			for _, e := range []ast.Expr{n.Key, n.Value} {
-				id, _ := e.(*ast.Ident)
-				if id == nil {
-					continue
-				}
-
-				if v, _ := s.objOf(id).(*types.Var); v != nil {
-					s.bad[v] = true
-				}
-
-				if n.Tok == token.DEFINE {
+				if id, _ := e.(*ast.Ident); id != nil && n.Tok == token.DEFINE {
 					s.addLocal(id)
 				}
 			}
 		case *ast.TypeSwitchStmt:
 			s.collectTypeSwitch(n)
 		case *ast.DeclStmt:
-			if gd, ok := n.Decl.(*ast.GenDecl); ok {
-				s.declStmts[gd] = n
+			gd, _ := n.Decl.(*ast.GenDecl)
+			if gd == nil || gd.Tok != token.VAR {
+				break
+			}
+
+			s.declStmts[gd] = n
+
+			for _, spec := range gd.Specs {
+				s.collectSpec(spec.(*ast.ValueSpec))
 			}
 		case *ast.IfStmt:
 			if e, ok := n.Else.(*ast.IfStmt); ok {
@@ -139,16 +130,23 @@ func (s *scan) collect() {
 			s.ifs = append(s.ifs, n)
 		}
 
-		stack = append(stack, n)
-
 		return true
 	})
 }
 
-func (s *scan) collectAssign(a *ast.AssignStmt, place string) {
+func (s *scan) collectAssign(a *ast.AssignStmt) {
 	plain := a.Tok == token.ASSIGN || a.Tok == token.DEFINE
 
 	for i, l := range a.Lhs {
+		var rhs ast.Expr
+		if len(a.Rhs) == len(a.Lhs) {
+			rhs = a.Rhs[i]
+		}
+
+		if ix, ok := l.(*ast.IndexExpr); ok && a.Tok == token.ASSIGN {
+			s.givenElem(ix, rhs)
+		}
+
 		id, _ := l.(*ast.Ident)
 		if id == nil || id.Name == "_" {
 			continue
@@ -164,25 +162,17 @@ func (s *scan) collectAssign(a *ast.AssignStmt, place string) {
 		}
 
 		if plain {
-			var rhs ast.Expr
-			if len(a.Rhs) == len(a.Lhs) {
-				rhs = a.Rhs[i]
-			}
-
-			s.given(v, rhs)
+			s.given(v, id, rhs)
 		}
 
 		if a.Tok == token.DEFINE && s.info.Defs[id] != nil {
 			s.addLocal(id)
-
-			if place == "" {
-				s.addCand(v, id)
-			}
+			s.addCand(v, id)
 		}
 	}
 }
 
-func (s *scan) collectSpec(spec *ast.ValueSpec, place string) {
+func (s *scan) collectSpec(spec *ast.ValueSpec) {
 	for i, id := range spec.Names {
 		v, _ := s.info.Defs[id].(*types.Var)
 		if id.Name == "_" || v == nil {
@@ -198,12 +188,9 @@ func (s *scan) collectSpec(spec *ast.ValueSpec, place string) {
 			rhs = nilLiteral // the zero value: usable as a slice, a panic for a map
 		}
 
-		s.given(v, rhs)
+		s.given(v, id, rhs)
 		s.addLocal(id)
-
-		if place == "" {
-			s.addCand(v, id)
-		}
+		s.addCand(v, id)
 	}
 }
 
@@ -236,7 +223,7 @@ func (s *scan) addLocal(id *ast.Ident) {
 }
 
 func (s *scan) addCand(v *types.Var, id *ast.Ident) {
-	if s.cands[v] != nil || s.prog.suppressed(s.usesOf[v], id) {
+	if s.cands[v] != nil || s.suppressed(s.usesOf[v], id) {
 		return
 	}
 
@@ -244,46 +231,123 @@ func (s *scan) addCand(v *types.Var, id *ast.Ident) {
 	s.order = append(s.order, v)
 }
 
-// given records that v is assigned rhs (nil if unknown): fresh values are
-// those nothing else can reach.
-func (s *scan) given(v *types.Var, rhs ast.Expr) {
-	if rhs != nil && s.freshValue(v, rhs) {
-		s.good[v] = true
-	} else {
+// given records that v, written as self, is assigned rhs (nil if unknown).
+func (s *scan) given(v *types.Var, self, rhs ast.Expr) {
+	if rhs == nil || !s.freshValue(v, self, rhs) {
 		s.bad[v] = true
 	}
 }
 
-func (s *scan) freshValue(v *types.Var, rhs ast.Expr) bool {
-	rhs = ast.Unparen(rhs)
-
-	var slice bool
-
-	switch v.Type().Underlying().(type) {
+// freshValue reports whether rhs is a value of v that nothing else can reach.
+func (s *scan) freshValue(v *types.Var, self, rhs ast.Expr) bool {
+	switch t := v.Type().Underlying().(type) {
 	case *types.Slice:
-		slice = true
+		return s.freshSlice(self, rhs)
 	case *types.Map:
-	default:
-		return false
+		lit, isLit := ast.Unparen(rhs).(*ast.CompositeLit)
+		if isLit && len(lit.Elts) > 0 && isSlice(t.Elem()) {
+			s.badElem[v] = true
+		}
+
+		call, _ := ast.Unparen(rhs).(*ast.CallExpr)
+
+		return isLit || call != nil && s.isBuiltin(call, "make")
 	}
 
-	switch e := rhs.(type) {
+	return false
+}
+
+// givenElem records the slice assigned to an element of a map.
+func (s *scan) givenElem(ix *ast.IndexExpr, rhs ast.Expr) {
+	id, _ := ast.Unparen(ix.X).(*ast.Ident)
+
+	v, _ := s.objOf(id).(*types.Var)
+	if v == nil || !isMapType(v.Type()) || !isSlice(v.Type().Underlying().(*types.Map).Elem()) {
+		return
+	}
+
+	if rhs == nil || !s.freshSlice(ix, rhs) {
+		s.badElem[v] = true
+	}
+}
+
+// freshSlice reports whether rhs is a slice nothing else holds: a new one, or the slice self extended.
+func (s *scan) freshSlice(self, rhs ast.Expr) bool {
+	call, _ := ast.Unparen(rhs).(*ast.CallExpr)
+
+	return s.newSlice(rhs) || call != nil && s.isSelfAppend(self, call)
+}
+
+// newSlice reports whether e is a literal, nil or a make call.
+func (s *scan) newSlice(e ast.Expr) bool {
+	switch e := ast.Unparen(e).(type) {
 	case *ast.CompositeLit:
 		return true
 	case *ast.Ident:
 		_, isNil := s.info.Uses[e].(*types.Nil)
 
-		return slice && (isNil || e == nilLiteral)
+		return isNil || e == nilLiteral
 	case *ast.CallExpr:
-		if s.isBuiltin(e, "make") {
+		return s.isBuiltin(e, "make")
+	}
+
+	return false
+}
+
+// isSelfAppend reports whether call is append(self, ...).
+func (s *scan) isSelfAppend(self ast.Expr, call *ast.CallExpr) bool {
+	if !s.isBuiltin(call, "append") || len(call.Args) == 0 {
+		return false
+	}
+
+	a, b := ast.Unparen(self), ast.Unparen(call.Args[0])
+	ia, _ := a.(*ast.Ident)
+	ib, _ := b.(*ast.Ident)
+
+	if ia != nil || ib != nil {
+		return ia != nil && ib != nil && s.objOf(ia) == s.objOf(ib)
+	}
+
+	return types.ExprString(a) == types.ExprString(b)
+}
+
+func isSlice(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Slice)
+
+	return ok
+}
+
+// markSelfAppends finds the statements `x = append(x, ...)` and
+// `m[k] = append(m[k], ...)` that write only to a slice nothing else holds.
+func (s *scan) markSelfAppends() {
+	ast.Inspect(s.file, func(n ast.Node) bool {
+		a, _ := n.(*ast.AssignStmt)
+		if a == nil || a.Tok != token.ASSIGN || len(a.Lhs) != len(a.Rhs) {
 			return true
 		}
 
-		if slice && s.isBuiltin(e, "append") && len(e.Args) > 0 {
-			first, _ := ast.Unparen(e.Args[0]).(*ast.Ident)
-
-			return first != nil && s.info.Uses[first] == v
+		for i, r := range a.Rhs {
+			if call, _ := ast.Unparen(r).(*ast.CallExpr); call != nil && s.isSelfAppend(a.Lhs[i], call) && s.ownsSlices(a.Lhs[i]) {
+				s.selfAppend[call] = true
+			}
 		}
+
+		return true
+	})
+}
+
+// ownsSlices reports whether lhs is a variable that only holds slices of its own, or a map that does.
+func (s *scan) ownsSlices(lhs ast.Expr) bool {
+	switch e := ast.Unparen(lhs).(type) {
+	case *ast.Ident:
+		v := s.cand(e)
+
+		return v != nil && s.fresh(v) && isSlice(v.Type())
+	case *ast.IndexExpr:
+		id, _ := ast.Unparen(e.X).(*ast.Ident)
+		v := s.cand(id)
+
+		return v != nil && s.fresh(v) && !s.badElem[v] && isMapType(v.Type())
 	}
 
 	return false
@@ -350,7 +414,7 @@ func (s *scan) findSites() {
 
 		if id, ok := n.(*ast.Ident); ok {
 			if v, ok := s.info.Uses[id].(*types.Var); ok && s.cands[v] != nil {
-				s.uses[v] = append(s.uses[v], use{id, slices.Clone(siteStack)})
+				s.uses[v] = append(s.uses[v], use{id, slices.Clone(siteStack), inConditions(stack, id)})
 			}
 		}
 
@@ -358,6 +422,19 @@ func (s *scan) findSites() {
 
 		return true
 	})
+}
+
+// inConditions returns the ifs among the nodes above id that hold it in their condition.
+func inConditions(stack []ast.Node, id *ast.Ident) []*ast.IfStmt {
+	var ifs []*ast.IfStmt
+
+	for _, n := range stack {
+		if is, ok := n.(*ast.IfStmt); ok && is.Cond.Pos() <= id.Pos() && id.End() <= is.Cond.End() {
+			ifs = append(ifs, is)
+		}
+	}
+
+	return ifs
 }
 
 func (s *scan) siteFor(n ast.Node, stack []ast.Node) *site {
@@ -392,7 +469,7 @@ func (s *scan) assignSite(a *ast.AssignStmt, place string) *site {
 		}
 
 		st.elems = []elem{t.elem()}
-		st.reason = firstReason(t.reason, s.opReason(a.Tok, a.Lhs[0], a.Rhs[0]), s.exprReason(a.Rhs[0]), s.storeReason(a.Rhs[0]))
+		st.reason = firstReason(t.reason, s.opReason(a.Tok, a.Lhs[0], a.Rhs[0]), s.exprReason(a.Rhs[0]))
 
 		return st
 	}
@@ -424,7 +501,7 @@ func (s *scan) assignSite(a *ast.AssignStmt, place string) *site {
 		return nil
 	}
 
-	st.reason = firstReason(st.reason, s.exprReason(a.Rhs...), s.storeReason(a.Rhs...))
+	st.reason = firstReason(st.reason, s.exprReason(a.Rhs...))
 
 	return st
 }
@@ -481,7 +558,7 @@ func (s *scan) specSite(spec *ast.ValueSpec, decl *ast.GenDecl, place string) *s
 		return nil
 	}
 
-	st.reason = firstReason(s.exprReason(spec.Values...), s.storeReason(spec.Values...))
+	st.reason = s.exprReason(spec.Values...)
 
 	return st
 }
@@ -512,7 +589,7 @@ func (s *scan) target(e ast.Expr) (target, bool) {
 			return target{}, false
 		}
 
-		return target{v: v, id: id, reason: firstReason(s.keyReason(v.Type()), s.exprReason(e.Index), s.storeReason(e.Index))}, true
+		return target{v: v, id: id, reason: firstReason(s.keyReason(v.Type()), s.exprReason(e.Index))}, true
 	case *ast.SelectorExpr:
 		var x ast.Expr = e
 

@@ -67,8 +67,9 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
 		s := &scan{
 			prog: p, file: file, content: content[file],
-			good: make(map[*types.Var]bool), bad: make(map[*types.Var]bool),
-			cands: make(map[*types.Var]*ast.Ident), pureLHS: make(map[*ast.Ident]bool),
+			bad: make(map[*types.Var]bool), badElem: make(map[*types.Var]bool),
+			selfAppend: make(map[*ast.CallExpr]bool),
+			cands:      make(map[*types.Var]*ast.Ident), pureLHS: make(map[*ast.Ident]bool),
 			isElse: make(map[*ast.IfStmt]bool), declStmts: make(map[*ast.GenDecl]*ast.DeclStmt),
 			siteOf: make(map[ast.Node]*site), byVar: make(map[*types.Var][]*site),
 			targetID: make(map[*ast.Ident]bool), uses: make(map[*types.Var][]use),
@@ -87,15 +88,17 @@ func (p *prog) suppressed(uses []*ast.Ident, decl *ast.Ident) bool {
 
 func (s *scan) report() []Result {
 	s.collect()
+	s.markSelfAppends()
 	s.findSites()
 
 	sol := s.solve()
 	fixes := s.fixes(sol)
+	g := s.newGone(sol.del)
 
 	var results []Result
 
 	for _, v := range s.order {
-		if len(s.byVar[v]) == 0 || !s.onlyWrittenToItself(v, sol.del) || !sol.del[v] && sol.why[v] == "" {
+		if len(s.byVar[v]) == 0 || !s.onlyWrittenToItself(v, g) || !sol.del[v] && sol.why[v] == "" {
 			continue
 		}
 
@@ -104,7 +107,7 @@ func (s *scan) report() []Result {
 		res := Result{
 			File: pos.Filename, Line: pos.Line, Column: pos.Column, Variable: v.Name(),
 			Function: s.functionAt(id.Pos()), Writes: len(s.byVar[v]), Fixable: sol.del[v],
-			Reason: sol.why[v], Group: fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column),
+			Reason: sol.why[v], Group: s.groupName(id),
 		}
 
 		d := analysis.Diagnostic{Pos: id.Pos(), End: id.End()}
@@ -128,6 +131,13 @@ func (s *scan) report() []Result {
 	})
 
 	return results
+}
+
+// groupName names a group of findings by the position of one variable.
+func (s *scan) groupName(id *ast.Ident) string {
+	pos := s.pass.Fset.PositionFor(id.Pos(), false)
+
+	return fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column)
 }
 
 func (s *scan) functionAt(pos token.Pos) string {

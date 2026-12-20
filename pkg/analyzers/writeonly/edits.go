@@ -2,7 +2,6 @@ package writeonly
 
 import (
 	"bytes"
-	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -58,9 +57,7 @@ func (s *scan) groups(sol *solution) linked {
 		l.unionAll(ts[0], ts[1:])
 
 		if st.goes(sol.del) {
-			for _, inner := range s.sitesWithin(st.node) {
-				l.unionAll(ts[0], s.targetsOf(inner, sol.del))
-			}
+			l.unionAll(ts[0], s.contributors(st.node, sol.del))
 		}
 	}
 
@@ -77,19 +74,6 @@ func (l linked) unionAll(v *types.Var, others []*types.Var) {
 	}
 }
 
-// sitesWithin returns the sites strictly inside node.
-func (s *scan) sitesWithin(node ast.Node) []*site {
-	var inner []*site
-
-	for _, st := range s.sites {
-		if node.Pos() < st.node.Pos() && st.node.End() <= node.End() {
-			inner = append(inner, st)
-		}
-	}
-
-	return inner
-}
-
 // fixes returns, for each variable to delete, the edits of its group.
 func (s *scan) fixes(sol *solution) map[*types.Var]fix {
 	l := s.groups(sol)
@@ -104,8 +88,7 @@ func (s *scan) fixes(sol *solution) map[*types.Var]fix {
 	out := make(map[*types.Var]fix)
 
 	for root, members := range byGroup {
-		pos := s.pass.Fset.PositionFor(s.cands[members[0]].Pos(), false)
-		f := fix{group: fmt.Sprintf("%s:%d:%d", pos.Filename, pos.Line, pos.Column), edits: s.groupEdits(sol, l, root)}
+		f := fix{group: s.groupName(s.cands[members[0]]), edits: s.groupEdits(sol, l, root)}
 
 		for _, v := range members {
 			out[v] = f
@@ -172,125 +155,39 @@ func (s *scan) groupEdits(sol *solution, l linked, root *types.Var) []analysis.T
 	return out
 }
 
-// tidy widens the deletions of whole lines over the blank lines that they
-// would leave behind: below the opening of a block or case clause, above its
-// end, and between two deletions. all holds every deletion of the file, as a
-// deletion of another group may be widening over the same lines.
+// tidy widens each deletion of whole lines over the blank lines below it
+// when a blank line lies above, so no double blank line is left. all holds
+// every deletion of the file, as the lines above may go with another group.
 func (s *scan) tidy(edits, all []edit) {
-	src := s.content
-	widenEnd, widenStart := make([]int, len(edits)), make([]int, len(edits))
-
 	for i, e := range edits {
-		if e.text != "" || e.start == 0 || src[e.start-1] != '\n' || e.end == 0 || src[e.end-1] != '\n' {
-			continue
+		if e.text == "" && wholeLines(s.content, e) && blankAbove(s.content, e.start, all) {
+			edits[i].end += blankLinesLen(s.content[e.end:])
 		}
-
-		if opensBlock(src, chainStart(src, e.start, edits, i)) {
-			widenEnd[i] = blankLinesLen(src[e.end:])
-		}
-
-		if next, ok := followingDeletion(src, e.end, edits, i); ok {
-			widenEnd[i] = max(widenEnd[i], next-e.end)
-		}
-
-		if closesBlock(src, chainEnd(src, e.end, edits, i)) {
-			n := blankLinesBeforeLen(src[:e.start])
-			if n > 0 && !deleted(src, e.start-n, all) {
-				widenStart[i] = n
-			}
-		}
-	}
-
-	for i := range edits {
-		edits[i].end += widenEnd[i]
-		edits[i].start -= widenStart[i]
 	}
 }
 
-// chainStart returns where the deletions that lead up to pos, with only whitespace between, begin.
-func chainStart(src []byte, pos int, edits []edit, self int) int {
-	for moved := true; moved; {
-		moved = false
-
-		for j, o := range edits {
-			if j != self && o.start < pos && o.end <= pos && len(bytes.TrimSpace(src[o.end:pos])) == 0 {
-				pos, moved = o.start, true
-			}
-		}
-	}
-
-	return pos
+func wholeLines(src []byte, e edit) bool {
+	return e.start > 0 && src[e.start-1] == '\n' && src[e.end-1] == '\n'
 }
 
-// chainEnd returns where the deletions that follow pos, with only whitespace between, end.
-func chainEnd(src []byte, pos int, edits []edit, self int) int {
-	for moved := true; moved; {
-		moved = false
-
-		for j, o := range edits {
-			if j != self && o.end > pos && o.start >= pos && len(bytes.TrimSpace(src[pos:o.start])) == 0 {
-				pos, moved = o.end, true
-			}
-		}
-	}
-
-	return pos
-}
-
-// followingDeletion returns where the next deletion starts when only blank lines lie between.
-func followingDeletion(src []byte, pos int, edits []edit, self int) (int, bool) {
-	for j, o := range edits {
-		if j != self && o.start > pos && len(bytes.TrimSpace(src[pos:o.start])) == 0 && src[o.start-1] == '\n' {
-			return o.start, true
-		}
-	}
-
-	return 0, false
-}
-
-// deleted reports whether the text before pos, ignoring whitespace, is the end of a deletion.
-func deleted(src []byte, pos int, all []edit) bool {
-	return slices.ContainsFunc(all, func(o edit) bool {
-		return o.end <= pos && o.start < o.end && len(bytes.TrimSpace(src[o.end:pos])) == 0
-	})
-}
-
-// opensBlock reports whether the text before pos ends the line that opens a block or a case clause.
-func opensBlock(src []byte, pos int) bool {
-	head := bytes.TrimRight(src[:pos], " \t\r\n")
-	if bytes.HasSuffix(head, []byte("{")) {
-		return true
-	}
-
-	line := head[bytes.LastIndexByte(head, '\n')+1:]
-	line = bytes.TrimSpace(line)
-
-	return bytes.HasSuffix(line, []byte(":")) && (bytes.HasPrefix(line, []byte("case ")) || bytes.Equal(line, []byte("default:")))
-}
-
-// closesBlock reports whether the next line at pos closes a block or starts the next case clause.
-func closesBlock(src []byte, pos int) bool {
-	rest := bytes.TrimLeft(src[pos:], " \t\r\n")
-
-	return bytes.HasPrefix(rest, []byte("}")) || bytes.HasPrefix(rest, []byte("case ")) || bytes.HasPrefix(rest, []byte("default:"))
-}
-
-// blankLinesBeforeLen is the length of the blank lines at the end of text, which ends at a line break.
-func blankLinesBeforeLen(text []byte) int {
-	n := 0
-
-	for len(text)-n-1 >= 0 {
-		head := text[:len(text)-n-1]
-		start := bytes.LastIndexByte(head, '\n') + 1
-
-		if len(bytes.TrimSpace(head[start:])) != 0 {
-			return n
+// blankAbove reports whether the line above pos is blank, looking past deleted lines.
+func blankAbove(src []byte, pos int, all []edit) bool {
+	for {
+		i := slices.IndexFunc(all, func(o edit) bool { return o.end == pos && o.start < o.end && wholeLines(src, o) })
+		if i < 0 {
+			break
 		}
 
-		n += len(head) - start + 1
+		pos = all[i].start
 	}
 
-	return n
+	if pos == 0 {
+		return false
+	}
+
+	above := src[:pos-1]
+
+	return len(bytes.TrimSpace(above[bytes.LastIndexByte(above, '\n')+1:])) == 0
 }
 
 // blankLinesLen is the length of the blank lines at the start of text.
@@ -366,6 +263,18 @@ func (s *scan) deleteEdit(node ast.Node) edit {
 		return edit{start: lineStart, end: lineEnd}
 	}
 
+	// The statement shares its line: take a separator with it, and the spaces of a block it empties.
+	head, tail := bytes.TrimRight(src[:start], " \t"), bytes.TrimLeft(src[end:], " \t")
+
+	switch {
+	case bytes.HasSuffix(head, []byte("{")) && bytes.HasPrefix(tail, []byte("}")):
+		return edit{start: len(head), end: len(src) - len(tail)}
+	case bytes.HasPrefix(tail, []byte(";")):
+		return edit{start: start, end: len(src) - len(bytes.TrimLeft(tail[1:], " \t"))}
+	case bytes.HasSuffix(head, []byte(";")):
+		return edit{start: len(head) - 1, end: end}
+	}
+
 	return edit{start: start, end: end}
 }
 
@@ -387,6 +296,8 @@ func onlyComment(rest []byte) bool {
 }
 
 // blankEdits blanks the deleted variables on the left of a statement that stays.
+// A pair whose right side is nil or a constant is dropped instead, as `_ = nil`
+// and `_ = 1 << 63` do not compile.
 func (s *scan) blankEdits(st *site, del map[*types.Var]bool) []edit {
 	if st.spec != nil && len(st.spec.Values) == 0 {
 		return []edit{s.dropNames(st, del)}
@@ -394,10 +305,31 @@ func (s *scan) blankEdits(st *site, del map[*types.Var]bool) []edit {
 
 	var edits []edit
 
-	for _, e := range st.elems {
-		if e.v != nil && del[e.v] {
-			start, end := s.offsets(e.id)
-			edits = append(edits, edit{start, end, "_"})
+	deleted := func(i int) bool { return st.elems[i].v != nil && del[st.elems[i].v] }
+
+	if a := st.assign; a != nil && len(a.Lhs) == len(a.Rhs) && slices.ContainsFunc(a.Rhs, s.untyped) {
+		var lhs, rhs []string
+
+		for i := range a.Lhs {
+			switch {
+			case deleted(i) && s.untyped(a.Rhs[i]):
+				continue
+			case deleted(i):
+				lhs = append(lhs, "_")
+			default:
+				lhs = append(lhs, s.source(a.Lhs[i]))
+			}
+
+			rhs = append(rhs, s.source(a.Rhs[i]))
+		}
+
+		edits = append(edits, s.replaceList(a.Lhs, lhs), s.replaceList(a.Rhs, rhs))
+	} else {
+		for i, e := range st.elems {
+			if deleted(i) {
+				start, end := s.offsets(e.id)
+				edits = append(edits, edit{start, end, "_"})
+			}
 		}
 	}
 
@@ -408,6 +340,27 @@ func (s *scan) blankEdits(st *site, del map[*types.Var]bool) []edit {
 	}
 
 	return edits
+}
+
+// untyped reports whether e is nil or a constant.
+func (s *scan) untyped(e ast.Expr) bool {
+	tv := s.info.Types[e]
+
+	return tv.IsNil() || tv.Value != nil
+}
+
+func (s *scan) source(n ast.Node) string {
+	start, end := s.offsets(n)
+
+	return string(s.content[start:end])
+}
+
+// replaceList rewrites the expressions of list, which are separated by commas, as items.
+func (s *scan) replaceList(list []ast.Expr, items []string) edit {
+	start, _ := s.offsets(list[0])
+	_, end := s.offsets(list[len(list)-1])
+
+	return edit{start, end, strings.Join(items, ", ")}
 }
 
 // declaresOther reports whether a := declares a variable that stays.

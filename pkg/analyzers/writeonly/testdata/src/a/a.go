@@ -219,9 +219,9 @@ func integerOps(d, u uint, f float64) {
 func generics[T ~int | ~float64](x, y T) {
 	var q T // want `write-only variable q: delete`
 	q++
-	var r []T // want `write-only variable r, not fixable: stores a value other code may hold`
+	var r []T // want `write-only variable r: delete`
 	r = append(r, x)
-	var s T // want `write-only variable s, not fixable: stores a value other code may hold`
+	var s T // want `write-only variable s: delete`
 	s += x * y
 	var z T // want `write-only variable z, not fixable: divides by a value that may be zero`
 	z = x / y
@@ -275,21 +275,23 @@ func mixedRedeclare() int {
 	return a + c
 }
 
-func keepsAlive(p *Object, objs []*Object, c closer) {
-	var held []*Object // want `write-only variable held, not fixable: stores a value other code may hold`
+func storesPointers(p *Object, objs []*Object, c closer, err error) {
+	var held []*Object // want `write-only variable held: delete`
 	held = append(held, p)
-	var byName = map[string]*Object{} // want `write-only variable byName, not fixable: stores a value other code may hold`
+	var byName = map[string]*Object{} // want `write-only variable byName: delete`
 	byName["a"] = p
-	var files []closer // want `write-only variable files, not fixable: stores a value other code may hold`
+	var files []closer // want `write-only variable files: delete`
 	files = append(files, c)
-	var all []*Object // want `write-only variable all, not fixable: stores a value other code may hold`
+	var all []*Object // want `write-only variable all: delete`
 	all = append(all, objs...)
-	var funcs []func() // want `write-only variable funcs, not fixable: stores a value other code may hold`
+	var funcs []func() // want `write-only variable funcs: delete`
 	funcs = append(funcs, func() { println(p) })
-	var holder struct{ o *Object } // want `write-only variable holder, not fixable: stores a value other code may hold`
+	var holder struct{ o *Object } // want `write-only variable holder: delete`
 	holder.o = p
-	var keyed = map[*Object]bool{} // want `write-only variable keyed, not fixable: stores a value other code may hold`
+	var keyed = map[*Object]bool{} // want `write-only variable keyed: delete`
 	keyed[p] = true
+	var errs []error // want `write-only variable errs: delete`
+	errs = append(errs, err)
 }
 
 func buildsFresh(n int) {
@@ -327,4 +329,90 @@ func moreForms(ch chan int, n int) int {
 	}
 	m++
 	return a
+}
+
+var pkgBuf []byte
+
+func sharedParameter(args []string) {
+	args = append(args, "x")
+	m := map[string][]string{} // want `write-only variable m, not fixable: appends to a slice that may share its array`
+	m["all"] = append(args, "y")
+}
+
+func sharedPackageVar() {
+	pkgBuf = append(pkgBuf, 'a')
+	n := len(append(pkgBuf, 'b')) // want `write-only variable n, not fixable: appends to a slice that may share its array`
+	n++
+}
+
+func sharedAlias() {
+	base := make([]int, 1, 8)
+	all := base[:3]
+	println(len(all))
+	n := len(append(base, 7)) // want `write-only variable n, not fixable: appends to a slice that may share its array`
+	n++
+}
+
+func sumInLoop(rows []int) {
+	total := 0 // want `write-only variable total: delete`
+	for _, v := range rows {
+		sum := 0 // want `write-only variable sum, not fixable: removing it would leave v unused`
+		sum += v
+		total += sum
+	}
+}
+
+func counterInLoop(rows []int) {
+	for _, v := range rows {
+		n := 0 // want `write-only variable n, not fixable: removing it would leave v unused`
+		n += v
+	}
+}
+
+func sizedByLen(items []string, n int) {
+	seen := make(map[string]bool, len(items)) // want `write-only variable seen: delete`
+	seen["a"] = true
+	buf := make([]int, 0, len(items)) // want `write-only variable buf: delete`
+	buf = append(buf, 1)
+	big := make([]int, 0, n) // want `write-only variable big, not fixable: makes a value of a size that may panic`
+	big = append(big, 1)
+}
+
+func grouped(k string, v int) {
+	groups := map[string][]int{} // want `write-only variable groups: delete`
+	groups[k] = append(groups[k], v)
+}
+
+func declaredInInit() {
+	for i, n := 0, 0; i < 3; i++ { // want `write-only variable n, not fixable: it is written in the init or post of a for`
+		n++
+	}
+	if x := 0; sink > 0 { // want `write-only variable x, not fixable: it is written in the init of an if`
+		x++
+	}
+}
+
+func dropsPairs(n int) int {
+	var x []int // want `write-only variable x: delete`
+	var y int
+	x = append(x, 1)
+	x, y = nil, n
+	var u uint64 // want `write-only variable u: delete`
+	var s string
+	u++
+	u, s = 1<<63, "a"
+	return y + len(s)
+}
+
+func stmtSharesLine() func(uint64) bool {
+	var sum uint64 // want `write-only variable sum: delete`
+	return func(n uint64) bool { sum += n; return true }
+}
+
+func conditionGoes(a, b int) {
+	limit := a // want `write-only variable limit: delete`
+	hits := 0  // want `write-only variable hits: delete`
+	if limit > 3 {
+		hits++
+	}
 }

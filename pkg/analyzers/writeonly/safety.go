@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 )
 
 // exprReason returns why evaluating exprs could be observed, or "" when
@@ -91,9 +90,13 @@ func (s *scan) callReason(call *ast.CallExpr) string {
 	return "calls " + b.Name()
 }
 
-// makeReason accepts a size only when it is constant, as make panics on a negative or huge one.
+// makeReason accepts a size only when it is constant or a length, as make panics on a negative or huge one.
 func (s *scan) makeReason(call *ast.CallExpr) string {
 	for _, size := range call.Args[1:] {
+		if c, _ := ast.Unparen(size).(*ast.CallExpr); c != nil && (s.isBuiltin(c, "len") || s.isBuiltin(c, "cap")) {
+			continue
+		}
+
 		if s.info.Types[size].Value == nil {
 			return "makes a value of a size that may panic"
 		}
@@ -102,23 +105,15 @@ func (s *scan) makeReason(call *ast.CallExpr) string {
 	return ""
 }
 
-// appendReason accepts an append only onto a slice nothing else shares, as append writes into spare capacity.
+// appendReason accepts an append only onto a slice built by the expression or
+// extended by its own statement, as append writes into spare capacity.
 func (s *scan) appendReason(call *ast.CallExpr) string {
-	if len(call.Args) == 0 {
+	if len(call.Args) == 0 || s.selfAppend[call] {
 		return ""
 	}
 
-	switch first := ast.Unparen(call.Args[0]).(type) {
-	case *ast.CompositeLit:
+	if s.newSlice(call.Args[0]) {
 		return ""
-	case *ast.CallExpr:
-		if s.isBuiltin(first, "make") {
-			return ""
-		}
-	case *ast.Ident:
-		if v, ok := s.info.Uses[first].(*types.Var); ok && s.fresh(v) {
-			return ""
-		}
 	}
 
 	return "appends to a slice that may share its array with another"
@@ -307,139 +302,4 @@ func isTypeParam(t types.Type) bool {
 	_, ok := types.Unalias(t).(*types.TypeParam)
 
 	return ok
-}
-
-// storeReason returns why dropping the store of exprs could be observed: a
-// value other code can reach and that holds pointers stays alive while a
-// variable holds it, which a finalizer, cleanup or weak pointer can see.
-func (s *scan) storeReason(exprs ...ast.Expr) string {
-	for _, e := range exprs {
-		if s.shared(e) {
-			return "stores a value other code may hold, which keeps it alive"
-		}
-	}
-
-	return ""
-}
-
-// shared reports whether e may denote a value with pointers that exists
-// before it is evaluated. Only values built by the statement itself do not.
-func (s *scan) shared(e ast.Expr) bool {
-	e = ast.Unparen(e)
-
-	t := s.info.TypeOf(e)
-	if t == nil {
-		return true
-	}
-
-	if tv := s.info.Types[e]; tv.Value != nil || !hasPointers(t) {
-		return false
-	}
-
-	switch e := e.(type) {
-	case *ast.Ident:
-		_, isNil := s.info.Uses[e].(*types.Nil)
-
-		return !isNil
-	case *ast.CompositeLit:
-		return s.sharedElements(e, t)
-	case *ast.UnaryExpr:
-		lit, ok := ast.Unparen(e.X).(*ast.CompositeLit)
-
-		return e.Op != token.AND || !ok || s.shared(lit)
-	case *ast.FuncLit:
-		return s.capturesPointers(e)
-	case *ast.CallExpr:
-		return s.sharedCall(e)
-	}
-
-	return true
-}
-
-func (s *scan) sharedElements(lit *ast.CompositeLit, t types.Type) bool {
-	_, isStruct := t.Underlying().(*types.Struct)
-
-	for _, el := range lit.Elts {
-		if kv, ok := el.(*ast.KeyValueExpr); ok {
-			if !isStruct && s.shared(kv.Key) {
-				return true
-			}
-
-			el = kv.Value
-		}
-
-		if s.shared(el) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func (s *scan) sharedCall(call *ast.CallExpr) bool {
-	if s.info.Types[call.Fun].IsType() {
-		return len(call.Args) != 1 || s.shared(call.Args[0])
-	}
-
-	switch {
-	case s.isBuiltin(call, "make"):
-		return false
-	case s.isBuiltin(call, "append") && len(call.Args) > 0:
-		if first, ok := ast.Unparen(call.Args[0]).(*ast.Ident); !ok || !s.freshSlice(first) {
-			if s.shared(call.Args[0]) {
-				return true
-			}
-		}
-
-		return slices.ContainsFunc(call.Args[1:], s.shared)
-	}
-
-	return true
-}
-
-func (s *scan) freshSlice(id *ast.Ident) bool {
-	v, _ := s.info.Uses[id].(*types.Var)
-
-	return v != nil && s.fresh(v)
-}
-
-// capturesPointers reports whether lit uses a local variable of its
-// surroundings that holds pointers.
-func (s *scan) capturesPointers(lit *ast.FuncLit) bool {
-	found := false
-
-	ast.Inspect(lit, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		if !ok {
-			return !found
-		}
-
-		v, _ := s.info.Uses[id].(*types.Var)
-		if v != nil && !v.IsField() && v.Parent() != s.pass.Pkg.Scope() && (v.Pos() < lit.Pos() || v.Pos() >= lit.End()) && hasPointers(v.Type()) {
-			found = true
-		}
-
-		return !found
-	})
-
-	return found
-}
-
-func hasPointers(t types.Type) bool {
-	switch u := t.Underlying().(type) {
-	case *types.Basic:
-		return u.Kind() == types.UnsafePointer
-	case *types.Struct:
-		for f := range u.Fields() {
-			if hasPointers(f.Type()) {
-				return true
-			}
-		}
-
-		return false
-	case *types.Array:
-		return hasPointers(u.Elem())
-	}
-
-	return true
 }
