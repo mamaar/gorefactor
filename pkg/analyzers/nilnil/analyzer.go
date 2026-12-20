@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/types"
 	"reflect"
+	"slices"
 	"sort"
 
 	"golang.org/x/tools/go/analysis"
@@ -121,7 +122,8 @@ func checkFunc(pass *analysis.Pass, ft *ast.FuncType, body *ast.BlockStmt, name 
 }
 
 // valueResultTypes returns the source types of the results before a final
-// error, or nil when the function does not end in an error after at least one other result.
+// error, or nil when the function does not end in an error after at least one
+// other result, or when those results are all slices or maps, whose nil reads as empty.
 func valueResultTypes(info *types.Info, ft *ast.FuncType) []string {
 	if ft.Results == nil {
 		return nil
@@ -139,12 +141,39 @@ func valueResultTypes(info *types.Info, ft *ast.FuncType) []string {
 		return nil
 	}
 
-	out := make([]string, len(all)-1)
-	for i, e := range all[:len(all)-1] {
+	values := all[:len(all)-1]
+	if !slices.ContainsFunc(values, func(e ast.Expr) bool { return !isSliceOrMap(info, e) }) {
+		return nil
+	}
+
+	out := make([]string, len(values))
+	for i, e := range values {
 		out[i] = types.ExprString(e)
 	}
 
 	return out
+}
+
+// isSliceOrMap falls back to the syntax in packages without type information.
+func isSliceOrMap(info *types.Info, e ast.Expr) bool {
+	t := info.TypeOf(e)
+	if t != nil {
+		switch t.Underlying().(type) {
+		case *types.Slice, *types.Map:
+			return true
+		}
+
+		return false
+	}
+
+	switch x := e.(type) {
+	case *ast.ArrayType:
+		return x.Len == nil
+	case *ast.MapType:
+		return true
+	}
+
+	return false
 }
 
 var errorType = types.Universe.Lookup("error").Type()

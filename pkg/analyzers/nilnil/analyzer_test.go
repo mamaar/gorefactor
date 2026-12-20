@@ -109,12 +109,12 @@ type T struct{}
 
 func Three() (*T, []int, error) { return nil, nil, nil }
 
-func Slice() ([]int, error) { return nil, nil }
-
 func Grouped() (a, b *T, err error) { return nil, nil, nil }
+
+func Mixed() (map[int]int, *T, error) { return nil, nil, nil }
 `)
 
-	want := [][]string{{"*T", "[]int"}, {"[]int"}, {"*T", "*T"}}
+	want := [][]string{{"*T", "[]int"}, {"*T", "*T"}, {"map[int]int", "*T"}}
 	if len(results) != len(want) {
 		t.Fatalf("got %d results, want %d", len(results), len(want))
 	}
@@ -156,6 +156,38 @@ func Shadowed() (*T, error) {
 
 var Literal = func() (*T, error) { return &T{}, nil }
 `)
+	if len(results) != 0 {
+		t.Fatalf("got %+v, want none", results[0])
+	}
+}
+
+// A nil slice or map reads as an empty result, not as a missing value.
+func TestSliceAndMapOnlyResultsAreNotReported(t *testing.T) {
+	results := run(t, `package testpkg
+
+type IDs []int
+
+func Slice() ([]int, error) { return nil, nil }
+
+func Map() (map[string]int, error) { return nil, nil }
+
+func Named() (IDs, error) { return nil, nil }
+
+func Both() ([]int, map[int]bool, error) { return nil, nil, nil }
+`)
+	if len(results) != 0 {
+		t.Fatalf("got %+v, want none", results[0])
+	}
+}
+
+func TestSliceResultWithoutTypeInfoIsNotReported(t *testing.T) {
+	ws, pkg := workspace(t, `package testpkg
+
+func Slice() ([]int, error) { return nil, nil }
+`)
+	pkg.TypesInfo = nil
+
+	results := analyze(t, ws)
 	if len(results) != 0 {
 		t.Fatalf("got %+v, want none", results[0])
 	}
