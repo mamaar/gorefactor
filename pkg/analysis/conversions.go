@@ -32,14 +32,14 @@ func (c *InterfaceConversions) KeepsMethod(pos token.Pos) bool {
 // conversion to an interface that uses the method: those of
 // CollectInterfaceConversions and, in test code, those to an interface that
 // declares it. Code in the deleted nodes does not count, and a deleted interface
-// method no longer declares anything.
-func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[token.Pos]bool) map[token.Pos]ImplicitUse {
+// method no longer declares anything. templates is TemplateNames(ws).
+func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[token.Pos]bool, templates map[string]bool) map[token.Pos]ImplicitUse {
 	uses := make(map[token.Pos]ImplicitUse)
 	gone := deletedFields(deleted)
 
-	for pos, c := range collectConversions(ws, deleted).used {
+	for pos, c := range collectConversions(ws, deleted, templates).used {
 		if wanted[pos] {
-			uses[pos] = c.useOf(ws, pos, gone)
+			uses[pos] = c.useOf(ws, pos, gone, templates)
 		}
 	}
 
@@ -51,7 +51,7 @@ func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[to
 	for pos, c := range tests.used {
 		_, ok := uses[pos]
 		if !ok && wanted[pos] {
-			uses[pos] = c.useOf(ws, pos, gone)
+			uses[pos] = c.useOf(ws, pos, gone, templates)
 		}
 	}
 
@@ -173,16 +173,16 @@ func compared(info *gotypes.Info, n ast.Node, pass func(x, y gotypes.Type)) {
 // element, keeps what was converted to it the same way. A converted type also
 // keeps the methods of every interface the workspace asserts to that it implements.
 func CollectInterfaceConversions(ws *types.Workspace) *InterfaceConversions {
-	return &InterfaceConversions{used: collectConversions(ws, nil).used}
+	return &InterfaceConversions{used: collectConversions(ws, nil, TemplateNames(ws)).used}
 }
 
 // collectConversions walks the type-checked, non-test code of ws outside the
-// deleted nodes.
-func collectConversions(ws *types.Workspace, deleted map[ast.Node]bool) *conversionCollector {
+// deleted nodes. templates is TemplateNames(ws).
+func collectConversions(ws *types.Workspace, deleted map[ast.Node]bool, templates map[string]bool) *conversionCollector {
 	b := &conversionCollector{
 		ws:          ws,
 		deleted:     deleted,
-		names:       interfaceMethodNames(ws, deleted),
+		names:       interfaceMethodNames(ws, deleted, templates),
 		gone:        deletedFields(deleted),
 		inWorkspace: make(map[string]bool),
 		used:        make(map[token.Pos]conversion),
@@ -223,13 +223,13 @@ func compareConversions(a, b conversion) int {
 }
 
 // useOf describes c as a use of the method whose name is at pos. The methods
-// at the positions in gone are deleted.
-func (c conversion) useOf(ws *types.Workspace, pos token.Pos, gone map[token.Pos]bool) ImplicitUse {
+// at the positions in gone are deleted; templates is TemplateNames(ws).
+func (c conversion) useOf(ws *types.Workspace, pos token.Pos, gone map[token.Pos]bool, templates map[string]bool) ImplicitUse {
 	name := gotypes.TypeString(c.dst, (*gotypes.Package).Name)
 	reason := "the value converted to the interface " + name + " here may be used through the method"
 
 	if c.method != "" {
-		reason = "the value converted to " + name + " here reaches an empty or outside interface, and " + knownNameSource(ws, c.method, gone)
+		reason = "the value converted to " + name + " here reaches an empty or outside interface, and " + knownNameSource(ws, c.method, gone, templates)
 
 		return ImplicitUse{Pos: c.at, File: c.file, Reason: reason}
 	}
@@ -858,8 +858,9 @@ func deletedFields(deleted map[ast.Node]bool) map[token.Pos]bool {
 // knownNameSource says why a method called name counts as one that may be
 // called through an interface: the named interface of the workspace or of an
 // import that declares one (not one of the deleted at the positions in gone), a
-// template that selects the name, or the name being well known.
-func knownNameSource(ws *types.Workspace, name string, gone map[token.Pos]bool) string {
+// template that selects the name (templates holds them), or the name being
+// well known.
+func knownNameSource(ws *types.Workspace, name string, gone map[token.Pos]bool, templates map[string]bool) string {
 	has := func(tn *gotypes.TypeName) bool {
 		iface, ok := tn.Type().Underlying().(*gotypes.Interface)
 		if !ok {
@@ -915,7 +916,7 @@ func knownNameSource(ws *types.Workspace, name string, gone map[token.Pos]bool) 
 	}
 
 	switch {
-	case templateNames(ws)[name]:
+	case templates[name]:
 		return "a template selects the name " + name
 	case slices.Contains(wellKnownMethodNames, name) || slices.Contains([]string{"Is", "As", "Unwrap"}, name):
 		return name + " is a well-known name that the standard library calls through interfaces or finds by reflection"

@@ -6,6 +6,7 @@ import (
 	"go/token"
 	gotypes "go/types"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -184,14 +185,14 @@ func (ua *UnusedAnalyzer) prepare() (*usageGraph, *ReferenceIndex, *marker) {
 	g := buildUsageGraph(ua.workspace, ua.resolver, idx)
 	g.addTestConversions(ua.workspace)
 
-	conversions := collectConversions(ua.workspace, nil)
+	conversions := collectConversions(ua.workspace, nil, TemplateNames(ua.workspace))
 	m := &marker{
 		ua:               ua,
 		followed:         make(map[*usageNode]bool),
 		live:             make(map[*usageNode]bool, len(g.nodes)),
 		from:             make(map[*usageNode]*usageNode),
 		includeExported:  ua.includeExported,
-		ifaceMethodNames: interfaceMethodNames(ua.workspace, nil),
+		ifaceMethodNames: conversions.names,
 		conversions:      &InterfaceConversions{used: conversions.used},
 		asserted:         InterfaceAssertions(ua.workspace, nil),
 		markers:          markerMethods(ua.workspace),
@@ -215,9 +216,10 @@ var wellKnownMethodNames = []string{
 // interfaceMethodNames returns the names of the methods declared by any
 // interface type in the workspace, named or not, plus those of the interfaces
 // the type-checked packages import, well-known standard library ones and those
-// templates select. A method with such a name may be called through an
-// interface or by reflection. Interface methods in the deleted nodes do not count.
-func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool) map[string]bool {
+// templates select, given by TemplateNames. A method with such a name may be
+// called through an interface or by reflection. Interface methods in the
+// deleted nodes do not count.
+func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool, templates map[string]bool) map[string]bool {
 	names := make(map[string]bool)
 
 	for _, common := range wellKnownMethodNames {
@@ -236,9 +238,7 @@ func interfaceMethodNames(ws *types.Workspace, deleted map[ast.Node]bool) map[st
 		names[name] = true
 	}
 
-	for name := range templateNames(ws) {
-		names[name] = true
-	}
+	maps.Copy(names, templates)
 
 	return names
 }

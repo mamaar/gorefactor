@@ -190,8 +190,10 @@ func (r *unusedRun) visit(v *analysis.View) {
 func methodCheck(v *analysis.View) analysis.MethodCheck {
 	return func(syms []*types.Symbol) []analysis.MethodSites {
 		out := make([]analysis.MethodSites, len(syms))
+		templates := analysis.TemplateNames(v.Workspace)
+
 		for _, group := range groupsByName(syms) {
-			judgeMethods(v, syms, group, out)
+			judgeMethods(v, syms, group, out, templates)
 		}
 
 		return out
@@ -220,8 +222,9 @@ func groupsByName(syms []*types.Symbol) [][]int {
 }
 
 // judgeMethods sets out[i] for the methods syms[i] at the indexes idx, which
-// have distinct names, judged without all of them.
-func judgeMethods(v *analysis.View, syms []*types.Symbol, idx []int, out []analysis.MethodSites) {
+// have distinct names, judged without all of them. templates is
+// analysis.TemplateNames of v's workspace.
+func judgeMethods(v *analysis.View, syms []*types.Symbol, idx []int, out []analysis.MethodSites, templates map[string]bool) {
 	var targets []deletionTarget
 
 	owner := make(map[token.Pos]int)
@@ -239,7 +242,7 @@ func judgeMethods(v *analysis.View, syms []*types.Symbol, idx []int, out []analy
 		out[i].OK = true
 	}
 
-	for _, b := range implicitBlockers(v, targets) {
+	for _, b := range implicitBlockers(v, targets, templates) {
 		if b.Symbol == nil {
 			continue
 		}

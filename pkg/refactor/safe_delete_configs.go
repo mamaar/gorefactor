@@ -193,7 +193,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	plan := op.removalPlan(ws, targets, blocking)
 	plan.Operations = []types.Operation{op}
 
-	implicit := append(implicitBlockers(v, targets), fieldReads(ws, targets)...)
+	implicit := append(implicitBlockers(v, targets, analysis.TemplateNames(ws)), fieldReads(ws, targets)...)
 
 	if len(keys) > 0 {
 		for _, f := range keys {
@@ -245,13 +245,14 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 // implicitBlockers returns the uses of targets that no reference names, and what
 // deleting them would stop doing: places a type-check left unresolved, run-time values equal to a constant, values
 // that reach a method through an interface, an embedded file or a type
-// assertion. unused judges interface methods by the same uses.
-func implicitBlockers(v *analysis.View, targets []deletionTarget) []types.Blocker {
+// assertion. unused judges interface methods by the same uses. templates is
+// analysis.TemplateNames of the view's workspace.
+func implicitBlockers(v *analysis.View, targets []deletionTarget, templates map[string]bool) []types.Blocker {
 	ws := v.Workspace
 
 	out := unresolvedUses(v, targets)
 	out = append(out, runtimeValueUses(ws, targets)...)
-	out = append(out, interfaceUses(ws, targets)...)
+	out = append(out, interfaceUses(ws, targets, templates)...)
 	out = append(out, embeddedUses(ws, targets)...)
 	out = append(out, initializerUses(v, targets)...)
 	out = append(out, assemblyUses(ws, targets)...)
@@ -306,7 +307,7 @@ func runtimeValueUses(ws *types.Workspace, targets []deletionTarget) []types.Blo
 
 // interfaceUses returns, for each method deleted without its type, a blocker at
 // the first conversion outside targets to an interface that uses it.
-func interfaceUses(ws *types.Workspace, targets []deletionTarget) []types.Blocker {
+func interfaceUses(ws *types.Workspace, targets []deletionTarget, templates map[string]bool) []types.Blocker {
 	isMethod := func(t deletionTarget) bool { return t.symbol.Kind == types.MethodSymbol && t.symbol == t.root }
 	if !slices.ContainsFunc(targets, isMethod) {
 		return nil
@@ -319,7 +320,7 @@ func interfaceUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 		wanted[t.symbol.Position] = isMethod(t)
 	}
 
-	uses := analysis.InterfaceUses(ws, deletedNodes(targets), wanted)
+	uses := analysis.InterfaceUses(ws, deletedNodes(targets), wanted, templates)
 
 	for _, t := range targets {
 		use, ok := uses[t.symbol.Position]

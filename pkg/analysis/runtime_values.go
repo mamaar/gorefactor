@@ -46,7 +46,7 @@ func (r *RuntimeValues) Sites(pos token.Pos) []ImplicitUse {
 //
 // Ceiling: any such pointer counts, whether the callee decodes or only reads.
 func CollectRuntimeValues(ws *types.Workspace) *RuntimeValues {
-	return collectConversions(ws, nil).runtimeValues()
+	return collectConversions(ws, nil, TemplateNames(ws)).runtimeValues()
 }
 
 // typeEntry is a type that run-time values enter at a site.

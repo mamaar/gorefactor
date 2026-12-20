@@ -25,7 +25,7 @@ const (
 // into a conversion to an empty interface.
 func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 	r := &fieldReads{
-		convs:     collectConversions(ws, nil),
+		convs:     collectConversions(ws, nil, TemplateNames(ws)),
 		reads:     make(map[token.Pos]ImplicitUse),
 		reflected: make(map[gotypes.Type]bool),
 		compared:  make(map[gotypes.Type]bool),

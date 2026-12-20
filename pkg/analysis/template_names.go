@@ -19,10 +19,10 @@ var (
 	templateSelector = regexp.MustCompile(`\.([A-Z][A-Za-z0-9_]*)`)
 )
 
-// templateNames returns the exported names that template actions select in
+// TemplateNames returns the exported names that template actions select in
 // the non-test string literals of ws and the files they embed. Ceiling: text
 // read from disk at run time (ParseFiles, ParseGlob) is not seen.
-func templateNames(ws *types.Workspace) map[string]bool {
+func TemplateNames(ws *types.Workspace) map[string]bool {
 	names := make(map[string]bool)
 
 	for _, pkg := range ws.Packages {
