@@ -147,32 +147,107 @@ func isContextType(expr ast.Expr) bool {
 }
 
 func detectContextCreation(body *ast.BlockStmt) []string {
+	detached := detachedRoots(body)
+
 	var calls []string
 
 	ast.Inspect(body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok {
+		if !ok || detached[call] {
 			return true
 		}
 
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-
-		pkg, ok := sel.X.(*ast.Ident)
-		if !ok {
-			return true
-		}
-
-		if pkg.Name == "context" && (sel.Sel.Name == "TODO" || sel.Sel.Name == "Background") {
-			calls = append(calls, "context."+sel.Sel.Name+"()")
+		name := contextFunc(call)
+		if name == "TODO" || name == "Background" {
+			calls = append(calls, "context."+name+"()")
 		}
 
 		return true
 	})
 
 	return calls
+}
+
+// detachedRoots returns the context.Background() and TODO() calls that parent
+// a context.With* whose cancel func outlives body, by being stored or passed
+// on: such a context belongs to work the caller does not wait for.
+func detachedRoots(body *ast.BlockStmt) map[*ast.CallExpr]bool {
+	roots := map[*ast.CallExpr]bool{}
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+			return true
+		}
+
+		with, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok || !strings.HasPrefix(contextFunc(with), "With") || len(with.Args) == 0 {
+			return true
+		}
+
+		parent, ok := with.Args[0].(*ast.CallExpr)
+		if !ok || (contextFunc(parent) != "Background" && contextFunc(parent) != "TODO") {
+			return true
+		}
+
+		if cancelEscapes(body, assign.Lhs[1]) {
+			roots[parent] = true
+		}
+
+		return true
+	})
+
+	return roots
+}
+
+// cancelEscapes reports whether the cancel func assigned to lhs is stored in
+// something other than a local, or is read in body other than to call it.
+// Locals are matched by name: the analyzer runs without type information.
+func cancelEscapes(body *ast.BlockStmt, lhs ast.Expr) bool {
+	local, ok := lhs.(*ast.Ident)
+	if !ok {
+		return true
+	}
+
+	if local.Name == "_" {
+		return false
+	}
+
+	called := map[*ast.Ident]bool{}
+	escapes := false
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			id, ok := x.Fun.(*ast.Ident)
+			if ok {
+				called[id] = true
+			}
+		case *ast.Ident:
+			if x != local && x.Name == local.Name && !called[x] {
+				escapes = true
+			}
+		}
+
+		return !escapes
+	})
+
+	return escapes
+}
+
+// contextFunc returns the name of the context package function call calls, or "".
+func contextFunc(call *ast.CallExpr) string {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Name != "context" {
+		return ""
+	}
+
+	return sel.Sel.Name
 }
 
 func extractSignatureText(fset *token.FileSet, content []byte, funcDecl *ast.FuncDecl) string {

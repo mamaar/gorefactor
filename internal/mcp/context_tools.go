@@ -138,7 +138,7 @@ type MissingContextViolationItem struct {
 func registerDetectMissingContextParams(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "detect_missing_context_params",
-		Description: "Detect functions that should accept ctx context.Context as a parameter but instead create context internally via context.TODO() or context.Background().",
+		Description: "Detect functions that should accept ctx context.Context as a parameter but instead create context internally via context.TODO() or context.Background(). A root that parents a context.With* whose cancel func is stored or passed on, as for a background job that outlives the call, is not reported.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in DetectMissingContextInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()

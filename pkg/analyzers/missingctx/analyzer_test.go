@@ -3,6 +3,7 @@ package missingctx_test
 import (
 	"go/parser"
 	"go/token"
+	"maps"
 	"slices"
 	"testing"
 
@@ -178,5 +179,101 @@ func helper(t *testing.T)     { _ = context.Background() }
 	want := []string{"Testify", "helper"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("reported %v, want %v", got, want)
+	}
+}
+
+func reportedCalls(t *testing.T, src string) map[string][]string {
+	t.Helper()
+
+	rr, err := analyzers.Run(createTestWorkspace(t, src), missingctx.Analyzer, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string][]string{}
+	for _, r := range rr.Result.([]*missingctx.Result) {
+		got[r.FunctionName] = r.ContextCalls
+	}
+
+	return got
+}
+
+// A context whose cancel func is kept beyond the call belongs to work that
+// outlives it, so the caller's context would be the wrong parent.
+func TestMissingCtx_BackgroundJobWithStoredCancelIsNotReported(t *testing.T) {
+	got := reportedCalls(t, `package testpkg
+
+import (
+	"context"
+	"time"
+)
+
+type server struct{ cancel context.CancelFunc }
+
+type job struct{ cancel context.CancelCauseFunc }
+
+func (s *server) viaLocal() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	go run(ctx)
+}
+
+func (s *server) direct() {
+	var ctx context.Context
+	ctx, s.cancel = context.WithTimeout(context.TODO(), time.Second)
+	go run(ctx)
+}
+
+func literal() *job {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	go run(ctx)
+	return &job{cancel: cancel}
+}
+
+func run(ctx context.Context) {}
+`)
+	if len(got) != 0 {
+		t.Errorf("got %v, want none", got)
+	}
+}
+
+func TestMissingCtx_CancelCalledOrDroppedIsReported(t *testing.T) {
+	got := reportedCalls(t, `package testpkg
+
+import (
+	"context"
+	"time"
+)
+
+type server struct{ cancel context.CancelFunc }
+
+func deferred() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	run(ctx)
+}
+
+func dropped() {
+	ctx, _ := context.WithCancel(context.Background())
+	run(ctx)
+}
+
+func (s *server) mixed() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	go run(ctx)
+	run(context.TODO())
+}
+
+func run(ctx context.Context) {}
+`)
+
+	want := map[string][]string{
+		"deferred": {"context.Background()"},
+		"dropped":  {"context.Background()"},
+		"mixed":    {"context.TODO()"},
+	}
+	if !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
