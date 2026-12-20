@@ -45,7 +45,7 @@ func (s *ifaceSurvey) addInstances(ws *types.Workspace) {
 			if ok {
 				s.workspace = append(s.workspace, ifaceCandidate{named: t, iface: iface})
 			} else {
-				s.impls = append(s.impls, t)
+				s.addImpl(t)
 			}
 		case *gotypes.Map:
 			add(t.Key())

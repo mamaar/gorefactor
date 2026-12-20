@@ -50,6 +50,9 @@ type ifaceSurvey struct {
 	// no declaration to rewrite, so like external ones they are abort triggers.
 	anonymous []ifaceCandidate
 	impls     []*gotypes.Named
+	// byMethod holds, per method name, the impls whose pointer's method set
+	// has a method of that name.
+	byMethod map[string][]*gotypes.Named
 
 	// views holds every checked copy of a workspace type declaration: the one of
 	// its package's own check and the ones its importers hold.
@@ -85,6 +88,7 @@ func surveyInterfaces(ws *pkgtypes.Workspace) *ifaceSurvey {
 		survey: &ifaceSurvey{
 			views:    make(map[analysis.ObjectID][]*gotypes.Named),
 			declared: make(map[analysis.ObjectID]*gotypes.Func),
+			byMethod: make(map[string][]*gotypes.Named),
 		},
 		inWorkspace: workspacePkgPredicate(ws),
 		seenIface:   make(map[*gotypes.Named]bool),
@@ -112,6 +116,16 @@ func surveyInterfaces(ws *pkgtypes.Workspace) *ifaceSurvey {
 	b.keepLiterals()
 
 	return b.survey
+}
+
+// addImpl adds named to the impls and files it under the names of its pointer's
+// methods.
+func (s *ifaceSurvey) addImpl(named *gotypes.Named) {
+	s.impls = append(s.impls, named)
+
+	for m := range gotypes.NewMethodSet(gotypes.NewPointer(named)).Methods() {
+		s.byMethod[m.Obj().Name()] = append(s.byMethod[m.Obj().Name()], named)
+	}
 }
 
 // keepLiterals records as anonymous the interface types found that no named
@@ -233,7 +247,7 @@ func (b *ifaceSurveyor) addScope(checked *gotypes.Package) {
 		if ok {
 			b.add(ifaceCandidate{named: named, iface: iface})
 		} else {
-			b.survey.impls = append(b.survey.impls, named)
+			b.survey.addImpl(named)
 		}
 	}
 }
@@ -423,7 +437,7 @@ func (s *ifaceSurvey) receiversOf(f *gotypes.Func) []gotypes.Type {
 	out := s.viewsOf(recv)
 
 	id := analysis.ObjectIDOf(f)
-	for _, named := range s.impls {
+	for _, named := range s.byMethod[f.Name()] {
 		m := lookupMethod(named, f.Name())
 		if m != nil && analysis.ObjectIDOf(m) == id {
 			out = append(out, named)
@@ -458,7 +472,7 @@ func (op *ThreadContextOperation) externalIfaceError(f *gotypes.Func, ext ifaceC
 func (s *ifaceSurvey) implementationsOf(iface *gotypes.Interface, methodName string) []*gotypes.Func {
 	var out []*gotypes.Func
 
-	for _, named := range s.impls {
+	for _, named := range s.byMethod[methodName] {
 		if !typeMayImplement(named, iface) {
 			continue
 		}
