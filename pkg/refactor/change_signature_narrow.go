@@ -458,9 +458,16 @@ func (n *narrowing) check(groups []fileGroup, changes []pkgtypes.Change) ([]chec
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", n.op.subcommandName(), err)
 		}
+
+		c.info = &gotypes.Info{
+			Types: make(map[ast.Expr]gotypes.TypeAndValue),
+			Defs:  make(map[*ast.Ident]gotypes.Object),
+			Uses:  make(map[*ast.Ident]gotypes.Object),
+		}
+
 		var checked *gotypes.Package
 
-		checked, c.info, c.errs = checkPackageErrors(c.fset, over, g.path, g.goVersion, c.files)
+		checked, c.errs = checkPackageErrors(c.fset, over, g.path, g.goVersion, c.files, c.info)
 		if g.production {
 			over.over[g.path] = checked
 		}

@@ -514,7 +514,7 @@ func verifyFileGroup(importPath, goVersion string, files []*types.File, changesB
 		return packageVerifyResult{skipped: fmt.Sprintf("package %s: baseline content unexpectedly failed to parse: %v", importPath, err)}
 	}
 
-	_, _, baseErrs := checkPackageErrors(baseFset, importer, importPath, goVersion, baseFiles)
+	_, baseErrs := checkPackageErrors(baseFset, importer, importPath, goVersion, baseFiles, nil)
 	baseline := normalizeErrorSet(baseErrs)
 
 	modContents, err := applyPlanToFiles(files, changesByFile, ser)
@@ -542,7 +542,7 @@ func verifyFileGroup(importPath, goVersion string, files []*types.File, changesB
 		return packageVerifyResult{newErrors: []string{fmt.Sprintf("package %s: plan produces invalid Go source: %v", importPath, err)}}
 	}
 
-	modPkg, _, modErrs := checkPackageErrors(modFset, modImporter, importPath, goVersion, modFiles)
+	modPkg, modErrs := checkPackageErrors(modFset, modImporter, importPath, goVersion, modFiles, nil)
 
 	var (
 		newErrs []string
@@ -644,21 +644,17 @@ func parseAll(fset *token.FileSet, contents map[string][]byte) ([]*ast.File, err
 // ignoring type errors — see its doc comment) and only surfaces the single
 // error Config.Check happens to return, whereas a baseline diff needs the
 // complete error set on both sides to avoid mistaking "baseline had error A,
-// modified has error A and B" for "everything's new".
-func checkPackageErrors(fset *token.FileSet, importer gotypes.Importer, importPath, goVersion string, files []*ast.File) (*gotypes.Package, *gotypes.Info, []error) {
+// modified has error A and B" for "everything's new". It records into info,
+// which may be nil: a check that needs only the errors skips that cost.
+func checkPackageErrors(fset *token.FileSet, importer gotypes.Importer, importPath, goVersion string, files []*ast.File, info *gotypes.Info) (*gotypes.Package, []error) {
 	var errs []error
 	conf := analysis.NewTypesConfig(importer, goVersion, func(err error) { errs = append(errs, err) })
-	info := &gotypes.Info{
-		Types: make(map[ast.Expr]gotypes.TypeAndValue),
-		Defs:  make(map[*ast.Ident]gotypes.Object),
-		Uses:  make(map[*ast.Ident]gotypes.Object),
-	}
 	// The returned error is redundant with what Error already collected
 	// above (Config.Check returns the first error even when a custom Error
 	// callback is set), so it is intentionally discarded here.
 	pkg, _ := conf.Check(importPath, fset, files, info)
 
-	return pkg, info, errs
+	return pkg, errs
 }
 
 // normalizeTypeError reduces a type-checking error to (key, full): full is
