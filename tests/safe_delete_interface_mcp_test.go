@@ -96,3 +96,21 @@ func TestBatchSafeDelete_MethodConvertedOnlyInDeletedCode(t *testing.T) {
 	assertFileOmits(t, dir, "p/p.go", "Save() {}")
 	goVets(t, dir, "")
 }
+
+func TestSafeDelete_MethodNamedByAnInterfaceOfTheExternalTestNamesThePackageUnderTest(t *testing.T) {
+	files := map[string]string{
+		"p/p.go":      "package p\n\nimport \"fmt\"\n\ntype T struct{}\n\nfunc (T) Show() {}\n\nfunc P() { fmt.Println(T{}) }\n",
+		"p/p_test.go": "package p_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/threadmcp/p\"\n)\n\ntype Shower interface{ Show() }\n\nfunc TestX(t *testing.T) { p.P() }\n",
+	}
+	dir := writeInlineWorkspace(t, files)
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+
+	defer sess.Close()
+
+	res, text := sdCall(t, sess, "safe_delete", map[string]any{"symbol": "T.Show", "source_file": "p/p.go"})
+	if !res.IsError || !strings.Contains(text, "the interface p.Shower has a method named Show") {
+		t.Errorf("want a refusal naming the interface p.Shower, got %v %s", res.IsError, text)
+	}
+
+	assertFileUnchanged(t, dir, "p/p.go", files["p/p.go"])
+}

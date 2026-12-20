@@ -36,6 +36,8 @@ type safeDeletePlanner struct {
 	propagating types.SymbolKeySet
 	// typeSites holds the type errors of each view's latest plan.
 	typeSites map[*analysis.View][]types.SkippedSite
+	// typeLeft counts, by directory, the errors of a view left out of typeSites.
+	typeLeft map[*analysis.View]map[string]int
 	// refused holds the blockers the last refuse call was given.
 	refused []types.Blocker
 }
@@ -231,7 +233,7 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	}
 
 	if len(keys) > 0 || hasInterfaceMethod || hasField {
-		p.recordTypeErrors(v, plan, p.verify(v, plan, packagesLosingMethods(ws, targets)...))
+		p.recordTypeErrors(v, plan, p.verify(v, plan, packagesLosingMembers(ws, targets)...))
 	}
 
 	op.dropAnalysis()
@@ -258,12 +260,17 @@ func implicitBlockers(v *analysis.View, targets []deletionTarget) []types.Blocke
 // fieldReads returns, for each field among targets, a blocker at a place that
 // may read it without naming it.
 func fieldReads(ws *types.Workspace, targets []deletionTarget) []types.Blocker {
+	isField := func(t deletionTarget) bool { return t.field != nil }
+	if !slices.ContainsFunc(targets, isField) {
+		return nil
+	}
+
 	var out []types.Blocker
 	reads := analysis.ImplicitFieldReads(ws)
 
 	for _, t := range targets {
 		use, ok := reads[t.symbol.Position]
-		if ok && t.field != nil {
+		if ok && isField(t) {
 			out = append(out, implicitUseBlocker(ws, t.symbol, use))
 		}
 	}

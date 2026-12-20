@@ -483,3 +483,45 @@ func TestSafeDelete_ForcedInterfaceMethodWithThousandsOfTypeErrorsListsTenAndCou
 		t.Errorf("forced safe_delete took %v, want the type errors mapped only for the ten listed", elapsed)
 	}
 }
+
+func TestSafeDelete_ForcedInterfaceMethodUnderTwoBuildConfigsListsTenAndOneCount(t *testing.T) {
+	file := func(tag string) string {
+		var b strings.Builder
+
+		fmt.Fprintf(&b, "//go:build %s\n\npackage p\n\nimport \"io\"\n\n", tag)
+
+		for i := range 12 {
+			fmt.Fprintf(&b, "func F%s%d(v Store) io.Closer { return v }\n\n", strings.ReplaceAll(tag, "!", "No"), i)
+		}
+
+		return b.String()
+	}
+
+	dir := writeInlineWorkspace(t, map[string]string{
+		"p/p.go":  "package p\n\ntype Store interface {\n\tClose() error\n\tKeep()\n}\n",
+		"p/a.go":  file("tagx"),
+		"p/na.go": file("!tagx"),
+	})
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+
+	defer sess.Close()
+
+	res := callJSON(t, sess, "safe_delete", map[string]any{"symbol": "Store.Close", "source_file": "p/p.go", "force": true, "dry_run": true})
+
+	var typeErrors, counts int
+
+	for _, s := range res["skipped_sites"].([]any) {
+		reason := s.(map[string]any)["reason"].(string)
+
+		switch {
+		case strings.Contains(reason, "14 more in this package"):
+			counts++
+		case strings.HasPrefix(reason, "type error after the deletion"):
+			typeErrors++
+		}
+	}
+
+	if typeErrors != 10 || counts != 1 {
+		t.Errorf("skipped sites: %d type errors and %d counts of 14, want 10 and 1: %v", typeErrors, counts, res["skipped_sites"])
+	}
+}

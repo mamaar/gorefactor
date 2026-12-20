@@ -106,15 +106,15 @@ func assertionUses(ws *types.Workspace, targets []deletionTarget) []types.Blocke
 	return out
 }
 
-// packagesLosingMethods returns the packages that declare an interface method
-// among targets and every workspace package that depends on one of them, which
-// can break without naming the method.
-func packagesLosingMethods(ws *types.Workspace, targets []deletionTarget) []*types.Package {
+// packagesLosingMembers returns the packages that declare an interface method
+// or a struct field among targets and every workspace package that depends on
+// one of them, which can break without naming the member.
+func packagesLosingMembers(ws *types.Workspace, targets []deletionTarget) []*types.Package {
 	var out []*types.Package
 
 	for _, t := range targets {
 		pkg := findPackageForFile(ws, t.file.Path)
-		if !t.isInterfaceMethod() || pkg == nil {
+		if !(t.isInterfaceMethod() || t.field != nil) || pkg == nil {
 			continue
 		}
 
@@ -155,6 +155,7 @@ var typeErrorPos = regexp.MustCompile(`^(.+?):(\d+):(\d+): (.*)$`)
 func (p *safeDeletePlanner) recordTypeErrors(v *analysis.View, plan *types.RefactoringPlan, result *TypeCheckResult) {
 	if p.typeSites == nil {
 		p.typeSites = make(map[*analysis.View][]types.SkippedSite)
+		p.typeLeft = make(map[*analysis.View]map[string]int)
 	}
 
 	p.typeSites[v] = nil
@@ -199,26 +200,54 @@ func (p *safeDeletePlanner) recordTypeErrors(v *analysis.View, plan *types.Refac
 		p.typeSites[v] = append(p.typeSites[v], types.SkippedSite{File: file, Line: line, Reason: "type error after the deletion: " + msg})
 	}
 
-	for _, dir := range slices.Sorted(maps.Keys(left)) {
-		p.typeSites[v] = append(p.typeSites[v], types.SkippedSite{File: dir, Reason: fmt.Sprintf("type error after the deletion: %d more in this package are not listed", left[dir])})
-	}
+	p.typeLeft[v] = left
 }
 
 // typeErrorSites returns the type errors the latest plans would cause, as
-// skipped sites.
+// skipped sites: the first maxListedBlockers of each directory over all views
+// and a site that counts the rest.
 func (p *safeDeletePlanner) typeErrorSites() []types.SkippedSite {
-	var out []types.SkippedSite
+	var all []types.SkippedSite
 
 	for _, sites := range p.typeSites {
-		out = append(out, sites...)
+		all = append(all, sites...)
 	}
 
-	// Sites without a line, the counts of those left out, come last.
-	slices.SortFunc(out, func(a, b types.SkippedSite) int {
-		return cmp.Or(cmp.Compare(min(b.Line, 1), min(a.Line, 1)), cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
+	slices.SortFunc(all, func(a, b types.SkippedSite) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
 
-	return slices.Compact(out)
+	left := make(map[string]int)
+
+	for _, counts := range p.typeLeft {
+		for dir, n := range counts {
+			left[dir] += n
+		}
+	}
+
+	var out []types.SkippedSite
+
+	kept := make(map[string]int)
+
+	for _, s := range slices.Compact(all) {
+		dir := filepath.Dir(s.File)
+		if kept[dir] == maxListedBlockers {
+			left[dir]++
+			continue
+		}
+
+		kept[dir]++
+
+		out = append(out, s)
+	}
+
+	for _, dir := range slices.Sorted(maps.Keys(left)) {
+		if left[dir] > 0 {
+			out = append(out, types.SkippedSite{File: dir, Reason: fmt.Sprintf("type error after the deletion: %d more in this package are not listed", left[dir])})
+		}
+	}
+
+	return out
 }
 
 // typeErrorBlockers returns the type errors the latest plans would cause, as

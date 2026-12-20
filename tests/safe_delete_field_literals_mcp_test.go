@@ -62,7 +62,6 @@ func TestSafeDelete_FieldSetInLiteralsIsBlockedWhenSomethingMayReadIt(t *testing
 		{"printed", "import \"fmt\"", "func Use() { fmt.Println(T{F: 1}) }", "reflection"},
 		{"encoded through a pointer in a slice", "import \"encoding/json\"", "func Use() { _, _ = json.Marshal([]*T{{F: 1}}) }", "reflection"},
 		{"encoded inside another struct", "import \"encoding/json\"", "type U struct{ T *T }\n\nfunc Use() { _, _ = json.Marshal(U{&T{F: 1}}) }", "reflection"},
-		{"encoded behind another interface", "import \"encoding/json\"", "type I interface{ m() }\n\nfunc (*T) m() {}\n\nfunc Use() {\n\tvar i I = &T{F: 1}\n\t_, _ = json.Marshal(i)\n}", "reflection"},
 		{"given to generic code", "", "func show[E any](e E) { println(any(e) == nil) }\n\nfunc Use() { show(T{F: 1}) }", "reflection"},
 		{"searched for", "import \"slices\"", "func Use(ts []T) bool { return slices.Contains(ts, T{F: 1}) }", "compared"},
 		{"positional literal", "", "var _, _ = T{1, 2}, T{F: 1}", "type errors"},

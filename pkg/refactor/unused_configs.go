@@ -288,7 +288,7 @@ func (c *methodChecker) attribute(members []int, byIndex map[int][]deletionTarge
 	op := &SafeDeleteOperation{Scope: types.WorkspaceScope}
 	plan := op.removalPlan(ws, targets, nil)
 
-	result := verifyWithoutUnused(c.v, plan, packagesLosingMethods(ws, targets)...)
+	result := verifyWithoutUnused(c.v, plan, packagesLosingMembers(ws, targets)...)
 	if result.Skipped != "" {
 		return
 	}

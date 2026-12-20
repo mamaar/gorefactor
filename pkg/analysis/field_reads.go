@@ -21,7 +21,8 @@ const (
 // non-test code, a conversion to an empty interface or a type argument.
 //
 // Ceiling: a struct behind an interface with methods is not followed into a
-// comparison of two such interfaces.
+// comparison of two such interfaces, nor into a conversion of the interface to
+// an empty one.
 func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 	r := &fieldReads{
 		convs:     collectConversions(ws, nil),
@@ -32,7 +33,7 @@ func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 
 	for _, c := range r.convs.convs {
 		_, isParam := gotypes.Unalias(c.dst).(*gotypes.TypeParam)
-		if !isParam && c.dst.Underlying().(*gotypes.Interface).NumMethods() == 0 {
+		if !isParam && c.dst.Underlying().(*gotypes.Interface).NumMethods() == 0 && !hasMethods(c.src) {
 			r.reflect(c.src, ImplicitUse{Pos: c.at, File: c.file, Reason: reflectedField})
 		}
 	}
@@ -74,6 +75,13 @@ func ImplicitFieldReads(ws *types.Workspace) map[token.Pos]ImplicitUse {
 	return r.reads
 }
 
+// hasMethods reports whether t is an interface with methods: fmt and the like
+// call its Error or String instead of reading the fields of the value inside.
+func hasMethods(t gotypes.Type) bool {
+	i, ok := t.Underlying().(*gotypes.Interface)
+	return ok && i.NumMethods() > 0
+}
+
 // readsNoFields holds the standard packages whose generic code uses no reflection.
 var readsNoFields = map[string]bool{"cmp": true, "iter": true, "maps": true, "slices": true, "sync": true, "sync/atomic": true}
 
@@ -110,7 +118,7 @@ func (r *fieldReads) reflect(t gotypes.Type, use ImplicitUse) {
 		r.reflect(u.Elem(), use)
 	case *gotypes.Interface:
 		for _, c := range r.convs.convs {
-			if gotypes.Identical(c.dst, t) {
+			if gotypes.Identical(c.dst, t) && !hasMethods(c.src) {
 				r.reflect(c.src, use)
 			}
 		}

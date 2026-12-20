@@ -729,10 +729,14 @@ func knownNameSource(ws *types.Workspace, name string, gone map[token.Pos]bool) 
 
 	var own []*gotypes.Package
 	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
-		if ws.Packages[key].TypesPkg != nil {
-			own = append(own, ws.Packages[key].TypesPkg)
-		}
+		own = append(own, ws.Packages[key].TypesPkg)
 	}
+
+	for _, key := range slices.Sorted(maps.Keys(ws.Packages)) {
+		own = append(own, ws.Packages[key].ExternalTestTypesPkg)
+	}
+
+	own = slices.DeleteFunc(own, func(p *gotypes.Package) bool { return p == nil })
 
 	imported := importedPackages(ws)
 	slices.SortFunc(imported, func(a, b *gotypes.Package) int { return cmp.Compare(a.Path(), b.Path()) })
@@ -743,7 +747,7 @@ func knownNameSource(ws *types.Workspace, name string, gone map[token.Pos]bool) 
 	for _, from := range []struct {
 		pkgs  []*gotypes.Package
 		label func(*gotypes.Package) string
-	}{{own, (*gotypes.Package).Name}, {public, (*gotypes.Package).Path}, {imported, (*gotypes.Package).Path}} {
+	}{{own, func(p *gotypes.Package) string { return strings.TrimSuffix(p.Name(), "_test") }}, {public, (*gotypes.Package).Path}, {imported, (*gotypes.Package).Path}} {
 		found := declaring(from.pkgs, from.label)
 		if found != "" {
 			return found
