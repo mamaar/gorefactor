@@ -3,6 +3,7 @@ package tests_test
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -646,4 +647,30 @@ func TestChangeSignature_RemoveParamPrunesImportSharedByTwoDroppedArgumentsInOne
 	assertFileContains(t, dir, "p/use.go", "f(\"a\") + f(\"b\")")
 	assertFileOmits(t, dir, "p/use.go", "\"strconv\"")
 	goVets(t, dir, "")
+}
+
+func TestChangeSignature_AffectedFilesAreSortedWhateverTheCallSiteOrder(t *testing.T) {
+	files := map[string]string{"p/f.go": "package p\n\nfunc f(a, b int) int { return a }\n"}
+	for _, n := range []string{"z", "m", "b", "k", "d", "a", "x", "q"} {
+		files["p/use_"+n+".go"] = "package p\n\nfunc Use_" + n + "() int { return f(1, 2) }\n"
+	}
+
+	dir := writeInlineWorkspace(t, files)
+	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
+
+	defer sess.Close()
+
+	out := callJSON(t, sess, "change_signature", map[string]any{
+		"function_name": "f", "source_file": "p/f.go", "subcommand": "remove_param",
+		"params": []map[string]any{param("b", "int")}, "dry_run": true,
+	})
+
+	var got []string
+	for _, f := range out["affected_files"].([]any) {
+		got = append(got, f.(string))
+	}
+
+	if !slices.IsSorted(got) || len(got) != 9 {
+		t.Errorf("affected_files = %v, want 9 sorted files", got)
+	}
 }

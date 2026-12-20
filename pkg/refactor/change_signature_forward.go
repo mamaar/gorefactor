@@ -374,10 +374,27 @@ func resultsText(results []Parameter) string {
 // forwardRefusal is the refusal of a `return f()` whose enclosing function
 // would have to lose the result too, which needs propagate.
 func forwardRefusal(site analysis.CallSite, decl *ast.FuncDecl) returnRefusal {
+	name := declLabel(decl)
+
 	return returnRefusal{
 		Pos:    site.Call.Pos(),
-		Reason: fmt.Sprintf("the call is returned by %s, so its results cannot be reduced unless %s loses the result too; set propagate to change %s as well", decl.Name.Name, decl.Name.Name, decl.Name.Name),
+		Reason: fmt.Sprintf("the call is returned by %s, so its results cannot be reduced unless %s loses the result too; set propagate to change %s as well", name, name, name),
 	}
+}
+
+// declLabel returns the name of decl as written in a call: M, T.M or (*T).M.
+func declLabel(decl *ast.FuncDecl) string {
+	recv := receiverTypeName(decl)
+	if recv == "" {
+		return decl.Name.Name
+	}
+
+	_, ptr := decl.Recv.List[0].Type.(*ast.StarExpr)
+	if ptr {
+		return "(*" + recv + ")." + decl.Name.Name
+	}
+
+	return recv + "." + decl.Name.Name
 }
 
 // checkForwardedType refuses the forward ret of a call to callee by w when the

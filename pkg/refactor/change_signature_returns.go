@@ -414,7 +414,7 @@ func (op *ChangeSignatureOperation) refuseUsedResultName(ws *pkgtypes.Workspace,
 		}
 
 		if retyped != nil && slices.Contains(retyped.Lhs, ast.Expr(id)) {
-			op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and this := would declare it with another type", d.Decl.Name.Name, result.Name()))
+			op.refuse(ws, id.Pos(), fmt.Sprintf("%s names the result being removed %s and %s", d.Decl.Name.Name, result.Name(), retypeReason(info, retyped, result)))
 
 			return true
 		}
@@ -844,7 +844,7 @@ func declaredResultFold(info *gotypes.Info, site analysis.CallSite, assign *ast.
 
 		assigned := returnRefusal{Pos: u.Pos, Reason: fmt.Sprintf("%s is assigned here, so it does not hold only the result being removed", obj.Name())}
 		if defines && !declares && w == next {
-			assigned.Reason = fmt.Sprintf("this := would declare %s with another type than the result being removed", obj.Name())
+			assigned.Reason = retypeReason(info, next, obj)
 		}
 
 		switch {
@@ -873,18 +873,30 @@ func isResultVar(obj gotypes.Object) bool {
 // defineKeepsType reports whether kill, a `:=` that will declare obj once the
 // call no longer does, gives it obj's type.
 func defineKeepsType(info *gotypes.Info, kill *ast.AssignStmt, obj gotypes.Object) bool {
+	t := definedType(info, kill, obj)
+	return t != nil && gotypes.Identical(t, obj.Type())
+}
+
+// definedType returns the type kill, a `:=`, gives obj, or nil when it cannot tell.
+func definedType(info *gotypes.Info, kill *ast.AssignStmt, obj gotypes.Object) gotypes.Type {
 	for i, lhs := range kill.Lhs {
 		id, ok := lhs.(*ast.Ident)
-		if !ok || info.ObjectOf(id) != obj {
-			continue
+		if ok && info.ObjectOf(id) == obj {
+			return declaredType(info, kill, i, obj.Pkg())
 		}
-
-		t := declaredType(info, kill, i, obj.Pkg())
-
-		return t != nil && gotypes.Identical(t, obj.Type())
 	}
 
-	return false
+	return nil
+}
+
+// retypeReason says why kill, a `:=` that would declare obj with a type other
+// than the result being removed, is refused.
+func retypeReason(info *gotypes.Info, kill *ast.AssignStmt, obj gotypes.Object) string {
+	if definedType(info, kill, obj) == nil {
+		return fmt.Sprintf("the type of the right side of this := that would declare %s is unknown, so it cannot be told to have the type of the result being removed", obj.Name())
+	}
+
+	return fmt.Sprintf("this := would declare %s with another type than the result being removed", obj.Name())
 }
 
 // declaredType returns the type kill gives its i-th variable when it declares

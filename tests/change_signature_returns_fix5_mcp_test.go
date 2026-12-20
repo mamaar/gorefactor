@@ -92,6 +92,25 @@ func TestChangeSignature_RemoveReturnRefusesAColonEqualsThatGivesTheResultAnothe
 	})
 }
 
+func TestChangeSignature_RemoveReturnSaysWhenTheTypeOfAColonEqualsIsUnknown(t *testing.T) {
+	t.Run("a named result", func(t *testing.T) {
+		files := map[string]string{"p/f.go": "package p\n\nfunc f() (s string, ok bool) {\n\tv, ok := missing.Get()\n\tprintln(v, ok)\n\treturn s, false\n}\n"}
+
+		dir, isErr, msg := removeOf(t, files, "f", "p/f.go", "string")
+		wantRefusedUnchanged(t, files, dir, isErr, msg, "f.go:", "is unknown")
+	})
+
+	t.Run("a forwarder's variable", func(t *testing.T) {
+		files := map[string]string{
+			"p/f.go": "package p\n\nfunc f() (int, error) { return 1, nil }\n",
+			"p/w.go": "package p\n\nfunc W() int {\n\tx, err := f()\n\tif err != nil {\n\t\treturn 0\n\t}\n\ty, err := missing.Get()\n\tprintln(x, y, err == nil)\n\treturn x\n}\n",
+		}
+
+		dir, isErr, msg := removeOf(t, files, "f", "p/f.go", "int")
+		wantRefusedUnchanged(t, files, dir, isErr, msg, "w.go:", "is unknown")
+	})
+}
+
 func TestAlwaysNilErrors_ConfirmingAcrossConfigurationsListsNoCheckedFileAsUncovered(t *testing.T) {
 	files := map[string]string{
 		"p/f.go":   tagged("tagx", "func f() (int, error) { return 1, nil }\n\nfunc W() (int, error) { return f() }\n"),

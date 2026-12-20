@@ -296,3 +296,29 @@ func TestChangeSignature_RemoveReturnPropagatesToForwardersInOtherPackagesAndTes
 	assertFileOmits(t, dir, "q/w_test.go", "err")
 	goVets(t, dir, "")
 }
+
+func TestChangeSignature_ForwardRefusalNamesAMethodWithItsReceiver(t *testing.T) {
+	for _, tc := range []struct{ name, recv, want string }{
+		{"pointer receiver", "*W", "(*W).M"},
+		{"value receiver", "W", "W.M"},
+		{"function", "", " M "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decl := "func M() (int, error) { return f() }\n"
+			if tc.recv != "" {
+				decl = "type W struct{}\n\nfunc (w " + tc.recv + ") M() (int, error) { return f() }\n"
+			}
+
+			files := map[string]string{"p/f.go": fwdF, "p/w.go": "package p\n\n" + decl}
+
+			dir, isErr, msg := removeFwd(t, files, false)
+			if !isErr || !strings.Contains(msg, "returned by "+strings.TrimSpace(tc.want)+",") {
+				t.Errorf("want a refusal saying the call is returned by %s, got IsError=%v %q", tc.want, isErr, msg)
+			}
+
+			for name, content := range files {
+				assertFileUnchanged(t, dir, name, content)
+			}
+		})
+	}
+}

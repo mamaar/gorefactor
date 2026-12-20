@@ -88,7 +88,6 @@ func (op *ChangeSignatureOperation) planGroup(ws *pkgtypes.Workspace, idx *analy
 		}
 	}
 
-	slices.Sort(plan.AffectedFiles)
 	op.recordAltered(d.Pkg, receiverTypeName(d.Decl), d.Decl.Name.Name, d.File.Path)
 	op.buildImpactAnalysis(ws, plan, d.Decl, len(sites))
 

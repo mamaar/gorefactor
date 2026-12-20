@@ -757,6 +757,8 @@ func (op *ChangeSignatureOperation) buildImpactAnalysis(
 	ws *pkgtypes.Workspace, plan *pkgtypes.RefactoringPlan,
 	primaryFuncDecl *ast.FuncDecl, callSiteCount int,
 ) {
+	slices.Sort(plan.AffectedFiles)
+
 	if primaryFuncDecl != nil {
 		plan.Impact = &pkgtypes.ImpactAnalysis{
 			AffectedFiles:    plan.AffectedFiles,
