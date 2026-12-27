@@ -228,3 +228,31 @@ func TestCallHierarchy_ANameOfSeveralFunctionsIsRefusedWithTheirPlaces(t *testin
 		}
 	}
 }
+
+func TestCallHierarchy_SaysWhereCallsThroughOutsideInterfacesCount(t *testing.T) {
+	files := map[string]string{
+		"p/p.go": "package p\n\nimport \"io\"\n\ntype W struct{}\n\nfunc (W) Write([]byte) (int, error) { return 0, nil }\n\nfunc Here(w io.Writer) { w.Write(nil) }\n",
+		"q/q.go": "package q\n\nimport \"io\"\n\nfunc There(w io.Writer) { w.Write(nil) }\n",
+	}
+
+	got, errMsg := callHierarchy(t, files, map[string]any{"symbol": "W.Write", "direction": "incoming"})
+	if errMsg != "" || !slices.Equal(got, []string{"example.com/ch/p Here at 9"}) {
+		t.Errorf("incoming = %q %s, want Here only", got, errMsg)
+	}
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), writeInlineWorkspace(t, files))
+	defer sess.Close()
+
+	tools, err := sess.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const limit = "outside the workspace, such as io.Writer or error, count only in the method's own package"
+
+	for _, tool := range tools.Tools {
+		if tool.Name == "call_hierarchy" && !strings.Contains(tool.Description, limit) {
+			t.Errorf("the description does not say that calls through interfaces %s", limit)
+		}
+	}
+}

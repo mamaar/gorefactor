@@ -61,7 +61,7 @@ func registerCallHierarchy(s *mcpsdk.Server, state *MCPServer) {
 		Name: "call_hierarchy",
 		Description: "List who calls a function or method (`direction` incoming) or what it calls (outgoing), following the calls `depth` levels deep, under every build configuration. " +
 			"Calls inside closures belong to the enclosing declaration, and a package-level variable initializer that calls is listed as `init`. " +
-			"Incoming calls of a method include those through an interface it satisfies; an outgoing call through an interface is one of the interface method. " +
+			"Incoming calls of a method include those through an interface it satisfies, but those through an interface declared outside the workspace, such as io.Writer or error, count only in the method's own package; an outgoing call through an interface is one of the interface method. " +
 			"Uses that are no calls, such as function values, are not listed. Callers in dependencies are not searched, and calls made by them are not followed. " +
 			"A function listed before is marked `repeated` and not expanded again. " +
 			"A `symbol` that names several functions is refused with their places: narrow it with `package`, Type.Method, or `file` and `line`.",
