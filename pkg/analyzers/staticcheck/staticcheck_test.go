@@ -24,3 +24,7 @@ func TestAnalyzers(t *testing.T) {
 func TestPackageAndItsExternalTestsMayUseWhatItDeprecates(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), staticcheck.SA1019, "own")
 }
+
+func TestJSONsOwnPackageMayTryAnyTag(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), staticcheck.SA5008, "encoding/json/own")
+}

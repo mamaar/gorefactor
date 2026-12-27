@@ -1,6 +1,9 @@
 package a
 
-import "encoding/xml"
+import (
+	"encoding/json"
+	"encoding/xml"
+)
 
 type S struct{}
 
@@ -39,3 +42,6 @@ type x struct {
 	N       int      `xml:",cdata"`
 	O       int      `xml:"ns o"`
 }
+
+// The other package's tags are tried in its own tests.
+var _ = json.Valid

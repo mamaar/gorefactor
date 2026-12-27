@@ -20,6 +20,9 @@ func f(u uint, b byte, s small, i8 int8, i32 int32, i int, i64 int64, p uintptr)
 	_ = i8 < math.MinInt8    // want `no value of type int8 is less than math.MinInt8`
 	_ = i32 > math.MaxInt32  // want `no value of type int32 is greater than math.MaxInt32`
 	_ = i64 >= math.MinInt64 // want `every value of type int64 is >= math.MinInt64`
+	_ = i32 > 2147483647     // want `no value of type int32 is greater than math.MaxInt32`
+	_ = b <= 0xff            // want `every value of type byte is <= math.MaxUint8`
+	_ = 0xff <= b
 	_ = u <= 0
 	_ = u > 0
 	_ = u == 0

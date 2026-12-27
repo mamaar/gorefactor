@@ -55,3 +55,15 @@ const (
 	r, u t = 1, 2
 	v      = 3
 )
+
+const (
+	s1 t = -1 // want `only the first constant in this group has an explicit type`
+	s2   = 0
+)
+
+const (
+	u1 uint16 = 0x7
+	// The masks.
+	u2 = 0x01
+	u3 = 0x18
+)

@@ -70,7 +70,8 @@ func structTags(pass *analysis.Pass, n ast.Node) {
 		}
 
 		tag := reflect.StructTag(value)
-		if json, ok := tag.Lookup("json"); ok {
+		// encoding/json and its tests try what they refuse.
+		if json, ok := tag.Lookup("json"); ok && !strings.HasPrefix(pass.Pkg.Path(), "encoding/json") {
 			jsonTag(pass, field, json)
 		}
 
@@ -193,12 +194,7 @@ func untypedConstants(pass *analysis.Pass, n ast.Node) {
 	for _, spec := range decl.Specs {
 		value := spec.(*ast.ValueSpec)
 
-		start := value.Pos()
-		if value.Doc != nil {
-			start = value.Doc.Pos()
-		}
-
-		if len(run) > 0 && line(start) > line(run[len(run)-1].End())+1 {
+		if len(run) > 0 && line(value.Pos()) > line(run[len(run)-1].End())+1 {
 			check()
 			run = nil
 		}
@@ -219,7 +215,12 @@ func typedThenLiterals(run []*ast.ValueSpec) bool {
 			return false
 		}
 
-		lit, ok := spec.Values[0].(*ast.BasicLit)
+		value := spec.Values[0]
+		if negated, isNegated := value.(*ast.UnaryExpr); isNegated && negated.Op == token.SUB {
+			value = negated.X
+		}
+
+		lit, ok := value.(*ast.BasicLit)
 		if !ok || i > 0 && lit.Kind != kind {
 			return false
 		}

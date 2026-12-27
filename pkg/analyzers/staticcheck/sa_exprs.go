@@ -120,6 +120,24 @@ func extreme(name string, kind types.BasicKind) (value constant.Value, smallest 
 	return nil, false
 }
 
+// literalExtreme returns the constant of package math, or 0, if v written as a
+// number is an end of the range of the type.
+func literalExtreme(v constant.Value, basic *types.Basic) (name string, value constant.Value, smallest bool) {
+	v = constant.ToInt(v)
+	if basic.Info()&types.IsUnsigned != 0 && constant.Sign(v) == 0 {
+		return "0", v, true
+	}
+
+	for _, size := range []string{"Int8", "Int16", "Int32", "Int64", "Uint8", "Uint16", "Uint32", "Uint64"} {
+		name = "math.Max" + size
+		if largest, _ := extreme(name, basic.Kind()); largest != nil && constant.Compare(largest, token.EQL, v) {
+			return name, largest, false
+		}
+	}
+
+	return "", nil, false
+}
+
 func outOfRange(pass *analysis.Pass, n ast.Node) {
 	b, ok := n.(*ast.BinaryExpr)
 	if !ok {
@@ -141,10 +159,8 @@ func outOfRange(pass *analysis.Pass, n ast.Node) {
 	name := qualified(pass, bound)
 	value, smallest := extreme(name, basic.Kind())
 
-	if lit, ok := ast.Unparen(bound).(*ast.BasicLit); ok && basic.Info()&types.IsUnsigned != 0 {
-		if n, ok := intConstant(pass, lit); ok && n == 0 {
-			name, value, smallest = "0", constant.MakeInt64(0), true
-		}
+	if _, ok := ast.Unparen(bound).(*ast.BasicLit); ok {
+		name, value, smallest = literalExtreme(pass.TypesInfo.Types[bound].Value, basic)
 	}
 
 	if value == nil || !constant.Compare(value, token.EQL, constant.ToInt(pass.TypesInfo.Types[bound].Value)) {
@@ -406,25 +422,21 @@ func isFloat(t types.Type) bool {
 	return ok && basic.Info()&types.IsFloat != 0
 }
 
+// negativeZero reports -0.0 and the negated conversion of 0 to a float. Other
+// spellings, such as -0 in a table of values, are left alone.
 func negativeZero(pass *analysis.Pass, n ast.Node) {
 	u, ok := n.(*ast.UnaryExpr)
-	if !ok || u.Op != token.SUB {
+	if !ok || u.Op != token.SUB || !isFloat(pass.TypesInfo.TypeOf(u)) {
 		return
 	}
 
-	// The operand may be a literal or a conversion of one.
-	operand := ast.Unparen(u.X)
-	if conversion, ok := operand.(*ast.CallExpr); ok && len(conversion.Args) == 1 && pass.TypesInfo.Types[conversion.Fun].IsType() {
-		operand = ast.Unparen(conversion.Args[0])
+	operand, converted := ast.Unparen(u.X), false
+	if c, ok := operand.(*ast.CallExpr); ok && len(c.Args) == 1 && pass.TypesInfo.Types[c.Fun].IsType() {
+		operand, converted = ast.Unparen(c.Args[0]), true
 	}
 
 	lit, ok := operand.(*ast.BasicLit)
-	if !ok || lit.Kind != token.INT && lit.Kind != token.FLOAT || constant.Sign(constant.MakeFromLiteral(lit.Value, lit.Kind, 0)) != 0 {
-		return
-	}
-
-	t := pass.TypesInfo.TypeOf(u)
-	if isFloat(t) {
+	if ok && (lit.Value == "0.0" || lit.Value == "0." || converted && lit.Value == "0") {
 		pass.Reportf(u.Pos(), "in Go, constants cannot express negative zero; use math.Copysign(0, -1)")
 	}
 }
@@ -435,7 +447,8 @@ func remainderOfOne(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	if y, ok := intConstant(pass, b.Y); ok && y == 1 {
+	// A named 1 is a size that happens to be 1.
+	if y, ok := ast.Unparen(b.Y).(*ast.BasicLit); ok && y.Value == "1" {
 		pass.Reportf(b.Pos(), "x %% 1 is always zero")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // The SA checks of code that has no effect, as far as the order of the
@@ -351,10 +352,8 @@ func discardedResult(pass *analysis.Pass, n ast.Node) {
 		}
 
 		if call != nil && pureFunctions[callee(pass, call)] {
-			sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if ok {
-				pass.Reportf(call.Pos(), "%s doesn't have side effects and its return value is ignored", sel.Sel.Name)
-			}
+			pass.Reportf(call.Pos(), "%s doesn't have side effects and its return value is ignored",
+				typeutil.Callee(pass.TypesInfo, call).Name())
 		}
 
 		return true
