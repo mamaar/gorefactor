@@ -10,7 +10,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/nolintlint"
 )
 
-var linters = slices.Concat(all.Analyzers, all.Standard, all.Modernize)
+var linters = slices.Concat(all.Analyzers, all.Standard, all.Modernize, all.Linters)
 
 // Analyzers is every linter, and nolintlint to judge directives by them.
 var Analyzers = append(slices.Clone(linters), nolintlint.New(linters))

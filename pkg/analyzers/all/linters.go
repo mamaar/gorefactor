@@ -1,0 +1,14 @@
+package all
+
+import (
+	"slices"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/copyloopvar"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
+)
+
+// Linters holds the checks that golangci-lint knows by these names, each of
+// which a nolint directive can name.
+var Linters = slices.Concat(
+	suppress.Group("copyloopvar", copyloopvar.Analyzer),
+)
