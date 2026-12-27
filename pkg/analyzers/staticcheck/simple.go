@@ -341,8 +341,15 @@ func printedSprintf(pass *analysis.Pass, n ast.Node) {
 
 	// The formatting sibling of Println is Printf.
 	fun := types.ExprString(call.Fun)
-	pass.Reportf(call.Pos(), "should use %sf(...) instead of %s(fmt.Sprintf(...))",
-		strings.TrimSuffix(fun, "ln"), fun)
+	note := ""
+
+	// log's formatting functions add the newline, fmt's do not.
+	if name == "fmt.Println" || name == "fmt.Fprintln" {
+		note = ", and end the format with a newline"
+	}
+
+	pass.Reportf(call.Pos(), "should use %sf(...) instead of %s(fmt.Sprintf(...))%s",
+		strings.TrimSuffix(fun, "ln"), fun, note)
 }
 
 func loneSprint(pass *analysis.Pass, n ast.Node) {
