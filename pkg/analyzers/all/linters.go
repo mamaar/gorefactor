@@ -7,6 +7,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/durationcheck"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errcheck"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errorlint"
+	"github.com/mamaar/gorefactor/pkg/analyzers/ineffassign"
 	"github.com/mamaar/gorefactor/pkg/analyzers/intrange"
 	"github.com/mamaar/gorefactor/pkg/analyzers/makezero"
 	"github.com/mamaar/gorefactor/pkg/analyzers/mirror"
@@ -22,6 +23,7 @@ var Linters = slices.Concat(
 	suppress.Group("errcheck", errcheck.Analyzer),
 	suppress.Group("errorlint", errorlint.Analyzer),
 	suppress.Group("intrange", intrange.Analyzer),
+	suppress.Group("ineffassign", ineffassign.Analyzer),
 	suppress.Group("makezero", makezero.Analyzer),
 	suppress.Group("mirror", mirror.Analyzer),
 	suppress.Group("predeclared", predeclared.Analyzer),
