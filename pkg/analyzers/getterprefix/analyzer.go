@@ -19,13 +19,15 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "getterprefix",
 	Doc:      "detects getters named GetX instead of X",
-	Requires: []*analysis.Analyzer{suppress.Analyzer},
+	Requires: []*analysis.Analyzer{suppress.Analyzer, signatures.Analyzer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	own := pass.ResultOf[signatures.Analyzer].(signatures.Own)
+
 	for _, file := range pass.Files {
-		for _, d := range signatures.Own(pass, file) {
+		for _, d := range own[file] {
 			if d.Owner != nil {
 				checkGetter(pass, d)
 			}

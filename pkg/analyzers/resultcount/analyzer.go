@@ -20,14 +20,16 @@ func NewAnalyzer(limit int) *analysis.Analyzer {
 	a := &analysis.Analyzer{
 		Name:     "resultcount",
 		Doc:      "detects functions with too many results",
-		Requires: []*analysis.Analyzer{suppress.Analyzer},
+		Requires: []*analysis.Analyzer{suppress.Analyzer, signatures.Analyzer},
 	}
 
 	a.Flags.IntVar(&limit, "max", limit, "report functions with more results than this")
 
 	a.Run = func(pass *analysis.Pass) (any, error) {
+		own := pass.ResultOf[signatures.Analyzer].(signatures.Own)
+
 		for _, file := range pass.Files {
-			for _, d := range signatures.Own(pass, file) {
+			for _, d := range own[file] {
 				n := d.Func.Signature().Results().Len()
 				if n > limit && !suppress.At(pass, d.Name.Pos()) {
 					pass.ReportRangef(d.Name, "%s has %d results, more than %d: return a struct", d, n, limit)
