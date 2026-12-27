@@ -1,5 +1,7 @@
 package a
 
+import "testing"
+
 type state struct {
 	n     int
 	items []int
@@ -278,5 +280,24 @@ func steady(q *queue, v queue, m map[int]int, n int, s []int) {
 		use(i)
 	}
 	for i := 0; i < width; i++ { // want `range over an integer`
+	}
+}
+
+// Slicing what is no array takes no address, and only the testing package sets N.
+func unchanged(b *testing.B, s []int, str string) {
+	for i := 0; i < len(s); i++ { // want `range over an integer`
+		use(s[:i])
+	}
+	for i := 0; i < len(str); i++ { // want `range over an integer`
+		use(str[i:])
+	}
+	for i := 0; i < b.N; i++ { // want `range over an integer`
+		use(i)
+	}
+
+	var ar [3]int
+	view := ar[:]
+	for i := 0; i < ar[0]; i++ {
+		use(view)
 	}
 }

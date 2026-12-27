@@ -38,6 +38,10 @@ func steady(info *types.Info, decl ast.Decl, loop *ast.ForStmt, bound ast.Expr) 
 			v, ok := info.Uses[e].(*types.Var)
 			shared = shared || ok && !v.IsField() && !s.private(v)
 		case *ast.SelectorExpr:
+			if isBenchmarkN(info, e) {
+				return false
+			}
+
 			sel := info.Selections[e]
 			shared = shared || sel != nil && sel.Indirect()
 		case *ast.StarExpr:
@@ -51,6 +55,15 @@ func steady(info *types.Info, decl ast.Decl, loop *ast.ForStmt, bound ast.Expr) 
 	})
 
 	return fixed && (!shared || s.inert(loop.Body))
+}
+
+// isBenchmarkN reports whether sel is the N of a testing.B, which no benchmark
+// sets.
+func isBenchmarkN(info *types.Info, sel *ast.SelectorExpr) bool {
+	s := info.Selections[sel]
+
+	return s != nil && s.Kind() == types.FieldVal && sel.Sel.Name == "N" &&
+		types.TypeString(s.Recv(), nil) == "*testing.B"
 }
 
 // pure reports whether call is a conversion or a builtin that changes nothing.
@@ -97,7 +110,10 @@ func newStorage(info *types.Info, decl ast.Decl, loop *ast.ForStmt) *storage {
 				escape(e.X)
 			}
 		case *ast.SliceExpr:
-			escape(e.X)
+			// Only a slice of an array shares the variable's memory.
+			if _, array := info.TypeOf(e.X).Underlying().(*types.Array); array {
+				escape(e.X)
+			}
 		case *ast.SelectorExpr:
 			if typeinfo.TakesAddress(info, e) {
 				escape(e.X)
