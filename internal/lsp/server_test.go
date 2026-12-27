@@ -319,3 +319,18 @@ func TestServe_EndsWhenTheClientGoes(t *testing.T) {
 		t.Errorf("Serve = %v", err)
 	}
 }
+
+func TestServe_ADiscardingBlankNamesNothing(t *testing.T) {
+	root, path := writeModule(t, "package a\n\nfunc f(b int) {\n\t_, b = 1, 2\n\t_ = b\n}\n")
+	c := connect(t)
+	c.start(t, root)
+
+	for _, blank := range []position{{3, 1}, {4, 1}} {
+		for _, method := range []string{"textDocument/definition", "textDocument/references"} {
+			got := decoded(t, c.ask(t, method, at(path, blank.Line, blank.Character)))
+			if len(got) != 0 {
+				t.Errorf("%s at %+v = %+v", method, blank, got)
+			}
+		}
+	}
+}

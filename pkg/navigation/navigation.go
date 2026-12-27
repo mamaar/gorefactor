@@ -423,7 +423,7 @@ func (s *source) span(node ast.Node) Location {
 // go/types has no object for it, but declares one at its position in each clause.
 func (s *source) typeSwitchVar(id *ast.Ident) (Location, error) {
 	_, defines := s.info.Defs[id]
-	if !defines {
+	if !defines || id.Name == "_" {
 		return Location{}, ErrNoIdentifier
 	}
 
