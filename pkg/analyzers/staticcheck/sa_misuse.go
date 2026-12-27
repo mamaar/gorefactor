@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typesize"
 )
 
 // The SA checks of calls and values whose types show that they are misused.
@@ -322,8 +324,13 @@ func unalignedAtomic(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 		return
 	}
 
-	fields := slices.Collect(s.Fields())
-	if pass.TypesSizes.Offsetsof(fields)[selection.Index()[0]]%8 != 0 {
+	// The offset depends on the fields up to this one.
+	fields := slices.Collect(s.Fields())[:selection.Index()[0]+1]
+	if slices.ContainsFunc(fields, func(f *types.Var) bool { return !typesize.Known(f.Type()) }) {
+		return
+	}
+
+	if pass.TypesSizes.Offsetsof(fields)[len(fields)-1]%8 != 0 {
 		pass.Reportf(call.Args[0].Pos(), "address of non 64-bit aligned field %s passed to sync/atomic.%s", sel.Sel.Name, name)
 	}
 }

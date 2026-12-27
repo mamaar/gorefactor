@@ -458,3 +458,16 @@ func sameLine(n int) {
 	x := n // want `write-only variable x: delete`
 	x = 1; x++
 }
+
+type generic[K comparable, V any] struct {
+	key   K
+	value V
+}
+
+// The elements have no size until the function is instantiated.
+func sizedByTypeParameter[K comparable, V any](m map[K]V) {
+	entries := make([]generic[K, V], 0, len(m)) // want `write-only variable entries, not fixable: makes a value of a size that may panic`
+	for k, v := range m {
+		entries = append(entries, generic[K, V]{k, v})
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typesize"
 )
 
 // exprReason returns why evaluating exprs could be observed, or "" when
@@ -123,7 +125,7 @@ func (s *scan) makeReason(call *ast.CallExpr) string {
 		return panics
 	}
 
-	if s.pass.TypesSizes.Sizeof(sl.Elem()) > 1<<16 {
+	if !typesize.Known(sl.Elem()) || s.pass.TypesSizes.Sizeof(sl.Elem()) > 1<<16 {
 		return panics
 	}
 
