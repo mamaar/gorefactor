@@ -101,7 +101,13 @@ func (c checker) text(n ast.Node) string {
 	return b.String()
 }
 
+// same reports whether a and b print alike. Expressions longer than 1000 bytes
+// count as different: printing each operand of a long chain is cubic.
 func (c checker) same(a, b ast.Node) bool {
+	if _, expr := a.(ast.Expr); expr && a.End()-a.Pos() > 1000 {
+		return false
+	}
+
 	return c.text(a) == c.text(b)
 }
 
