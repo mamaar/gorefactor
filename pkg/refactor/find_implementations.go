@@ -178,8 +178,10 @@ func (r *implementationsRun) lookup(ws *types.Workspace) (*gotypes.Named, string
 		return namedIn(ws.Packages[path], r.typeName), path, nil
 	}
 	// By declared type, as a type and its aliases are one. The package that
-	// declares it is preferred.
-	found := make(map[analysis.ObjectID]string)
+	// declares it is preferred, and a name that declares a type goes before one
+	// that is only an alias.
+	declared := make(map[analysis.ObjectID]string)
+	aliased := make(map[analysis.ObjectID]string)
 
 	for _, path := range slices.Sorted(maps.Keys(ws.Packages)) {
 		if r.pkgPath != "" && path != r.pkgPath {
@@ -191,6 +193,11 @@ func (r *implementationsRun) lookup(ws *types.Workspace) (*gotypes.Named, string
 			continue
 		}
 
+		found := declared
+		if ws.Packages[path].TypesPkg.Scope().Lookup(r.typeName).(*gotypes.TypeName).IsAlias() {
+			found = aliased
+		}
+
 		id := analysis.ObjectIDOf(named.Obj())
 		declares := named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == ws.Packages[path].ImportPath
 
@@ -199,7 +206,11 @@ func (r *implementationsRun) lookup(ws *types.Workspace) (*gotypes.Named, string
 		}
 	}
 
-	paths := slices.Sorted(maps.Values(found))
+	if len(declared) == 0 {
+		declared = aliased
+	}
+
+	paths := slices.Sorted(maps.Values(declared))
 
 	switch len(paths) {
 	case 0:
