@@ -215,6 +215,7 @@ func onlyAppended(pass *analysis.Pass, body *ast.BlockStmt, v types.Object) []*a
 
 			if first, ok := call.Args[0].(*ast.Ident); ok && pass.TypesInfo.Uses[first] == v {
 				expected[lhs], expected[first] = true, true
+
 				appends = append(appends, call)
 			}
 		case *ast.Ident:
