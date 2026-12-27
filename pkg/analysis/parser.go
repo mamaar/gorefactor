@@ -865,6 +865,7 @@ func (p *GoParser) checkSheddingTests(ws *types.Workspace, pkg *types.Package, b
 
 		errs := &typeErrors{}
 		res.pkg, res.info, res.err = p.checkFiles(ws, pkg, files, errs)
+
 		if pass == 0 {
 			res.all = errs.errs
 		}
