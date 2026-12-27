@@ -10,6 +10,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/intrange"
 	"github.com/mamaar/gorefactor/pkg/analyzers/makezero"
 	"github.com/mamaar/gorefactor/pkg/analyzers/mirror"
+	"github.com/mamaar/gorefactor/pkg/analyzers/predeclared"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
@@ -23,4 +24,5 @@ var Linters = slices.Concat(
 	suppress.Group("intrange", intrange.Analyzer),
 	suppress.Group("makezero", makezero.Analyzer),
 	suppress.Group("mirror", mirror.Analyzer),
+	suppress.Group("predeclared", predeclared.Analyzer),
 )
