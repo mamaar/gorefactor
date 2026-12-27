@@ -29,18 +29,20 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch loop := n.(type) {
-			case *ast.ForStmt:
-				if counts(pass.TypesInfo, loop) {
-					pass.Reportf(loop.Pos(), "loop can range over an integer")
+		for _, decl := range file.Decls {
+			ast.Inspect(decl, func(n ast.Node) bool {
+				switch loop := n.(type) {
+				case *ast.ForStmt:
+					if counts(pass.TypesInfo, loop) && !leavesValue(pass, decl, loop) {
+						pass.Reportf(loop.Pos(), "loop can range over an integer")
+					}
+				case *ast.RangeStmt:
+					checkLength(pass, loop)
 				}
-			case *ast.RangeStmt:
-				checkLength(pass, loop)
-			}
 
-			return true
-		})
+				return true
+			})
+		}
 	}
 
 	return nil, nil //nolint:nilnil // an analyzer without a result
@@ -92,6 +94,95 @@ func counts(info *types.Info, loop *ast.ForStmt) bool {
 	read[place(info, i)] = true
 
 	return !writes(info, loop.Body, read)
+}
+
+// leavesValue reports whether something may see the value that loop, one that
+// counts, leaves in a variable it did not declare. range would leave another.
+func leavesValue(pass *analysis.Pass, decl ast.Decl, loop *ast.ForStmt) bool {
+	init := loop.Init.(*ast.AssignStmt)
+	if init.Tok == token.DEFINE {
+		return false
+	}
+
+	info := pass.TypesInfo
+	obj := info.ObjectOf(init.Lhs[0].(*ast.Ident))
+
+	if obj.Parent() == pass.Pkg.Scope() || isResult(info, decl, obj) {
+		return true
+	}
+
+	isObj := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+
+		return ok && info.Uses[id] == obj
+	}
+
+	mentions := func(e ast.Expr) bool {
+		found := false
+
+		ast.Inspect(e, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			found = found || ok && info.Uses[id] == obj
+
+			return !found
+		})
+
+		return found
+	}
+
+	// Uses in a loop that starts by assigning obj, and writes to it, see nothing
+	// that an earlier loop left there. A loop around this one is run again.
+	harmless := make(map[ast.Node]bool)
+	seen := false
+
+	ast.Inspect(decl, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.ForStmt:
+			a, ok := s.Init.(*ast.AssignStmt)
+			if ok && slices.ContainsFunc(a.Lhs, isObj) && !slices.ContainsFunc(a.Rhs, mentions) &&
+				(s == loop || loop.Pos() < s.Pos() || s.End() < loop.Pos()) {
+				ast.Inspect(s, func(n ast.Node) bool {
+					harmless[n] = true
+
+					return true
+				})
+			}
+		case *ast.AssignStmt:
+			if s.Tok == token.ASSIGN {
+				for _, lhs := range s.Lhs {
+					harmless[lhs] = true
+				}
+			}
+		case *ast.FuncLit:
+			// A closure may run at any time.
+			seen = seen || mentions(s)
+		case *ast.Ident:
+			seen = seen || info.Uses[s] == obj && !harmless[s]
+		}
+
+		return !seen
+	})
+
+	return seen
+}
+
+// isResult reports whether obj is a named result of a function in decl.
+func isResult(info *types.Info, decl ast.Decl, obj types.Object) bool {
+	found := false
+
+	ast.Inspect(decl, func(n ast.Node) bool {
+		if fn, ok := n.(*ast.FuncType); ok && fn.Results != nil {
+			for _, field := range fn.Results.List {
+				found = found || slices.ContainsFunc(field.Names, func(id *ast.Ident) bool {
+					return info.Defs[id] == obj
+				})
+			}
+		}
+
+		return !found
+	})
+
+	return found
 }
 
 // isLiteralZero reports whether e is 0, or a conversion of it. A named constant

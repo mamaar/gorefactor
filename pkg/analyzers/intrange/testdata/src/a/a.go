@@ -118,3 +118,56 @@ func lengths(s []int, ar [3]int, str string, st state, m map[int]int) {
 		use(i)
 	}
 }
+
+var global int
+
+// range would leave the last value in j, not the bound.
+func leftOver(n int, c bool) (result int) {
+	var a, b, d, e, f int
+	for a = 0; a < n; a++ {
+	}
+	use(a)
+
+	for c {
+		use(b)
+		for b = 0; b < n; b++ {
+		}
+	}
+
+	p := &d
+	for d = 0; d < n; d++ {
+	}
+	use(p)
+
+	read := func() { use(e) }
+	for e = 0; e < n; e++ {
+		read()
+	}
+
+	for f = 0; f < n; f++ {
+		defer func() { use(f) }()
+	}
+
+	for global = 0; global < n; global++ {
+	}
+
+	for result = 0; result < n; result++ {
+	}
+
+	return
+}
+
+func overwritten(n int) {
+	var j int
+
+	for j = 0; j < n; j++ { // want `range over an integer`
+		use(j)
+	}
+	j = 1
+	for j = 0; j < n; j++ { // want `range over an integer`
+		use(j)
+	}
+	for j = 1; j < n; j++ {
+		use(j)
+	}
+}
