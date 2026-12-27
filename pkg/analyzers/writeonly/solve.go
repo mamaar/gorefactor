@@ -152,7 +152,7 @@ func (g *goneSet) stmt(st ast.Stmt) bool {
 		return v
 	}
 
-	v := false
+	var v bool
 
 	switch st := st.(type) {
 	case *ast.IfStmt:

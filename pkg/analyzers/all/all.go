@@ -1,4 +1,4 @@
-// Package all lists every linter gorefactor ships.
+// Package all lists gorefactor's own analyzers and those of golang.org/x/tools.
 package all
 
 import (
@@ -31,8 +31,8 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/writeonly"
 )
 
-// Analyzers is the list that the MCP server and gorefactor-lint run, and the
-// golangci-lint plugin without those that require module.Analyzer.
+// Analyzers is gorefactor's own. The golangci-lint plugin runs them without those
+// that require module.Analyzer; package suite adds the others gorefactor-lint runs.
 var Analyzers = []*analysis.Analyzer{
 	adjacentliterals.Analyzer,
 	booleanbranch.Analyzer,

@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -40,6 +42,27 @@ func WithModule(m *module.Module) Option {
 	return func(rs *runState) { rs.module = m }
 }
 
+// Shared holds what runs over the same unchanged workspace have in common: the
+// results and facts of the analyzers that others require.
+type Shared struct {
+	// facts holds object facts exported so far, so a package sees the facts
+	// of the workspace packages it imports.
+	facts map[factKey]analysis.Fact
+	// results caches required analyzers' results, one computation per unit.
+	results map[resultKey]any
+}
+
+// NewShared returns an empty Shared.
+func NewShared() *Shared {
+	return &Shared{facts: make(map[factKey]analysis.Fact), results: make(map[resultKey]any)}
+}
+
+// WithShared lets a run reuse and extend s. Runs that share must not overlap,
+// and s keeps every syntax tree index alive: use one per batch of runs.
+func WithShared(s *Shared) Option {
+	return func(rs *runState) { rs.Shared = s }
+}
+
 // Run executes an analyzer against workspace packages and returns its typed result
 // plus any diagnostics reported. If pkgFilter is non-empty, only the matching
 // package is reported on, and it is an error if there is none; otherwise all
@@ -69,18 +92,14 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 		})
 	}
 
-	rs := &runState{
-		ws:      ws,
-		facts:   make(map[factKey]analysis.Fact),
-		results: make(map[resultKey]any),
-	}
+	rs := &runState{ws: ws, Shared: NewShared()}
 	for _, opt := range opts {
 		opt(rs)
 	}
 
 	combined := &RunResult{}
 
-	for _, pkg := range dependenciesFirst(ws, packages, pkgFilter != "" && usesFacts(a)) {
+	for _, pkg := range dependenciesFirst(ws, packages, pkgFilter != "" && UsesFacts(a)) {
 		reported := slices.Contains(packages, pkg)
 
 		rr, err := rs.runPackage(a, pkg)
@@ -100,9 +119,11 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 	return combined, nil
 }
 
-// usesFacts reports whether a or an analyzer it requires exchanges facts.
-func usesFacts(a *analysis.Analyzer) bool {
-	return len(a.FactTypes) > 0 || slices.ContainsFunc(a.Requires, usesFacts)
+// UsesFacts reports whether a or an analyzer it requires exchanges facts. Run
+// has those of workspace packages only, not of the standard library and other
+// dependencies.
+func UsesFacts(a *analysis.Analyzer) bool {
+	return len(a.FactTypes) > 0 || slices.ContainsFunc(a.Requires, UsesFacts)
 }
 
 // mergeResults accumulates per-package analyzer results into a single value.
@@ -136,13 +157,10 @@ func mergeResults(acc, next any) any {
 
 // runState is the state shared by the packages of one Run call.
 type runState struct {
-	ws *wstypes.Workspace
-	// facts holds object facts exported so far, so a package sees the facts
-	// of the workspace packages it imports.
-	facts  map[factKey]analysis.Fact
+	*Shared
+
+	ws     *wstypes.Workspace
 	module *module.Module
-	// results caches required analyzers' results, one computation per unit.
-	results map[resultKey]any
 }
 
 // factKey names a fact. Objects reachable by an object path are keyed by it,
@@ -160,8 +178,9 @@ func newFactKey(a *analysis.Analyzer, obj types.Object, fact analysis.Fact, exte
 	key := factKey{analyzer: a, typ: reflect.TypeOf(fact)}
 
 	// Nothing imports an external test package, and its objects would share
-	// paths with the package under test.
-	if obj.Pkg() != nil && obj.Pkg() != external {
+	// paths with the package under test. Without a go.mod import paths are empty
+	// and packages do not import each other.
+	if obj.Pkg() != nil && obj.Pkg() != external && obj.Pkg().Path() != "" {
 		path, err := objectpath.For(obj)
 		if err == nil {
 			key.pkg, key.path = obj.Pkg().Path(), path
@@ -174,19 +193,28 @@ func newFactKey(a *analysis.Analyzer, obj types.Object, fact analysis.Fact, exte
 	return key
 }
 
+// resultKey names a result by what the pass covered. Import paths do not: they
+// are empty without a go.mod, and that of external tests can be a package's own.
 type resultKey struct {
-	unit     *unit
+	of       *wstypes.Package
+	external bool
+	files    int // an analyzer that runs despite errors sees more of a unit's files
 	analyzer *analysis.Analyzer
 }
 
 // unit is what one pass covers: a package's own files, or the files of its
 // external test package, each with its own type information.
 type unit struct {
+	of       *wstypes.Package
 	name     string
 	files    []*wstypes.File
 	pkg      *types.Package
 	info     *types.Info
 	external bool
+	// ignored and other are what pass.IgnoredFiles and pass.OtherFiles list. As
+	// in the go tool, the external test unit has none.
+	ignored []string
+	other   []string
 }
 
 // unitsOf splits pkg into its units. Test files that were dropped from
@@ -205,8 +233,8 @@ func unitsOf(pkg *wstypes.Package, a *analysis.Analyzer) (units []*unit, failed,
 		typesInfo = &types.Info{}
 	}
 
-	own := &unit{name: pkg.ImportPath, pkg: typesPkg, info: typesInfo}
-	ext := &unit{name: pkg.ImportPath + "_test", pkg: pkg.ExternalTestTypesPkg, info: pkg.ExternalTestTypesInfo, external: true}
+	own := &unit{of: pkg, name: pkg.ImportPath, pkg: typesPkg, info: typesInfo}
+	ext := &unit{of: pkg, name: pkg.ImportPath + "_test", pkg: pkg.ExternalTestTypesPkg, info: pkg.ExternalTestTypesInfo, external: true}
 
 	for _, name := range slices.Sorted(maps.Keys(pkg.Files)) {
 		own.files = append(own.files, pkg.Files[name])
@@ -316,6 +344,11 @@ func (rs *runState) runPackage(a *analysis.Analyzer, pkg *wstypes.Package) (*Run
 		return &RunResult{Skipped: []string{pkg.ImportPath}}, nil
 	}
 
+	err := rs.listLeftOut(units[0])
+	if err != nil {
+		return nil, err
+	}
+
 	combined := &RunResult{}
 	if externalFailed {
 		combined.Skipped = []string{pkg.ImportPath + "_test"}
@@ -338,6 +371,27 @@ func (rs *runState) runPackage(a *analysis.Analyzer, pkg *wstypes.Package) (*Run
 	}
 
 	return combined, nil
+}
+
+// listLeftOut fills in the files of u's directory that type-checking leaves out.
+func (rs *runState) listLeftOut(u *unit) error {
+	for _, name := range slices.Sorted(maps.Keys(u.of.IgnoredFiles)) {
+		u.ignored = append(u.ignored, u.of.IgnoredFiles[name].Path)
+	}
+
+	if rs.ws.OtherFiles == nil {
+		return nil
+	}
+
+	built, ignored, err := rs.ws.OtherFiles(u.of.Dir)
+	if err != nil {
+		return fmt.Errorf("package %s: %w", u.name, err)
+	}
+
+	u.other = built
+	u.ignored = append(u.ignored, ignored...)
+
+	return nil
 }
 
 // runUnit runs a on u, returning a panic inside an analyzer as an error.
@@ -385,16 +439,10 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 		Report:    report,
 		ResultOf:  make(map[*analysis.Analyzer]any),
 
-		TypesSizes: types.SizesFor("gc", runtime.GOARCH),
-		ReadFile: func(filename string) ([]byte, error) {
-			for _, f := range u.files {
-				if f.Path == filename {
-					return f.OriginalContent, nil
-				}
-			}
-
-			return nil, fmt.Errorf("%s is not a file of package %s", filename, u.name)
-		},
+		TypesSizes:   types.SizesFor("gc", runtime.GOARCH),
+		IgnoredFiles: u.ignored,
+		OtherFiles:   u.other,
+		ReadFile:     u.readFile,
 		ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
 			rs.facts[newFactKey(a, obj, fact, external)] = fact
 		},
@@ -410,12 +458,16 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 		},
 	}
 
+	if rs.ws.Module != nil {
+		pass.Module = &analysis.Module{Path: rs.ws.Module.Path}
+	}
+
 	// Pre-compute results for required analyzers.
 	for _, req := range a.Requires {
 		switch {
 		case req.Name == "inspect":
 			// One inspector per unit: typeindex rejects results built on a different one.
-			key := resultKey{u, req}
+			key := resultKey{u.of, u.external, len(u.files), req}
 
 			res, ok := rs.results[key]
 			if !ok {
@@ -431,7 +483,7 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 
 			pass.ResultOf[req] = rs.module
 		default:
-			key := resultKey{u, req}
+			key := resultKey{u.of, u.external, len(u.files), req}
 
 			res, ok := rs.results[key]
 			if !ok {
@@ -453,6 +505,26 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 	}
 
 	return pass, nil
+}
+
+// readFile returns a Go file of u as loaded, and another of its files from disk.
+func (u *unit) readFile(filename string) ([]byte, error) {
+	for _, f := range u.files {
+		if f.Path == filename {
+			return f.OriginalContent, nil
+		}
+	}
+
+	if slices.Contains(u.ignored, filename) || slices.Contains(u.other, filename) {
+		f := u.of.IgnoredFiles[filepath.Base(filename)]
+		if f != nil {
+			return f.OriginalContent, nil
+		}
+
+		return os.ReadFile(filename)
+	}
+
+	return nil, fmt.Errorf("%s is not a file of package %s", filename, u.name)
 }
 
 // EditRange returns where edit starts and ends in its file's own bytes,

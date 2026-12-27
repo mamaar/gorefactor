@@ -123,7 +123,7 @@ func checkFunc(pass *analysis.Pass, ft *ast.FuncType, body *ast.BlockStmt, name 
 
 // valueResultTypes returns the source types of the results before a final
 // error, or nil when the function does not end in an error after at least one
-// other result, or when those results are all slices or maps, whose nil reads as empty.
+// other result, or when those results are all slices, whose nil reads as empty.
 func valueResultTypes(info *types.Info, ft *ast.FuncType) []string {
 	if ft.Results == nil {
 		return nil
@@ -142,7 +142,7 @@ func valueResultTypes(info *types.Info, ft *ast.FuncType) []string {
 	}
 
 	values := all[:len(all)-1]
-	if !slices.ContainsFunc(values, func(e ast.Expr) bool { return !isSliceOrMap(info, e) }) {
+	if !slices.ContainsFunc(values, func(e ast.Expr) bool { return !isSlice(info, e) }) {
 		return nil
 	}
 
@@ -154,26 +154,18 @@ func valueResultTypes(info *types.Info, ft *ast.FuncType) []string {
 	return out
 }
 
-// isSliceOrMap falls back to the syntax in packages without type information.
-func isSliceOrMap(info *types.Info, e ast.Expr) bool {
+// isSlice falls back to the syntax in packages without type information.
+func isSlice(info *types.Info, e ast.Expr) bool {
 	t := info.TypeOf(e)
 	if t != nil {
-		switch t.Underlying().(type) {
-		case *types.Slice, *types.Map:
-			return true
-		}
+		_, ok := t.Underlying().(*types.Slice)
 
-		return false
+		return ok
 	}
 
-	switch x := e.(type) {
-	case *ast.ArrayType:
-		return x.Len == nil
-	case *ast.MapType:
-		return true
-	}
+	array, ok := e.(*ast.ArrayType)
 
-	return false
+	return ok && array.Len == nil
 }
 
 var errorType = types.Universe.Lookup("error").Type()

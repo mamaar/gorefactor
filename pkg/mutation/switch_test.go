@@ -56,6 +56,7 @@ func buildOverlaid(t *testing.T, dir string, files map[string][]byte) (binary st
 // output runs a program and returns what it prints and whether it succeeds.
 func output(binary string, mutant int) string {
 	cmd := exec.Command(binary)
+
 	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d", gorefactormut.Env, mutant))
 
 	out, err := cmd.Output()

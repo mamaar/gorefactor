@@ -145,6 +145,8 @@ func (p *GoParser) ParsePackage(dir string) (*types.Package, error) {
 	for _, src := range srcs {
 		if p.admits(src) {
 			p.addSource(pkg, src)
+		} else {
+			addIgnored(pkg, src)
 		}
 	}
 
@@ -167,12 +169,15 @@ func (p *GoParser) ProjectFile(pkg *types.Package, path string) bool {
 	_, wasTest := pkg.TestFiles[name]
 	delete(pkg.Files, name)
 	delete(pkg.TestFiles, name)
+	delete(pkg.IgnoredFiles, name)
 
 	src := p.sources.File(path)
 
 	admitted := src != nil && p.admits(src)
 	if admitted {
 		p.addSource(pkg, src)
+	} else if src != nil {
+		addIgnored(pkg, src)
 	}
 
 	if wasFile || wasTest || admitted {
@@ -185,15 +190,69 @@ func (p *GoParser) ProjectFile(pkg *types.Package, path string) bool {
 	return false
 }
 
-// addSource adds src to pkg as a test or non-test file.
-func (p *GoParser) addSource(pkg *types.Package, src *SourceFile) {
-	file := &types.File{
+// addIgnored records a file the build leaves out, unless the go tool does not
+// list it either.
+func addIgnored(pkg *types.Package, src *SourceFile) {
+	if strings.HasPrefix(src.Name, "_") || strings.HasPrefix(src.Name, ".") {
+		return
+	}
+
+	if pkg.IgnoredFiles == nil {
+		pkg.IgnoredFiles = make(map[string]*types.File)
+	}
+
+	pkg.IgnoredFiles[src.Name] = newFile(pkg, src)
+}
+
+func newFile(pkg *types.Package, src *SourceFile) *types.File {
+	return &types.File{
 		Path:            src.Path,
 		Package:         pkg,
 		AST:             src.AST,
 		OriginalContent: src.Content,
 		Generated:       src.Generated,
 	}
+}
+
+// otherFiles lists the non-Go sources in dir, by the go tool's extensions.
+func (p *GoParser) otherFiles(dir string) (built, ignored []string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list other files: %w", err)
+	}
+
+	ctx := p.buildConfig.context()
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			continue
+		}
+
+		switch filepath.Ext(name) {
+		case ".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx", ".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso":
+		default:
+			continue
+		}
+
+		match, err := ctx.MatchFile(dir, name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("list other files: %w", err)
+		}
+
+		if match {
+			built = append(built, filepath.Join(dir, name))
+		} else {
+			ignored = append(ignored, filepath.Join(dir, name))
+		}
+	}
+
+	return built, ignored, nil
+}
+
+// addSource adds src to pkg as a test or non-test file.
+func (p *GoParser) addSource(pkg *types.Package, src *SourceFile) {
+	file := newFile(pkg, src)
 	if strings.HasSuffix(src.Name, "_test.go") {
 		pkg.TestFiles[src.Name] = file
 		return
@@ -348,6 +407,7 @@ func (p *GoParser) projectWorkspace(absRoot string, module *types.Module) *types
 	// all TypeCheckPackage calls.
 	p.importer = &workspaceImporter{ws: workspace, fset: workspace.FileSet, parser: p}
 	workspace.DependencyInterfaceMethods = p.importer.interfaceMethods
+	workspace.OtherFiles = p.otherFiles
 
 	return workspace
 }

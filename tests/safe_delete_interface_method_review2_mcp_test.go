@@ -45,6 +45,7 @@ func TestSafeDelete_FieldRemovalLeavesRawStringsOfTheFieldsThatStay(t *testing.T
 func TestSafeDelete_FieldRemovalLeavesAMultiLineTagAlone(t *testing.T) {
 	src := "package p\n\ntype (\n\tT struct {\n\t\ta int\n\t\tb int `x:\"1\nsecond\"`\n\t}\n\n\tU int\n)\n"
 	dir := writeInlineWorkspace(t, map[string]string{"p/p.go": src})
+
 	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
 	defer sess.Close()
 

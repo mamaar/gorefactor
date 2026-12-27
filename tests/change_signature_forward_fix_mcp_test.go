@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -64,9 +65,7 @@ func TestChangeSignature_RemoveReturnForwarderLosesAnErrorInAnotherBuildConfigur
 	for name, extra := range cases {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{"p/f.go": fwdF, "p/x.go": errXFile, "p/use.go": useW}
-			for k, v := range extra {
-				files[k] = v
-			}
+			maps.Copy(files, extra)
 
 			dir, isErr, msg := removeFwd(t, files, true)
 			wantRefusedUnchanged(t, files, dir, isErr, msg, "w_b.go:", "error")

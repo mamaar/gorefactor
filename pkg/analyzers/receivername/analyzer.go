@@ -22,9 +22,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 type method struct {
-	decl   *ast.FuncDecl
-	recv   *ast.Ident
-	inTest bool
+	decl     *ast.FuncDecl
+	recv     *ast.Ident
+	inTest   bool
+	optedOut bool // by //nolint: it neither counts nor is reported
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -42,7 +43,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 
 			recv := fn.Recv.List[0].Names[0]
-			if recv.Name == "_" || suppress.At(pass, recv.Pos()) {
+			if recv.Name == "_" {
 				continue
 			}
 
@@ -51,7 +52,7 @@ func run(pass *analysis.Pass) (any, error) {
 				owners = append(owners, owner)
 			}
 
-			methods[owner] = append(methods[owner], method{fn, recv, inTest})
+			methods[owner] = append(methods[owner], method{fn, recv, inTest, suppress.Covered(pass, recv.Pos())})
 		}
 	}
 
@@ -59,7 +60,7 @@ func run(pass *analysis.Pass) (any, error) {
 		want := commonName(methods[owner])
 
 		for _, m := range methods[owner] {
-			if m.recv.Name != want {
+			if want != "" && m.recv.Name != want && !suppress.At(pass, m.recv.Pos()) {
 				report(pass, owner, m, want)
 			}
 		}
@@ -70,19 +71,21 @@ func run(pass *analysis.Pass) (any, error) {
 
 // commonName returns the name most methods use, the first one on a tie. Methods
 // in test files count only if there are no others: the package is also analyzed
-// without them, and both runs must agree.
+// without them, and both runs must agree. It returns "" if all opted out.
 func commonName(methods []method) string {
 	counts := make(map[string]int)
 
 	for _, m := range methods {
-		if !m.inTest {
+		if !m.inTest && !m.optedOut {
 			counts[m.recv.Name]++
 		}
 	}
 
 	if len(counts) == 0 {
 		for _, m := range methods {
-			counts[m.recv.Name]++
+			if !m.optedOut {
+				counts[m.recv.Name]++
+			}
 		}
 	}
 

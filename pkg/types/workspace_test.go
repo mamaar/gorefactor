@@ -28,12 +28,9 @@ func TestWorkspace(t *testing.T) {
 
 func TestPackage(t *testing.T) {
 	pkg := &Package{
-		Path:      "test/package",
-		Name:      "testpkg",
-		Dir:       "/test/package",
-		Files:     make(map[string]*File),
-		TestFiles: make(map[string]*File),
-		Imports:   []string{"fmt", "os"},
+		Path:    "test/package",
+		Name:    "testpkg",
+		Imports: []string{"fmt", "os"},
 	}
 
 	if pkg.Path != "test/package" {
@@ -81,7 +78,6 @@ func TestModule(t *testing.T) {
 	module := &Module{
 		Path:    "github.com/test/module",
 		Version: "v1.0.0",
-		GoMod:   "module github.com/test/module\n\ngo 1.21\n",
 	}
 
 	if module.Path != "github.com/test/module" {

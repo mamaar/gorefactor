@@ -298,10 +298,6 @@ func assignedNames(stmt ast.Stmt) map[string]bool {
 // A finding recorded without a fix returns false so the walk still descends
 // into it — an unfixable finding emits no text edit, so nothing can overlap.
 func (w *walker) tryMatch(ifStmt *ast.IfStmt, kind blockKind, fnName string, fnType *ast.FuncType, enc enclosing) bool {
-	if suppress.At(w.pass, ifStmt.Pos()) {
-		return false
-	}
-
 	if ifStmt.Else != nil {
 		return w.tryElseAfterReturn(ifStmt, fnName, enc)
 	}
@@ -326,7 +322,7 @@ func (w *walker) tryGuard(ifStmt *ast.IfStmt, pattern Pattern, fnName string, fn
 	}
 
 	bodyLines := w.blockLines(ifStmt.Body)
-	if bodyLines < w.cfg.minBodyLines {
+	if bodyLines < w.cfg.minBodyLines || suppress.At(w.pass, ifStmt.Pos()) {
 		return false
 	}
 
@@ -403,7 +399,7 @@ func (w *walker) tryElseAfterReturn(ifStmt *ast.IfStmt, fnName string, enc enclo
 		return false
 	}
 
-	if !stmtfacts.Terminates(w.pass.TypesInfo, ifStmt.Body.List[len(ifStmt.Body.List)-1]) {
+	if !stmtfacts.Terminates(w.pass.TypesInfo, ifStmt.Body.List[len(ifStmt.Body.List)-1]) || suppress.At(w.pass, ifStmt.Pos()) {
 		return false
 	}
 

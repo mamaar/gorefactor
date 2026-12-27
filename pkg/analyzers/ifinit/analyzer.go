@@ -262,9 +262,9 @@ func (w *walker) handleIfChain(node *ast.IfStmt, declared scope, isElseIf, guard
 	w.processFuncLitsIn(node.Init)
 	w.processFuncLitsIn(node.Cond)
 
-	if !guarded && !suppress.At(w.pass, node.Pos()) {
+	if !guarded {
 		assign, ok := matchInitAssign(node.Init)
-		if ok {
+		if ok && !suppress.At(w.pass, node.Pos()) {
 			w.emitIfFix(node, assign, declared, isElseIf, list, idx, cascaded)
 		}
 	}
@@ -287,9 +287,9 @@ func (w *walker) handleSwitch(node *ast.SwitchStmt, declared scope, guarded bool
 	w.processFuncLitsIn(node.Init)
 	w.processFuncLitsIn(node.Tag)
 
-	if !guarded && !suppress.At(w.pass, node.Pos()) {
+	if !guarded {
 		assign, ok := matchInitAssign(node.Init)
-		if ok {
+		if ok && !suppress.At(w.pass, node.Pos()) {
 			w.emitSwitchFix(node, assign, declared, list, idx, cascaded)
 		}
 	}

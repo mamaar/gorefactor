@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,9 +63,7 @@ func TestSafeDelete_InterfaceMethodChecksEveryPackageThatDependsOnIt(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"p/p.go": sdrP}
-			for k, v := range tc.files {
-				files[k] = v
-			}
+			maps.Copy(files, tc.files)
 
 			sdrRefused(t, files, map[string]any{"symbol": "Store." + tc.method, "source_file": "p/p.go"}, "type errors")
 		})
@@ -187,7 +186,8 @@ func TestSafeDelete_RefusalNamesTheDirectReferencesBeforeTheImplicitUses(t *test
 	src := sdimTwo + "\nfunc Assert(v any) bool { _, ok := v.(Store); return ok }\n\nfunc Use(s Store) error { return s.Save() }\n"
 	_, text, failed := sdimDelete(t, map[string]string{"p/p.go": src}, map[string]any{"symbol": "Store.Save", "source_file": "p/p.go"})
 
-	call := strings.Index(text, "p.go:"+strconv.Itoa(1+strings.Count(src[:strings.Index(src, "func Use(")], "\n")))
+	before, _, _ := strings.Cut(src, "func Use(")
+	call := strings.Index(text, "p.go:"+strconv.Itoa(1+strings.Count(before, "\n")))
 	assertion := strings.Index(text, "type assertion")
 
 	if !failed || call < 0 || assertion < 0 || call > assertion {

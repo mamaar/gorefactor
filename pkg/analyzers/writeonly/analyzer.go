@@ -65,43 +65,74 @@ func run(pass *analysis.Pass) (any, error) {
 	var results []Result
 
 	for _, file := range pass.Files {
-		s := &scan{
-			prog: p, file: file, content: content[file],
-			bad: make(map[*types.Var]bool), badElem: make(map[*types.Var]bool),
-			selfAppend: make(map[*ast.CallExpr]bool),
-			cands:      make(map[*types.Var]*ast.Ident), pureLHS: make(map[*ast.Ident]bool),
-			isElse: make(map[*ast.IfStmt]bool), declStmts: make(map[*ast.GenDecl]*ast.DeclStmt),
-			siteOf: make(map[ast.Node]*site), byVar: make(map[*types.Var][]*site),
-			targetID: make(map[*ast.Ident]bool), uses: make(map[*types.Var][]use),
-		}
-
+		s := newScan(p, file, content[file])
 		results = append(results, s.report()...)
+
+		if len(s.optedOut) > 0 {
+			markOptedOut(newScan(p, file, content[file]), s.optedOut)
+		}
 	}
 
 	return results, nil
 }
 
-// suppressed reports whether the source opts the variable out, anywhere it appears.
-func (p *prog) suppressed(uses []*ast.Ident, decl *ast.Ident) bool {
-	return suppress.At(p.pass, decl.Pos()) || slices.ContainsFunc(uses, func(id *ast.Ident) bool { return suppress.At(p.pass, id.Pos()) })
+func newScan(p *prog, file *ast.File, content []byte) *scan {
+	return &scan{
+		prog: p, file: file, content: content,
+		bad: make(map[*types.Var]bool), badElem: make(map[*types.Var]bool),
+		selfAppend: make(map[*ast.CallExpr]bool),
+		cands:      make(map[*types.Var]*ast.Ident), pureLHS: make(map[*ast.Ident]bool),
+		isElse: make(map[*ast.IfStmt]bool), declStmts: make(map[*ast.GenDecl]*ast.DeclStmt),
+		siteOf: make(map[ast.Node]*site), byVar: make(map[*types.Var][]*site),
+		targetID: make(map[*ast.Ident]bool), uses: make(map[*types.Var][]use),
+	}
 }
 
-func (s *scan) report() []Result {
+// mentioned reports whether at holds for the declaration of v or a use of it.
+func (p *prog) mentioned(v *types.Var, decl *ast.Ident, at func(*analysis.Pass, token.Pos) bool) bool {
+	return at(p.pass, decl.Pos()) || slices.ContainsFunc(p.usesOf[v], func(id *ast.Ident) bool { return at(p.pass, id.Pos()) })
+}
+
+// markOptedOut marks the directives that keep one of vars from being reported,
+// which takes a fresh scan s that judges them.
+func markOptedOut(s *scan, vars []*types.Var) {
+	s.judgeOptedOut = true
+
+	found, _ := s.findings()
+	for _, v := range found {
+		if slices.Contains(vars, v) {
+			s.mentioned(v, s.cands[v], suppress.At)
+		}
+	}
+}
+
+// findings returns the variables nothing reads, in source order.
+func (s *scan) findings() ([]*types.Var, *solution) {
 	s.collect()
 	s.markSelfAppends()
 	s.findSites()
 
 	sol := s.solve()
-	fixes := s.fixes(sol)
 	g := s.newGone(sol.del)
+
+	var found []*types.Var
+
+	for _, v := range s.order {
+		if len(s.byVar[v]) > 0 && s.onlyWrittenToItself(v, g) && (sol.del[v] || sol.why[v] != "") {
+			found = append(found, v)
+		}
+	}
+
+	return found, sol
+}
+
+func (s *scan) report() []Result {
+	found, sol := s.findings()
+	fixes := s.fixes(sol)
 
 	var results []Result
 
-	for _, v := range s.order {
-		if len(s.byVar[v]) == 0 || !s.onlyWrittenToItself(v, g) || !sol.del[v] && sol.why[v] == "" {
-			continue
-		}
-
+	for _, v := range found {
 		id := s.cands[v]
 		pos := s.pass.Fset.PositionFor(id.Pos(), false)
 		res := Result{

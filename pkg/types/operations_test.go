@@ -174,7 +174,6 @@ func TestImpactAnalysis(t *testing.T) {
 		AffectedPackages: []string{"pkg1", "pkg2"},
 		AffectedFiles:    []string{"/test/file1.go", "/test/file2.go"},
 		AffectedSymbols:  []*Symbol{symbol},
-		PotentialIssues:  make([]Issue, 0),
 	}
 
 	if len(impact.AffectedPackages) != 2 {
