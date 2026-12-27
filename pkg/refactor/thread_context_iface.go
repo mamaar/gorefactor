@@ -403,7 +403,7 @@ func (op *ThreadContextOperation) externalInterfaceAbort(ws *pkgtypes.Workspace,
 func (s *ifaceSurvey) externalInterfaceOf(f *gotypes.Func) (ifaceCandidate, bool) {
 	for _, recv := range s.receiversOf(f) {
 		for _, ext := range slices.Concat(s.external, s.anonymous) {
-			if interfaceMethodNamed(ext.iface, f.Name()) != nil && TypeImplements(recv, ext.iface) {
+			if interfaceMethodNamed(ext.iface, f.Name()) != nil && typeMayImplement(recv, ext.iface) {
 				return ext, true
 			}
 		}
@@ -459,7 +459,7 @@ func (s *ifaceSurvey) implementationsOf(iface *gotypes.Interface, methodName str
 	var out []*gotypes.Func
 
 	for _, named := range s.impls {
-		if !TypeImplements(named, iface) {
+		if !typeMayImplement(named, iface) {
 			continue
 		}
 
@@ -488,7 +488,19 @@ func lookupMethod(named *gotypes.Named, name string) *gotypes.Func {
 	return m
 }
 
-// TypeImplements reports whether t satisfies iface, testing t AND *t.
+// TypeImplements reports whether t or *t has every method of iface.
+func TypeImplements(t gotypes.Type, iface *gotypes.Interface) bool {
+	return eitherView(t, iface, implements)
+}
+
+// typeMayImplement is TypeImplements, but true of every type that embeds one that
+// does not resolve, as go/types has it. What rewrites code asks this: missing an
+// implementer breaks the build once the embedded type is there.
+func typeMayImplement(t gotypes.Type, iface *gotypes.Interface) bool {
+	return eitherView(t, iface, gotypes.Implements)
+}
+
+// eitherView reports whether satisfies holds for t OR *t.
 //
 // Both must be tested. A method declared with a VALUE receiver belongs to the
 // method sets of both T and *T, so a type whose OTHER methods take pointer
@@ -497,12 +509,12 @@ func lookupMethod(named *gotypes.Named, name string) *gotypes.Func {
 // signature change would break, which for an external interface means a silent
 // break. Note *T's method set is a superset of T's, so the pointer test alone
 // can never be less permissive.
-func TypeImplements(t gotypes.Type, iface *gotypes.Interface) bool {
+func eitherView(t gotypes.Type, iface *gotypes.Interface, satisfies func(gotypes.Type, *gotypes.Interface) bool) bool {
 	if t == nil || iface == nil {
 		return false
 	}
 
-	if implements(t, iface) {
+	if satisfies(t, iface) {
 		return true
 	}
 	// An interface's own "pointer" has an empty method set, and taking a pointer
@@ -516,7 +528,7 @@ func TypeImplements(t gotypes.Type, iface *gotypes.Interface) bool {
 		return false
 	}
 
-	return implements(gotypes.NewPointer(t), iface)
+	return satisfies(gotypes.NewPointer(t), iface)
 }
 
 // implements is gotypes.Implements without its leniency towards a type that
@@ -629,7 +641,7 @@ func (s *ifaceSurvey) expansionOf(f *gotypes.Func) []*gotypes.Func {
 
 		for _, cand := range s.workspace {
 			m := interfaceMethodNamed(cand.iface, f.Name())
-			if m == nil || !TypeImplements(view, cand.iface) {
+			if m == nil || !typeMayImplement(view, cand.iface) {
 				continue
 			}
 
