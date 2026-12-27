@@ -105,8 +105,9 @@ func (c *checker) comesFrom(e ast.Expr, allowed func(*types.Func, string) bool, 
 }
 
 // assignments maps each variable to the expressions assigned to it. A call
-// with several results is the source of all of them. nil and sentinels are left
-// out: they hold nothing wrapped, and say nothing of where the variable is from.
+// with several results is the source of all of them. nil, sentinels and values
+// made in place are left out: they hold nothing wrapped, and say nothing of
+// where the variable is from.
 func assignments(pass *analysis.Pass) map[types.Object][]ast.Expr {
 	sources := make(map[types.Object][]ast.Expr)
 
@@ -124,7 +125,7 @@ func assignments(pass *analysis.Pass) map[types.Object][]ast.Expr {
 				}
 
 				rhs := assign.Rhs[min(i, len(assign.Rhs)-1)]
-				if obj := pass.TypesInfo.ObjectOf(id); obj != nil && !isSentinel(pass.TypesInfo, rhs) {
+				if obj := pass.TypesInfo.ObjectOf(id); obj != nil && !isSentinel(pass.TypesInfo, rhs) && !madeInPlace(pass.TypesInfo, rhs) {
 					sources[obj] = append(sources[obj], rhs)
 				}
 			}
@@ -173,4 +174,17 @@ func isSentinel(info *types.Info, e ast.Expr) bool {
 	v, ok := obj.(*types.Var)
 
 	return ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+}
+
+// madeInPlace reports whether e is a composite literal, or its address, of a
+// type that has no Unwrap method.
+func madeInPlace(info *types.Info, e ast.Expr) bool {
+	x := ast.Unparen(e)
+	if addr, ok := x.(*ast.UnaryExpr); ok && addr.Op == token.AND {
+		x = ast.Unparen(addr.X)
+	}
+
+	_, literal := x.(*ast.CompositeLit)
+
+	return literal && types.NewMethodSet(info.TypeOf(e)).Lookup(nil, "Unwrap") == nil
 }

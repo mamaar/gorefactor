@@ -188,3 +188,26 @@ func unwrapped(r io.Reader, f *os.File, buf *bytes.Buffer, row *sql.Row, server 
 	_, all := io.ReadAll(r)
 	_ = all == io.EOF // want `errors.Is`
 }
+
+type wrapping struct{ err error }
+
+func (w wrapping) Error() string { return "" }
+
+func (w wrapping) Unwrap() error { return w.err }
+
+func madeInPlace(r io.Reader, b []byte) {
+	_, err := r.Read(b)
+	if len(b) > 0 {
+		err = &myError{}
+	}
+
+	_ = err == io.EOF
+
+	_, wrapped := r.Read(b)
+	wrapped = wrapping{wrapped}
+	_ = wrapped == io.EOF // want `errors.Is`
+
+	var only error = nil
+	only = &myError{}
+	_ = only == io.EOF // want `errors.Is`
+}
