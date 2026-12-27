@@ -98,7 +98,6 @@ func registerImportTools(s *mcpsdk.Server, state *MCPServer) {
 
 		return textResult(result), nil, nil
 	})
-
 }
 
 // absPaths resolves workspace-relative paths against root.

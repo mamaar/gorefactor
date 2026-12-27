@@ -65,8 +65,7 @@ func markerMethods(ws *types.Workspace) map[token.Pos]bool {
 	}
 
 	eachNamedInterface(ws, func(named *gotypes.Named, iface *gotypes.Interface) {
-		for i := range iface.NumExplicitMethods() {
-			m := iface.ExplicitMethod(i)
+		for m := range iface.ExplicitMethods() {
 			sig := m.Signature()
 
 			if sig.Params().Len() == 0 && sig.Results().Len() == 0 && isMarker(named, iface, m, concrete, empty) {

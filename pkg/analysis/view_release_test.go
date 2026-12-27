@@ -68,7 +68,7 @@ func TestView_DropTypeInfoKeepsWhatTheChecksRecorded(t *testing.T) {
 	}
 
 	after := UncheckedFiles(views, dirs)
-	if !reflect.DeepEqual(after, before) {
+	if !reflect.DeepEqual(after, before) { //nolint:govet // the errors are the same values
 		t.Errorf("unchecked after the drop = %+v, want %+v", after, before)
 	}
 

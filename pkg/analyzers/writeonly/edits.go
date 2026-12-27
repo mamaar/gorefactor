@@ -320,7 +320,7 @@ func (s *scan) replaceList(list []ast.Expr, items []string) edit {
 func (s *scan) declaresOther(st *site, del map[*types.Var]bool) bool {
 	for i, l := range st.assign.Lhs {
 		id, _ := l.(*ast.Ident)
-		if id != nil && id.Name != "_" && s.info.Defs[id] != nil && !(st.elems[i].v != nil && del[st.elems[i].v]) {
+		if id != nil && id.Name != "_" && s.info.Defs[id] != nil && (st.elems[i].v == nil || !del[st.elems[i].v]) {
 			return true
 		}
 	}
@@ -333,7 +333,7 @@ func (s *scan) dropNames(st *site, del map[*types.Var]bool) edit {
 	var keep []string
 
 	for i, e := range st.elems {
-		if !(e.v != nil && del[e.v]) {
+		if e.v == nil || !del[e.v] {
 			keep = append(keep, st.spec.Names[i].Name)
 		}
 	}

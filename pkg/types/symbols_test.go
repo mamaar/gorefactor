@@ -7,15 +7,11 @@ import (
 
 func TestSymbol(t *testing.T) {
 	symbol := &Symbol{
-		Name:       "TestFunction",
-		Kind:       FunctionSymbol,
-		Package:    "test/package",
-		File:       "/test/file.go",
-		Position:   token.Pos(100),
-		End:        token.Pos(200),
-		Exported:   true,
-		Signature:  "func TestFunction() error",
-		DocComment: "TestFunction does something useful",
+		Name:     "TestFunction",
+		Kind:     FunctionSymbol,
+		Package:  "test/package",
+		Position: token.Pos(100),
+		Exported: true,
 	}
 
 	if symbol.Name != "TestFunction" {
@@ -65,9 +61,7 @@ func TestSymbolKind(t *testing.T) {
 }
 
 func TestSymbolTable(t *testing.T) {
-	pkg := &Package{Name: "testpkg", Path: "test/package"}
 	symbolTable := &SymbolTable{
-		Package:   pkg,
 		Functions: make(map[string]*Symbol),
 		Types:     make(map[string]*Symbol),
 		Variables: make(map[string]*Symbol),
@@ -124,12 +118,10 @@ func TestSymbolTable(t *testing.T) {
 func TestReference(t *testing.T) {
 	symbol := &Symbol{Name: "RefSymbol", Kind: FunctionSymbol}
 	ref := &Reference{
-		Symbol:   symbol,
-		Position: token.Pos(300),
-		File:     "/test/ref.go",
-		Line:     15,
-		Column:   10,
-		Context:  "fmt.Println(RefSymbol())",
+		Symbol:  symbol,
+		Line:    15,
+		Column:  10,
+		Context: "fmt.Println(RefSymbol())",
 	}
 
 	if ref.Symbol.Name != "RefSymbol" {

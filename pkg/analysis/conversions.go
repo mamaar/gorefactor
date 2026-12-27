@@ -248,6 +248,7 @@ func declaredMethods(src gotypes.Type, iface *gotypes.Interface, gone map[token.
 	var out []*gotypes.Func
 
 	ms := gotypes.NewMethodSet(src)
+
 	for m := range iface.Methods() {
 		if gone[m.Origin().Pos()] {
 			continue

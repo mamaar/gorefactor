@@ -209,6 +209,7 @@ func (c *cutter) nameStart(f *ast.Field, i int) int {
 	}
 
 	_, prev := nodeOffsets(c.ws, f.Names[i-1])
+
 	above := bytes.TrimRight(c.src[:start], " \t\r\n")
 	if first, ok := c.groupStarts[len(above)]; ok && first > prev && bytes.Contains(c.src[prev:first], []byte("\n")) && bytes.Count(c.src[len(above):start], []byte("\n")) == 1 {
 		return first

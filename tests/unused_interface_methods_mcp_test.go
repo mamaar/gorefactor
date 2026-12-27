@@ -556,7 +556,9 @@ func TestLint_UnusedExportNamesSafeDeleteForInterfaceMethodWhateverTheCause(t *t
 
 	_, text := sdCall(t, sess, "lint", map[string]any{"analyzers": []string{"unusedexport"}})
 	for _, method := range []string{"Store.Save", "Store.Load"} {
-		line, _, _ := strings.Cut(text[strings.Index(text, method):], "\n")
+		_, after, _ := strings.Cut(text, method)
+
+		line, _, _ := strings.Cut(after, "\n")
 		if !strings.Contains(line, "safe_delete") {
 			t.Errorf("%s: finding does not name safe_delete: %s", method, line)
 		}

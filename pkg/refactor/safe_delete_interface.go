@@ -114,7 +114,7 @@ func packagesLosingMembers(ws *types.Workspace, targets []deletionTarget) []*typ
 
 	for _, t := range targets {
 		pkg := findPackageForFile(ws, t.file.Path)
-		if !(t.isInterfaceMethod() || t.field != nil) || pkg == nil {
+		if (!t.isInterfaceMethod() && t.field == nil) || pkg == nil {
 			continue
 		}
 
@@ -256,7 +256,7 @@ func (p *safeDeletePlanner) typeErrorBlockers() []types.Blocker {
 	var out []types.Blocker
 
 	for _, site := range p.typeErrorSites() {
-		out = append(out, types.Blocker{Reference: types.Reference{File: site.File, Line: site.Line}, Implicit: site.Reason})
+		out = append(out, types.Blocker{File: site.File, Line: site.Line, Implicit: site.Reason})
 	}
 
 	return out

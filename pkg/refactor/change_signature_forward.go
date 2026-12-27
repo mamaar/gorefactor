@@ -303,7 +303,7 @@ func (op *ChangeSignatureOperation) resultsWithoutRemoved(ws *pkgtypes.Workspace
 		return " " + string(content[off(other.Pos()):off(other.End())])
 	}
 
-	from, to := 0, 0
+	var from, to int
 
 	switch f := fields[field]; {
 	case len(f.Names) > 1 && name < len(f.Names)-1:
@@ -324,6 +324,7 @@ func (op *ChangeSignatureOperation) resultsWithoutRemoved(ws *pkgtypes.Workspace
 // when it has them to itself, else everything from prevEnd.
 func lastResultSpan(content []byte, prevEnd, pos, endPos int) (int, int) {
 	lineStart := bytes.LastIndexByte(content[:pos], '\n') + 1
+
 	lineEnd := endPos + bytes.IndexByte(content[endPos:], '\n')
 	if lineEnd < endPos {
 		return prevEnd, endPos
@@ -428,7 +429,7 @@ func (op *ChangeSignatureOperation) planForward(ws *pkgtypes.Workspace, d *funcD
 
 	list := d.Decl.Body.List
 	if list[len(list)-1] != ret {
-		lineStart := strings.LastIndexByte(string(content[:start]), '\n') + 1
+		lineStart := bytes.LastIndexByte(content[:start], '\n') + 1
 
 		sep := "; "
 		if strings.TrimSpace(string(content[lineStart:start])) == "" {

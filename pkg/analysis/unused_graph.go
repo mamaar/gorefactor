@@ -324,8 +324,8 @@ func (g *usageGraph) linkEmbeddedInterfaces(ws *types.Workspace) {
 	eachNamedInterface(ws, func(named *gotypes.Named, iface *gotypes.Interface) {
 		outer := g.nodes[named.Obj().Pos()]
 
-		for i := range iface.NumEmbeddeds() {
-			embedded, ok := gotypes.Unalias(iface.EmbeddedType(i)).(*gotypes.Named)
+		for etyp := range iface.EmbeddedTypes() {
+			embedded, ok := gotypes.Unalias(etyp).(*gotypes.Named)
 			if !ok || outer == nil {
 				continue
 			}

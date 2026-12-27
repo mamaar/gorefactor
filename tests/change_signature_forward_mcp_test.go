@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -181,9 +182,7 @@ func TestChangeSignature_RemoveReturnRefusesForwardersItCannotChange(t *testing.
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			files := map[string]string{"p/f.go": fwdF}
-			for k, v := range c.files {
-				files[k] = v
-			}
+			maps.Copy(files, c.files)
 
 			dir, isErr, msg := removeFwd(t, files, true, c.keep...)
 			if !isErr || !strings.Contains(msg, c.want) || strings.Contains(msg, "type errors") {

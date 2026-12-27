@@ -82,8 +82,8 @@ func (e *exposure) reach(t gotypes.Type) {
 			e.reach(m.Type())
 		}
 
-		for i := range t.NumEmbeddeds() {
-			e.reach(t.EmbeddedType(i))
+		for etyp := range t.EmbeddedTypes() {
+			e.reach(etyp)
 		}
 	case *gotypes.Struct:
 		for f := range t.Fields() {
@@ -121,8 +121,8 @@ func (e *exposure) reach(t gotypes.Type) {
 		e.params[t] = true
 		e.reach(t.Constraint())
 	case *gotypes.Union:
-		for i := range t.Len() {
-			e.reach(t.Term(i).Type())
+		for term := range t.Terms() {
+			e.reach(term.Type())
 		}
 	}
 }

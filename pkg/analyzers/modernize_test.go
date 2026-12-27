@@ -274,7 +274,7 @@ func (r *passRecorder) analyzer() *analysis.Analyzer {
 
 		r.passes = append(r.passes, rec)
 
-		return nil, nil
+		return nil, nil //nolint:nilnil // an analyzer without a result
 	}}
 }
 

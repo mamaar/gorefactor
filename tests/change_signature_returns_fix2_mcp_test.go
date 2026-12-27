@@ -59,6 +59,7 @@ func TestChangeSignature_RemoveReturnKeepsTheSourceOfTheKeptResults(t *testing.T
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := writeInlineWorkspace(t, c.files)
+
 			sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
 			defer sess.Close()
 
@@ -140,11 +141,13 @@ func TestChangeSignature_RemoveReturnFoldDirectlyBeforeTheFinalReturn(t *testing
 				}
 
 				dir := writeInlineWorkspace(t, files)
+
 				sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
 				defer sess.Close()
 
 				args := returnArgs("f", "p/f.go", "remove_return")
 				args["propagate"] = true
+
 				res := changeSig(t, sess, args)
 				if res.IsError {
 					t.Fatalf("refused: %s", errText(res))
@@ -218,6 +221,7 @@ func TestChangeSignature_RemoveReturnForwardersSplitByBuildTag(t *testing.T) {
 		}
 
 		dir := writeInlineWorkspace(t, files)
+
 		sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
 		defer sess.Close()
 

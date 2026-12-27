@@ -156,6 +156,7 @@ func (op *SafeDeleteOperation) targetsOf(ws *pkgtypes.Workspace, roots []*pkgtyp
 
 			if !seen[k] {
 				seen[k] = true
+
 				targets = append(targets, t)
 			}
 		}
