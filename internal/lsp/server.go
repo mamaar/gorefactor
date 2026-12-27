@@ -511,6 +511,12 @@ func (s *server) filesChanged(params json.RawMessage) error {
 
 // changed takes in what changed on disk.
 func (s *server) changed(paths []string) error {
+	// Files of other kinds come and go all the time, and must not end the work.
+	paths = s.nav.Concerns(paths)
+	if len(paths) == 0 {
+		return nil
+	}
+
 	s.diagnosis.change(s.ctx, paths...)
 	defer s.diagnosis.change(s.ctx, paths...)
 

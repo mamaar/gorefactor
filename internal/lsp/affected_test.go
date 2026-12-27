@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // watchingEditor is editor for a client that tells of changed files itself.
@@ -101,4 +102,74 @@ func TestServe_ARenameShowsInAnOpenExternalTest(t *testing.T) {
 
 	c.change(t, imported, "package b\n\nvar W = 1\n")
 	c.publishedFor(t, path, mentions("undefined: b.V"))
+}
+
+func TestServe_FilesThatAreNotGoDoNotHoldUpDiagnostics(t *testing.T) {
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "a.go": "package a\n", ".git/objects/ab/x": ""})
+	path := filepath.Join(root, "a.go")
+	c := watchingEditor(t, root)
+
+	c.didOpen(t, path, "package a\n")
+	c.publishedFor(t, path, clean)
+
+	// One every 100 ms, which is less than it takes to settle.
+	var events []map[string]any
+
+	for _, name := range []string{"x.o", ".git/objects/ab"} {
+		events = append(events, map[string]any{"uri": uriOf(filepath.Join(root, name)), "type": created})
+	}
+
+	stop, stopped := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		defer close(stopped)
+
+		for range 100 {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+
+			err := writeMessage(c.in, map[string]any{
+				"method": "workspace/didChangeWatchedFiles", "params": map[string]any{"changes": events},
+			})
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	// A change of the text must be published while the files keep coming.
+	c.send(t, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+		"textDocument":   map[string]any{"uri": uriOf(path), "version": 2},
+		"contentChanges": []map[string]any{{"text": "package a\n\nvar x int = \"\"\n"}},
+	}})
+
+	c.publishedFor(t, path, mentions("cannot use"))
+
+	select {
+	case <-stopped:
+		t.Error("published only once the files stopped coming")
+	default:
+	}
+
+	close(stop)
+	<-stopped
+}
+
+func TestServe_ANewFileThatIsNotGoDoesNotEndAPull(t *testing.T) {
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "a.go": "package a\n", "x.log": ""})
+	c := connect(t)
+	c.start(t, root)
+
+	c.send(t, map[string]any{"id": 100, "method": "textDocument/diagnostic", "params": map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(filepath.Join(root, "a.go"))},
+	}})
+	c.changed(t, created, filepath.Join(root, "x.log"))
+
+	r := c.receive(t)
+	if r.ID != 100 || r.Error != nil {
+		t.Errorf("reply %d: %v", r.ID, r.Error)
+	}
 }

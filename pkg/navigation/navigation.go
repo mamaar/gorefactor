@@ -278,6 +278,19 @@ func (n *Navigator) Prepare() error {
 	return nil
 }
 
+// Concerns returns those of paths, created, edited or removed on disk, that
+// lookups can depend on: Go and module files, and the folders that hold or held
+// some.
+func (n *Navigator) Concerns(paths []string) []string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
+		files, reload := n.expand([]string{path})
+		return len(files) == 0 && !reload
+	})
+}
+
 // Changed takes in files and folders that were created, edited or removed on disk.
 func (n *Navigator) Changed(paths []string) error {
 	n.mu.Lock()
