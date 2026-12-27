@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/module"
@@ -37,7 +38,7 @@ func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "lint",
 		Description: "Run gorefactor's analyzers, the go vet passes and the other linters gorefactor-lint bundles, or the subset named in `analyzers`, and list the findings by file and line with a count per analyzer. " +
-			"Reports the findings of the gorefactor-lint command, but leaves out the analyzers that need facts about dependencies: inline, lostcancel, nilness, printf, unusedwrite, newexpr, SA1019 and nolintlint. Naming one of these is an error; run gorefactor-lint for them. cgocall finds nothing here either. A `//nolint` or `//nolint:<analyzer>` comment suppresses findings as in golangci-lint: on its own line, or in the whole declaration or statement below it; the detect_* and fix_* tools honour it too. Generated files are left out and counted in generated_files_skipped. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options. " +
+			"Reports the findings of the gorefactor-lint command, but leaves out the analyzers that need facts about dependencies: inline, lostcancel, nilness, printf, unusedwrite, newexpr, SA1019 and nolintlint. Naming one of these is an error; run gorefactor-lint for them. cgocall finds nothing here either. In packages that import \"C\" only gorefactor's own analyzers, wsl_v5 and the passes that run despite type errors report; such a package is listed in skipped_packages. An analyzer that fails on a package is listed in failures, beside the findings of the rest. A `//nolint` or `//nolint:<analyzer>` comment suppresses findings as in golangci-lint: on its own line, or in the whole declaration or statement below it; the detect_* and fix_* tools honour it too. Generated files are left out and counted in generated_files_skipped. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options. " +
 			"unusedexport, unusedparam, singleimpliface and singleuserfunc judge by the whole workspace under every build configuration, also with `package`; uses outside the workspace are not seen. A message that ends in a tool name and a JSON object is the call that fixes the finding.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in LintInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
@@ -50,7 +51,7 @@ func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 
 		state.GetEngine().EnsureTypeCheckedPackage(ws, in.Package)
 
-		findings, skipped, err := lint(ws, module.Of(state.GetEngine()), in)
+		findings, skipped, failures, err := lint(ws, module.Of(state.GetEngine()), in)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
@@ -75,12 +76,16 @@ func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 			out["skipped_packages"] = skipped
 		}
 
+		if len(failures) > 0 {
+			out["failures"] = failures
+		}
+
 		return textResult(out), nil, nil
 	})
 }
 
-// lint returns the findings in file order and the packages left unanalyzed.
-func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, []string, error) {
+// lint runs the analyzers in.Analyzers names, or all of them.
+func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, []string, []string, error) {
 	selected := suite.WithoutFacts
 
 	if len(in.Analyzers) > 0 {
@@ -88,7 +93,7 @@ func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, [
 
 		selected, err = analyzersNamed(in.Analyzers, suite.WithoutFacts)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
@@ -102,16 +107,26 @@ func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, [
 		}
 	}
 
+	return runLint(ws, m, selected, in.Package)
+}
+
+// runLint returns the findings in file order, the packages left unanalyzed and
+// the analyzers that failed, whose other findings are among the rest.
+func runLint(ws *types.Workspace, m *module.Module, selected []*analysis.Analyzer, pkg string) ([]LintFinding, []string, []string, error) {
 	findings := []LintFinding{}
 
-	var skipped []string
+	var skipped, failures []string
 
 	shared := analyzers.NewShared()
 
 	for _, a := range selected {
-		rr, err := analyzers.Run(ws, a, in.Package, analyzers.WithModule(m), analyzers.WithShared(shared))
+		rr, err := analyzers.Run(ws, a, pkg, analyzers.WithModule(m), analyzers.WithShared(shared))
+		if rr == nil {
+			return nil, nil, nil, fmt.Errorf("%s: %w", a.Name, err)
+		}
+
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", a.Name, err)
+			failures = append(failures, fmt.Sprintf("%s: %v", a.Name, err))
 		}
 
 		skipped = mergeSorted(skipped, rr.Skipped)
@@ -132,5 +147,5 @@ func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, [
 		)
 	})
 
-	return findings, skipped, nil
+	return findings, skipped, failures, nil
 }

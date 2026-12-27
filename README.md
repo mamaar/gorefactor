@@ -58,8 +58,10 @@ configuration, or that of the file asked from if the host's leaves it out.
 
 `gorefactor-lint ./...` runs the analyzers behind the `detect_*` tools with their default options, those listed
 below, and the [bundled linters](#bundled-linters), outside the MCP server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the
-suggested fixes. The `lint` tool reports the same findings inside the server, with two exceptions. In cgo files `nilnil`,
-`nilreceiver` and those listed below report only there. And it leaves out the analyzers that need facts about
+suggested fixes. The `lint` tool reports the same findings inside the server, with two exceptions. In packages that
+`import "C"`, whose C declarations the server has no types for, only gorefactor's own analyzers, `wsl_v5` and the
+bundled passes that run despite type errors report, and the tool lists the package as skipped. In cgo files themselves
+`nilnil`, `nilreceiver` and those listed below report only in the server. And it leaves out the analyzers that need facts about
 dependencies, whose code the server does not load: `inline`, `lostcancel`, `nilness`, `printf`, `unusedwrite`,
 `newexpr`, `SA1019` and `nolintlint`. `cgocall` finds nothing there either. In the command, the other bundled passes say nothing
 in cgo files, where `go vet` does.

@@ -2,10 +2,12 @@ package tests_test
 
 import (
 	"encoding/json"
+	"go/build"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -228,5 +230,50 @@ func TestLint_SeesFilesTheBuildLeavesOutAsTheyChange(t *testing.T) {
 
 	if got := callJSON(t, sess, "lint", args)["total_count"]; got != 0.0 {
 		t.Errorf("got %v findings with b_plan9.go using count, want none", got)
+	}
+}
+
+func TestLint_ACgoPackageDoesNotCostTheOthers(t *testing.T) {
+	if !build.Default.CgoEnabled {
+		t.Skip("cgo is off")
+	}
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), writeInlineWorkspace(t, map[string]string{
+		"go.mod": "module example.com/c\n\ngo 1.24\n",
+		"c/c.go": `package c
+
+// static int one(void) { return 1; }
+import "C"
+
+func Count(limit int) (n int) {
+	for i := 0; i < limit; i++ {
+		n += int(C.one())
+	}
+
+	return n
+}
+
+func Loud(loud bool) {}
+`,
+		"p/p.go": "package p\n\nfunc F(n int) {\n\tfor i := 0; i < n; i++ {\n\t}\n}\n",
+	}))
+	defer sess.Close()
+
+	text := errText(callTool(t, sess, "lint", map[string]any{"analyzers": []string{"intrange", "unused", "boolparam"}}))
+
+	var out struct {
+		Counts   map[string]int `json:"counts"`
+		Skipped  []string       `json:"skipped_packages"`
+		Failures []string       `json:"failures"`
+	}
+
+	err := json.Unmarshal([]byte(text), &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]int{"intrange": 1, "boolparam": 1}
+	if !reflect.DeepEqual(out.Counts, want) || !slices.Equal(out.Skipped, []string{"example.com/c/c"}) || len(out.Failures) != 0 {
+		t.Errorf("got %s", text)
 	}
 }

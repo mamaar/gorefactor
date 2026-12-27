@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -396,5 +397,40 @@ func TestRun_SharedResultsFollowTheFilesAnAnalyzerSees(t *testing.T) {
 		if seen != want {
 			t.Errorf("despite errors %v: inspector covers %d files, want %d", despiteErrors, seen, want)
 		}
+	}
+}
+
+func TestRun_APackageThatFailsDoesNotCostTheOthers(t *testing.T) {
+	fset := token.NewFileSet()
+	ws := &types.Workspace{Packages: map[string]*types.Package{}, FileSet: fset}
+
+	for _, name := range []string{"a", "b", "c"} {
+		astFile, err := parser.ParseFile(fset, name+".go", "package "+name, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		pkg := &types.Package{Name: name, Path: name, ImportPath: name}
+		pkg.Files = map[string]*types.File{name + ".go": {Path: name + ".go", AST: astFile, Package: pkg}}
+		ws.Packages[name] = pkg
+	}
+
+	failsOnB := &analysis.Analyzer{Name: "failsonb", Doc: "panics on b", Run: func(pass *analysis.Pass) (any, error) {
+		if pass.Files[0].Name.Name == "b" {
+			panic("boom")
+		}
+
+		pass.Reportf(pass.Files[0].Pos(), "seen")
+
+		return "", nil
+	}}
+
+	rr, err := analyzers.Run(ws, failsOnB, "")
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("got error %v, want the panic", err)
+	}
+
+	if rr == nil || len(rr.Diagnostics) != 2 {
+		t.Fatalf("got %+v, want the findings of a and c", rr)
 	}
 }

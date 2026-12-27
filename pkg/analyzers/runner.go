@@ -1,6 +1,7 @@
 package analyzers
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -27,9 +28,9 @@ type RunResult struct {
 	Result      any
 	Diagnostics []analysis.Diagnostic
 	// Skipped lists the import paths of packages left unanalyzed because they
-	// have type errors and the analyzer does not set RunDespiteErrors, and the
-	// test files of analyzed packages it left out for the same reason, as
-	// "import/path (file_test.go)".
+	// have type errors, or import "C", and the analyzer does not set
+	// RunDespiteErrors, and the test files of analyzed packages it left out for
+	// type errors, as "import/path (file_test.go)".
 	Skipped []string
 }
 
@@ -40,6 +41,12 @@ type Option func(*runState)
 // belongs to.
 func WithModule(m *module.Module) Option {
 	return func(rs *runState) { rs.module = m }
+}
+
+// WithCgoPackages runs an analyzer on packages that import "C" though it does
+// not run despite errors. What C declares has no type there, which can panic it.
+func WithCgoPackages() Option {
+	return func(rs *runState) { rs.cgoPackages = true }
 }
 
 // Shared holds what runs over the same unchanged workspace have in common: the
@@ -68,8 +75,9 @@ func WithShared(s *Shared) Option {
 // package is reported on, and it is an error if there is none; otherwise all
 // packages are. An analyzer that uses facts also runs, unreported, on the
 // workspace packages the filtered package imports, so their facts exist. An
-// analyzer that requires module.Analyzer also needs WithModule. A panic in an
-// analyzer is returned as an error.
+// analyzer that requires module.Analyzer also needs WithModule. A package the
+// analyzer fails or panics on does not stop the others: their result is returned
+// with the joined errors.
 func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...Option) (*RunResult, error) {
 	var packages []*wstypes.Package
 
@@ -99,12 +107,15 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 
 	combined := &RunResult{}
 
+	var failures []error
+
 	for _, pkg := range dependenciesFirst(ws, packages, pkgFilter != "" && UsesFacts(a)) {
 		reported := slices.Contains(packages, pkg)
 
 		rr, err := rs.runPackage(a, pkg)
 		if err != nil {
-			return nil, fmt.Errorf("run: %w", err)
+			failures = append(failures, fmt.Errorf("run: %w", err))
+			continue
 		}
 
 		if !reported {
@@ -116,7 +127,7 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 		combined.Result = mergeResults(combined.Result, rr.Result)
 	}
 
-	return combined, nil
+	return combined, errors.Join(failures...)
 }
 
 // UsesFacts reports whether a or an analyzer it requires exchanges facts. Run
@@ -159,8 +170,9 @@ func mergeResults(acc, next any) any {
 type runState struct {
 	*Shared
 
-	ws     *wstypes.Workspace
-	module *module.Module
+	ws          *wstypes.Workspace
+	module      *module.Module
+	cgoPackages bool
 }
 
 // factKey names a fact. Objects reachable by an object path are keyed by it,
@@ -337,10 +349,29 @@ func importEdges(ws *wstypes.Workspace) map[string][]string {
 	return edges
 }
 
+// cgoSafe names the analyzers that do without the types of what C declares,
+// though they do not run despite errors.
+var cgoSafe = []string{
+	"boolparam", "ctxbackground", "errmsgstyle", "getterprefix", "paramcount", "receivername",
+	"resultcount", "singleimpliface", "singleuserfunc", "unusedexport", "unusedparam", "writeonly",
+}
+
+func importsC(pkg *wstypes.Package) bool {
+	for _, f := range pkg.Files {
+		if slices.ContainsFunc(f.AST.Imports, func(spec *ast.ImportSpec) bool { return spec.Path.Value == `"C"` }) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // runPackage executes an analyzer against the units of a single workspace package.
 func (rs *runState) runPackage(a *analysis.Analyzer, pkg *wstypes.Package) (*RunResult, error) {
 	units, failed, externalFailed := unitsOf(pkg, a)
-	if failed && !a.RunDespiteErrors {
+	// With FakeImportC what C declares has no type, and no error says so.
+	cgo := !rs.cgoPackages && !slices.Contains(cgoSafe, a.Name) && importsC(pkg)
+	if !a.RunDespiteErrors && (failed || cgo) {
 		return &RunResult{Skipped: []string{pkg.ImportPath}}, nil
 	}
 

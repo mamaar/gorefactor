@@ -175,7 +175,8 @@ func collectFixes(state *MCPServer, selected []*analysis.Analyzer, pkgFilter str
 	var all []analysis.Diagnostic
 
 	for _, a := range selected {
-		rr, err := analyzers.Run(ws, a, pkgFilter)
+		// The modernizers leave what C declares alone, so cgo packages are fixed too.
+		rr, err := analyzers.Run(ws, a, pkgFilter, analyzers.WithCgoPackages())
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", a.Name, err)
 		}
