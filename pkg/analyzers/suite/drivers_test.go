@@ -1,6 +1,7 @@
 package suite_test
 
 import (
+	"cmp"
 	"fmt"
 	"go/token"
 	"io"
@@ -117,12 +118,15 @@ func standardFindings(t *testing.T, root string) map[string]bool {
 	return found
 }
 
-// finding renders d with its suggested edits.
+// finding renders d with its suggested edits, sorted by where they apply.
 func finding(fset *token.FileSet, a *analysis.Analyzer, d analysis.Diagnostic) string {
 	s := fmt.Sprintf("%s: %s: %s", fset.Position(d.Pos), a.Name, d.Message)
 
 	for _, fix := range d.SuggestedFixes {
-		for _, e := range fix.TextEdits {
+		edits := slices.Clone(fix.TextEdits)
+		slices.SortStableFunc(edits, func(a, b analysis.TextEdit) int { return cmp.Compare(a.Pos, b.Pos) })
+
+		for _, e := range edits {
 			start, end := analyzers.EditRange(fset, e)
 			s += fmt.Sprintf(" [%d-%d %q]", start.Offset, end.Offset, e.NewText)
 		}

@@ -4,6 +4,7 @@ package suppress
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"reflect"
 	"slices"
@@ -22,7 +23,12 @@ type Data struct {
 	generated  map[string]bool         // by file name
 	directives map[string][]*Directive // by file name
 
-	mu sync.Mutex // guards Directive.used
+	// outside holds the directives of files the pass does not cover, which
+	// cgocall and the passes over build-ignored files parse on their own. They
+	// are not judged by Directives, as most passes never see those files.
+	outside map[string][]*Directive
+
+	mu sync.Mutex // guards generated, outside and Directive.used
 }
 
 // Directive is one //nolint comment and the lines it covers.
@@ -36,6 +42,9 @@ type Directive struct {
 
 // Directives returns the directives of the files that are not generated.
 func (d *Data) Directives() []*Directive {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
 	var all []*Directive
 
 	for name, directives := range d.directives {
@@ -78,7 +87,12 @@ func Covered(pass *analysis.Pass, pos token.Pos) bool {
 	d := pass.ResultOf[Analyzer].(*Data)
 	p := pass.Fset.PositionFor(pos, false)
 
-	return d.generated[p.Filename] || slices.ContainsFunc(d.directives[p.Filename], func(dir *Directive) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	directives := d.of(p.Filename)
+
+	return d.generated[p.Filename] || slices.ContainsFunc(directives, func(dir *Directive) bool {
 		return dir.from <= p.Line && p.Line <= dir.to &&
 			(dir.Linters == nil || slices.Contains(dir.Linters, strings.ToLower(pass.Analyzer.Name)) || slices.Contains(dir.Linters, OwnAnalyzers))
 	})
@@ -88,12 +102,14 @@ func Covered(pass *analysis.Pass, pos token.Pos) bool {
 func at(pass *analysis.Pass, pos token.Pos, linters ...string) bool {
 	d := pass.ResultOf[Analyzer].(*Data)
 	p := pass.Fset.PositionFor(pos, false)
-	suppressed := d.generated[p.Filename]
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	for _, dir := range d.directives[p.Filename] {
+	found := d.of(p.Filename)
+	suppressed := d.generated[p.Filename]
+
+	for _, dir := range found {
 		if p.Line < dir.from || dir.to < p.Line {
 			continue
 		}
@@ -115,8 +131,35 @@ func at(pass *analysis.Pass, pos token.Pos, linters ...string) bool {
 	return suppressed
 }
 
+// of returns the directives of the named file, reading a Go file that is not of
+// the pass as the analyzer reporting on it did: from disk. d.mu must be held.
+func (d *Data) of(name string) []*Directive {
+	if directives, ok := d.directives[name]; ok {
+		return directives
+	}
+
+	if directives, ok := d.outside[name]; ok || !strings.HasSuffix(name, ".go") {
+		return directives
+	}
+
+	var found []*Directive
+
+	fset := token.NewFileSet()
+
+	// A syntax error leaves a partial AST, a read error none: nothing to honour.
+	file, _ := parser.ParseFile(fset, name, nil, parser.ParseComments|parser.SkipObjectResolution)
+	if file != nil {
+		found = directives(fset, file)
+		d.generated[name] = ast.IsGenerated(file)
+	}
+
+	d.outside[name] = found
+
+	return found
+}
+
 func run(pass *analysis.Pass) (any, error) {
-	d := &Data{generated: make(map[string]bool), directives: make(map[string][]*Directive)}
+	d := &Data{generated: make(map[string]bool), directives: make(map[string][]*Directive), outside: make(map[string][]*Directive)}
 
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.FileStart).Name()

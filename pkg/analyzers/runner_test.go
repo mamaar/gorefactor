@@ -1,6 +1,7 @@
 package analyzers_test
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
@@ -12,6 +13,8 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/inspector"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errorwrap"
@@ -272,5 +275,126 @@ func TestRun_PackagesWithTheSameNameKeepTheirOwnResults(t *testing.T) {
 				t.Errorf("got %d findings, want 1: %v", len(rr.Diagnostics), rr.Result)
 			}
 		})
+	}
+}
+
+func TestRun_ReadFileServesTheBufferOfAnIgnoredFile(t *testing.T) {
+	fset := token.NewFileSet()
+
+	astFile, err := parser.ParseFile(fset, "lib.go", "package lib\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const buffer = "//go:build ignore\n\npackage lib\n"
+
+	pkg := &types.Package{
+		Name:         "lib",
+		Path:         "test/lib",
+		Files:        map[string]*types.File{"lib.go": {Path: "lib.go", AST: astFile}},
+		IgnoredFiles: map[string]*types.File{"gen.go": {Path: "gen.go", OriginalContent: []byte(buffer)}},
+	}
+	ws := &types.Workspace{Packages: map[string]*types.Package{"test/lib": pkg}, FileSet: fset}
+
+	a := &analysis.Analyzer{
+		Name: "ignored",
+		Doc:  "reads the ignored files",
+		Run: func(pass *analysis.Pass) (any, error) {
+			if !slices.Equal(pass.IgnoredFiles, []string{"gen.go"}) {
+				t.Fatalf("ignored files = %v", pass.IgnoredFiles)
+			}
+
+			content, err := pass.ReadFile("gen.go")
+
+			return string(content), err
+		},
+	}
+
+	rr, err := analyzers.Run(ws, a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rr.Result != buffer {
+		t.Fatalf("content = %q, want %q", rr.Result, buffer)
+	}
+}
+
+type seenFact struct{}
+
+func (*seenFact) AFact() {}
+
+func TestRun_FactsOfPackagesWithoutGoModDoNotCollide(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a/a.go": "package a\n\nfunc F() {}\n", "b/b.go": "package b\n\nfunc F() {}\n"})
+
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	ws, err := engine.LoadWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	engine.EnsureTypeCheckedPackage(ws, "")
+
+	a := &analysis.Analyzer{
+		Name:      "seen",
+		Doc:       "reports an F that has a fact before it exports one",
+		FactTypes: []analysis.Fact{(*seenFact)(nil)},
+		Run: func(pass *analysis.Pass) (any, error) {
+			f := pass.Pkg.Scope().Lookup("F")
+			if pass.ImportObjectFact(f, &seenFact{}) {
+				pass.Reportf(f.Pos(), "has a fact already")
+			}
+
+			pass.ExportObjectFact(f, &seenFact{})
+
+			return nil, nil //nolint:nilnil // an analyzer without a result
+		},
+	}
+
+	rr, err := analyzers.Run(ws, a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rr.Diagnostics) != 0 {
+		t.Errorf("got %v, want no package to see the other's fact", rr.Diagnostics)
+	}
+}
+
+// A required analyzer's result covers the files of the pass it was made for.
+func TestRun_SharedResultsFollowTheFilesAnAnalyzerSees(t *testing.T) {
+	ws, shared := excludedTestFilePackage(t), analyzers.NewShared()
+
+	for _, despiteErrors := range []bool{false, true} {
+		var seen int
+
+		a := &analysis.Analyzer{
+			Name:             "inspected",
+			Doc:              "counts the files the inspector covers",
+			RunDespiteErrors: despiteErrors,
+			Requires:         []*analysis.Analyzer{inspect.Analyzer},
+			Run: func(pass *analysis.Pass) (any, error) {
+				in := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+				in.Preorder([]ast.Node{(*ast.File)(nil)}, func(ast.Node) { seen++ })
+
+				return nil, nil //nolint:nilnil // an analyzer without a result
+			},
+		}
+
+		_, err := analyzers.Run(ws, a, "", analyzers.WithShared(shared))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := 1
+		if despiteErrors {
+			want = 2
+		}
+
+		if seen != want {
+			t.Errorf("despite errors %v: inspector covers %d files, want %d", despiteErrors, seen, want)
+		}
 	}
 }

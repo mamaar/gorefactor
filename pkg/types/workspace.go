@@ -29,6 +29,10 @@ type Workspace struct {
 	// package-level interfaces of the dependencies at paths declare, unexported
 	// interfaces included. Nil in a workspace that was not loaded by a parser.
 	DependencyInterfaceMethods func(paths []string) map[string]bool
+
+	// OtherFiles lists the assembly, C and other non-Go sources of a directory,
+	// split by whether BuildConfig builds them. Nil like the above.
+	OtherFiles func(dir string) (built, ignored []string, err error)
 }
 
 // Package represents a single Go package
@@ -41,7 +45,12 @@ type Package struct {
 	Symbols    *SymbolTable
 	Imports    []string         // Direct imports
 	TestFiles  map[string]*File // Test files
-	TypesInfo  *gotypes.Info    // Semantic type info (may be nil if type-checking failed)
+
+	// IgnoredFiles holds the Go files of Dir that BuildConfig leaves out of
+	// Files and TestFiles, by name. Their AST may be nil or partial.
+	IgnoredFiles map[string]*File
+
+	TypesInfo *gotypes.Info // Semantic type info (may be nil if type-checking failed)
 
 	// TypesPkg is the type-checked package. go/types.Config.Check returns a
 	// non-nil, Complete() package even when checking fails (partial results

@@ -183,3 +183,50 @@ func TestLint_ModuleRulesSeeEditsOfOtherPackages(t *testing.T) {
 		t.Errorf("got %v findings after b uses F, want none", got)
 	}
 }
+
+func TestLint_ReportsVetFindingsAndRefusesAnalyzersThatNeedFacts(t *testing.T) {
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), writeInlineWorkspace(t, map[string]string{
+		"go.mod": "module example.com/lint\n\ngo 1.22\n",
+		"a/a.go": "package a\n\nfunc init() {\n\tx := 0\n\tx = x\n\t_ = x\n}\n",
+	}))
+	defer sess.Close()
+
+	out := callJSON(t, sess, "lint", map[string]any{"analyzers": []string{"assign"}})
+	if out["total_count"] != 1.0 {
+		t.Errorf("got %v, want the self-assignment", out)
+	}
+
+	res := callTool(t, sess, "lint", map[string]any{"analyzers": []string{"printf"}})
+	if !res.IsError || !strings.Contains(errText(res), `unknown analyzer "printf"`) {
+		t.Errorf("got %s, want printf refused", errText(res))
+	}
+}
+
+// atomictypes must not rewrite a variable that a file it cannot see uses.
+func TestLint_SeesFilesTheBuildLeavesOutAsTheyChange(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"go.mod": "module example.com/lint\n\ngo 1.24\n",
+		"a/a.go": "package a\n\nimport \"sync/atomic\"\n\nvar count int32\n\nfunc add() { atomic.AddInt32(&count, 1) }\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	args := map[string]any{"analyzers": []string{"atomictypes"}}
+	if got := callJSON(t, sess, "lint", args)["total_count"]; got != 1.0 {
+		t.Fatalf("got %v findings, want count", got)
+	}
+
+	other := filepath.Join(dir, "a/b_plan9.go")
+
+	err := os.WriteFile(other, []byte("package a\n\nimport \"sync/atomic\"\n\nfunc more() { atomic.AddInt32(&count, 1) }\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	callJSON(t, sess, "touch", map[string]any{"files": []string{other}})
+
+	if got := callJSON(t, sess, "lint", args)["total_count"]; got != 0.0 {
+		t.Errorf("got %v findings with b_plan9.go using count, want none", got)
+	}
+}
