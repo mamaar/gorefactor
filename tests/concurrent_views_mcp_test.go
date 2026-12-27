@@ -30,9 +30,10 @@ func TestToolsSharingTheBuildConfigurationsRunTogether(t *testing.T) {
 		},
 	}
 
-	var wg sync.WaitGroup
+	// Each round is a new chance for the runs to overlap.
+	for range 20 {
+		var wg sync.WaitGroup
 
-	for range 3 {
 		for tool, args := range calls {
 			wg.Go(func() {
 				res, err := sess.CallTool(t.Context(), &mcpsdk.CallToolParams{Name: tool, Arguments: args})
@@ -44,7 +45,7 @@ func TestToolsSharingTheBuildConfigurationsRunTogether(t *testing.T) {
 				}
 			})
 		}
-	}
 
-	wg.Wait()
+		wg.Wait()
+	}
 }
