@@ -1,8 +1,8 @@
 // Package lsp serves go to definition, type definition and implementations,
-// find references, hover, call and type hierarchies, symbols and diagnostics
-// over the Language Server Protocol. It answers for the text of open documents.
-// Edits to other files it learns from the client, or else by watching the
-// folders.
+// find references, hover, call and type hierarchies, symbols, diagnostics,
+// formatting and sorted imports over the Language Server Protocol. It answers
+// for the text of open documents. Edits to other files it learns from the
+// client, or else by watching the folders.
 package lsp
 
 import (
@@ -115,9 +115,11 @@ type method func(s *server, ctx context.Context, snap *navigation.Snapshot, para
 var methods = map[string]method{
 	"callHierarchy/incomingCalls":       (*server).incomingCalls,
 	"callHierarchy/outgoingCalls":       (*server).outgoingCalls,
+	"textDocument/codeAction":           (*server).codeAction,
 	"textDocument/definition":           (*server).definition,
 	"textDocument/diagnostic":           (*server).diagnostic,
 	"textDocument/documentSymbol":       (*server).documentSymbol,
+	"textDocument/formatting":           (*server).formatting,
 	"textDocument/hover":                (*server).hover,
 	"textDocument/implementation":       (*server).implementation,
 	"textDocument/prepareCallHierarchy": (*server).prepareCallHierarchy,
@@ -730,6 +732,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"callHierarchyProvider":   true,
 		"typeHierarchyProvider":   true,
 		"workspaceSymbolProvider": true,
+
+		"documentFormattingProvider": true,
+		"codeActionProvider":         map[string]any{"codeActionKinds": []string{organizeImports}},
+
 		"workspace": map[string]any{
 			"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
 		},

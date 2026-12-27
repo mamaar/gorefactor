@@ -39,8 +39,8 @@ The types of dependencies come from the Go build cache. The first load after a G
 ## Language server
 
 `gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
-hierarchy, type hierarchy, document symbols, workspace symbols and diagnostics over the Language Server Protocol on
-stdio, for editors and viewers.
+hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, formatting and sorting imports over the
+Language Server Protocol on stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
@@ -66,6 +66,8 @@ stdio, for editors and viewers.
   its own name unless the query has a dot. Files that build constraints leave out are searched; dependencies are not.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 - [Diagnostics](#diagnostics) are compiler errors, `go vet` findings and gorefactor's own findings.
+- Formatting is `gofmt`. The code action `source.organizeImports` groups and sorts the imports as the MCP tool `touch`
+  does; it adds none that are missing and removes none that are unused. Generated files are left alone.
 
 It serves every workspace folder, and follows `workspace/didChangeWorkspaceFolders`. Without a folder it serves the
 module around the first file opened. Requests are answered concurrently, each for the text as it was when sent, and can
