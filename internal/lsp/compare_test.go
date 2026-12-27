@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"maps"
 	"net/textproto"
 	"os"
 	"os/exec"
@@ -21,18 +22,21 @@ import (
 	"testing"
 )
 
-// comparison is a request both servers are sent at every identifier.
+// comparison is a request both servers are sent at every identifier, or once
+// per file.
 type comparison struct {
-	method string
+	method  string
+	perFile bool
 	// answer reduces a result to strings that are equal when the servers agree.
 	answer func(t *testing.T, root string, result json.RawMessage) []string
 }
 
 var comparisons = []comparison{
-	{"textDocument/definition", locationAnswer},
-	{"textDocument/references", locationAnswer},
-	{"textDocument/hover", signatureAnswer},
-	{"textDocument/typeDefinition", locationAnswer},
+	{method: "textDocument/definition", answer: locationAnswer},
+	{method: "textDocument/references", answer: locationAnswer},
+	{method: "textDocument/hover", answer: signatureAnswer},
+	{method: "textDocument/typeDefinition", answer: locationAnswer},
+	{method: "textDocument/documentSymbol", perFile: true, answer: symbolAnswer},
 }
 
 // intended lists the differences from gopls that are on purpose.
@@ -179,8 +183,17 @@ func TestCompareWithGopls(t *testing.T) {
 		p.open(files)
 	}
 
+	perFile := wholeFiles(root, files)
+
 	for _, c := range comparisons {
+		places := places
+		if c.perFile {
+			places = perFile
+		}
+
 		t.Run(c.method, func(t *testing.T) {
+			t.Parallel()
+
 			var a, b []reply
 
 			var wg sync.WaitGroup
@@ -275,6 +288,45 @@ func locationAnswer(t *testing.T, root string, result json.RawMessage) []string 
 	}
 
 	slices.Sort(out)
+
+	return out
+}
+
+// symbolAnswer is a line for each symbol, its children indented below it.
+func symbolAnswer(t *testing.T, _ string, result json.RawMessage) []string {
+	t.Helper()
+
+	var found []documentSymbol
+
+	err := json.Unmarshal(result, &found)
+	if err != nil {
+		t.Fatalf("%v: %s", err, result)
+	}
+
+	var out []string
+
+	var add func(indent string, symbols []documentSymbol)
+
+	add = func(indent string, symbols []documentSymbol) {
+		for _, s := range symbols {
+			out = append(out, fmt.Sprintf("%s%s %d %q %v %v", indent, s.Name, s.Kind, s.Detail, s.Range, s.SelectionRange))
+			add(indent+"  ", s.Children)
+		}
+	}
+	add("", found)
+
+	return out
+}
+
+// wholeFiles is a place for each file, in the order of their names.
+func wholeFiles(root string, files map[string]string) []comparedPlace {
+	var out []comparedPlace
+
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		name := strings.TrimPrefix(path, root+string(filepath.Separator))
+		params := map[string]any{"textDocument": map[string]any{"uri": uriOf(path)}}
+		out = append(out, comparedPlace{name: name, identifier: filepath.Base(path), params: params})
+	}
 
 	return out
 }
@@ -533,7 +585,8 @@ func (p *peer) initialize(t *testing.T, root string) {
 		"rootUri":          uriOf(root),
 		"workspaceFolders": []map[string]any{{"uri": uriOf(root), "name": "root"}},
 		"capabilities": map[string]any{"textDocument": map[string]any{
-			"hover": map[string]any{"contentFormat": []string{"markdown"}},
+			"hover":          map[string]any{"contentFormat": []string{"markdown"}},
+			"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
 		}},
 	})
 	if !ok || r.Error != nil {

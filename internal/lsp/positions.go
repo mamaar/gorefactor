@@ -92,6 +92,11 @@ func (e encoding) step(text []byte) (size, width int) {
 	return size, 1
 }
 
+// span is the range of l in content, the text of its file.
+func (s *server) span(content []byte, l navigation.Location) span {
+	return span{Start: s.encoding.position(content, l.Offset), End: s.encoding.position(content, l.End)}
+}
+
 // locations converts ranges of bytes to the client's terms, reading each file once.
 func (s *server) locations(snap *navigation.Snapshot, ranges []navigation.Location) ([]location, error) {
 	contents := make(map[string][]byte)
@@ -114,7 +119,7 @@ func (s *server) locations(snap *navigation.Snapshot, ranges []navigation.Locati
 			return nil, fmt.Errorf("%s changed on disk without notice", r.Path)
 		}
 
-		out = append(out, location{URI: uriOf(r.Path), Range: span{Start: s.encoding.position(content, r.Offset), End: s.encoding.position(content, r.End)}})
+		out = append(out, location{URI: uriOf(r.Path), Range: s.span(content, r)})
 	}
 
 	return out, nil

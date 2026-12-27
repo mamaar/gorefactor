@@ -39,6 +39,10 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	registerFindImplementations(s, state)
 
+	registerPackageOutline(s, state)
+
+	registerSearchSymbols(s, state)
+
 	registerComplexity(s, state)
 
 	registerUnused(s, state)

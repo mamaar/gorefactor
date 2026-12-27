@@ -61,6 +61,10 @@ func (v *View) InvalidateReferenceIndex() {
 	v.refIndex = nil
 }
 
+// Sources returns every file of the view's source tree, those its
+// configuration leaves out included.
+func (v *View) Sources() *SourceTree { return v.Parser.sources }
+
 // WarmExternals loads the view's third-party packages and type-checks those
 // its files import, without type-checking any workspace package.
 func (v *View) WarmExternals() { v.Parser.importer.warm() }

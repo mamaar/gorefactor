@@ -1,5 +1,5 @@
-// Package lsp serves go to definition, type definition, find references and
-// hover over the Language Server Protocol. It answers for the text of open
+// Package lsp serves go to definition, type definition, find references, hover
+// and symbols over the Language Server Protocol. It answers for the text of open
 // documents. Edits to other files it learns from the client, or else by
 // watching the folders.
 package lsp
@@ -74,10 +74,11 @@ type server struct {
 	requests   sync.WaitGroup
 	background sync.WaitGroup // watching, loading and asking the client
 
-	encoding encoding
-	markdown bool                  // the client shows Markdown in a hover
-	nav      *navigation.Navigator // set by initialize
-	shutdown bool
+	encoding      encoding
+	markdown      bool                  // the client shows Markdown in a hover
+	nestedSymbols bool                  // and symbols within symbols
+	nav           *navigation.Navigator // set by initialize
+	shutdown      bool
 
 	folders          []string
 	clientWatches    bool // the client tells of changed files
@@ -103,9 +104,11 @@ type method func(s *server, ctx context.Context, snap *navigation.Snapshot, para
 
 var methods = map[string]method{
 	"textDocument/definition":     (*server).definition,
+	"textDocument/documentSymbol": (*server).documentSymbol,
 	"textDocument/hover":          (*server).hover,
 	"textDocument/references":     (*server).references,
 	"textDocument/typeDefinition": (*server).typeDefinition,
+	"workspace/symbol":            (*server).workspaceSymbol,
 }
 
 // recovered runs f, and returns a panic in it as an error.
@@ -574,6 +577,9 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				Hover struct {
 					ContentFormat []string `json:"contentFormat"`
 				} `json:"hover"`
+				DocumentSymbol struct {
+					Hierarchical bool `json:"hierarchicalDocumentSymbolSupport"`
+				} `json:"documentSymbol"`
 			} `json:"textDocument"`
 			General struct {
 				PositionEncodings []encoding `json:"positionEncodings"`
@@ -601,6 +607,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	}
 
 	s.markdown = slices.Contains(p.Capabilities.TextDocument.Hover.ContentFormat, "markdown")
+	s.nestedSymbols = p.Capabilities.TextDocument.DocumentSymbol.Hierarchical
 	s.folders = folderPaths(folders)
 	s.nav = navigation.New(s.logger, s.folders...)
 	// The client's patterns are relative to its folders, so without any it watches nothing.
@@ -619,12 +626,14 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	return map[string]any{
 		"serverInfo": map[string]any{"name": "gorefactor-lsp"},
 		"capabilities": map[string]any{
-			"positionEncoding":       s.encoding,
-			"textDocumentSync":       map[string]any{"openClose": true, "change": fullSync},
-			"definitionProvider":     true,
-			"typeDefinitionProvider": true,
-			"hoverProvider":          true,
-			"referencesProvider":     true,
+			"positionEncoding":        s.encoding,
+			"textDocumentSync":        map[string]any{"openClose": true, "change": fullSync},
+			"definitionProvider":      true,
+			"typeDefinitionProvider":  true,
+			"hoverProvider":           true,
+			"referencesProvider":      true,
+			"documentSymbolProvider":  true,
+			"workspaceSymbolProvider": true,
 			"workspace": map[string]any{
 				"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
 			},
