@@ -23,3 +23,8 @@ func f(h http.Header, r *http.Request, m textproto.MIMEHeader, plain map[string]
 	_ = plain["etag"]
 	_ = m["etag"]
 }
+
+func appends(h http.Header) {
+	h["etag"] = append(h["etag"], "x")
+	h["etag"] = h["dnt"] // want `"dnt" is not canonical`
+}

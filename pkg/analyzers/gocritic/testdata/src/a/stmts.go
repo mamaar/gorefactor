@@ -299,3 +299,6 @@ func stillRead(a, b int, s string) (string, string) {
 
 	return x, y
 }
+
+// Implemented in assembly.
+func bodiless(X int)

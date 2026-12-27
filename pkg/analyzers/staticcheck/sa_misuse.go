@@ -49,6 +49,10 @@ func headerKeys(pass *analysis.Pass, n ast.Node) {
 		case *ast.AssignStmt:
 			for _, lhs := range n.Lhs {
 				stored[lhs] = true
+				// Reading what the statement stores back is part of storing it.
+				for _, rhs := range n.Rhs {
+					markSame(stored, rhs, lhs)
+				}
 			}
 		case *ast.IndexExpr:
 			t := pass.TypesInfo.TypeOf(n.X)
@@ -60,6 +64,19 @@ func headerKeys(pass *analysis.Pass, n ast.Node) {
 				pass.Reportf(n.Pos(), "keys in http.Header are canonicalized, %q is not canonical; "+
 					"fix the constant or use http.CanonicalHeaderKey", key)
 			}
+		}
+
+		return true
+	})
+}
+
+// markSame marks the expressions in n that are written as want is.
+func markSame(marked map[ast.Expr]bool, n, want ast.Expr) {
+	text := types.ExprString(want)
+
+	ast.Inspect(n, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && types.ExprString(e) == text {
+			marked[e] = true
 		}
 
 		return true

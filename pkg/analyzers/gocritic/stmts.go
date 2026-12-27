@@ -388,6 +388,11 @@ func (c checker) reads(list []ast.Stmt, id ast.Expr) bool {
 }
 
 func (c checker) capitalized(fn *ast.FuncDecl) {
+	// Without a body the names are only documentation.
+	if fn.Body == nil {
+		return
+	}
+
 	for _, fields := range []*ast.FieldList{fn.Recv, fn.Type.Params, fn.Type.Results} {
 		if fields == nil {
 			continue
