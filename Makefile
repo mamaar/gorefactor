@@ -40,10 +40,16 @@ fmt:
 	@echo "Formatting code..."
 	@go fmt ./...
 
-# Run linter
+# Analyzers of our own that still have findings in this repo. Fix the findings
+# of one, then take it out.
+LINT_BACKLOG := adjacentliterals boolparam complexity earlyreturn errmsgstyle errorwrap getterprefix ifinit \
+	missingctx paramcount resultcount singleuserfunc unusedexport unusedparam
+
+# Run linter. "go run" puts the toolchain go.mod asks for on PATH, which the
+# linter needs to load the standard library.
 lint:
 	@echo "Running linter..."
-	@golangci-lint run
+	@go run ./cmd/gorefactor-lint $(LINT_BACKLOG:%=-%=false) ./...
 
 # Development workflow - build and test
 dev: fmt build test

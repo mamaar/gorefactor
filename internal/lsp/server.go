@@ -207,7 +207,7 @@ func (s *server) documentChanged(m message) error {
 
 	path, err := pathOf(p.TextDocument.URI)
 	if err != nil {
-		return nil //nolint:nilerr // a document that is no file is in no package
+		return nil // a document that is no file is in no package
 	}
 
 	switch {

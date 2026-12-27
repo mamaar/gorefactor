@@ -61,7 +61,7 @@ below, and the [bundled linters](#bundled-linters), outside the MCP server. `-ni
 suggested fixes. The `lint` tool reports the same findings inside the server, with two exceptions. In cgo files `nilnil`,
 `nilreceiver` and those listed below report only there. And it leaves out the analyzers that need facts about
 dependencies, whose code the server does not load: `inline`, `lostcancel`, `nilness`, `printf`, `unusedwrite`,
-`newexpr` and `nolintlint`. `cgocall` finds nothing there either. In the command, the other bundled passes say nothing
+`newexpr`, `SA1019` and `nolintlint`. `cgocall` finds nothing there either. In the command, the other bundled passes say nothing
 in cgo files, where `go vet` does.
 
 `//nolint` or `//nolint:errorwrap,nilnil` keeps findings out, by the rules of golangci-lint: on the line of the finding,
@@ -114,7 +114,16 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 
 - `govet`: the passes of `go vet`, and `inline`, `deepequalerrors`, `nilness`, `sortslice` and `unusedwrite`
 - `modernize`: the suite of `golang.org/x/tools`
+- `copyloopvar`, `durationcheck`, `errcheck`, `errorlint`, `ineffassign`, `intrange`, `makezero`, `mirror`,
+  `predeclared`, `thelper`, `unconvert`, `unused`, `usetesting`, `wastedassign`
+- `gocritic`: the checkers go-critic enables by default
+- `misspell`: a short list of common typos, not a dictionary
+- `staticcheck`: some of its checks, listed below
+- `wsl_v5`, without its `decl` check
 - `nolintlint`: `//nolint` comments that are malformed or suppress nothing. Names it does not know are left alone
+
+The passes are listed in `pkg/analyzers/all/standard.go`, the other linters in `pkg/analyzers/all/linters.go`. There is
+no `exptostd`: uses of `golang.org/x/exp` that the standard library covers are not reported.
 
 A message ends in the names `//nolint` takes, as in `(govet printf)`: the first covers the whole group, the second one
 pass. Flags take the pass, as in `-printf=false`. `nolintlint` needs the test files, so it skips packages that have some
@@ -127,10 +136,10 @@ The `staticcheck` checks in `pkg/analyzers/staticcheck` are some of those of sta
 - `ST`: only `ST1005`, `ST1012`, `ST1019` and `ST1023`.
 - `QF`: only `QF1001` to `QF1004`, `QF1006`, `QF1008`, `QF1011` and `QF1012`.
 
+A `//nolint:staticcheck` where only a check that is not here would report counts as unused.
+
 If `gorefactor-lint` prints `analysis skipped due to errors in package` for the standard library, the `go` command on
 `PATH` is older than the one `go.mod` asks for. Put the newer one first on `PATH`, or use `go run`.
-
-They are listed in `pkg/analyzers/all/standard.go`.
 
 ## Tools
 
@@ -315,7 +324,7 @@ Threading aborts outright â€” making no changes at all and returning an error â€
 ```bash
 make test           # Run all tests
 make test-coverage  # Run tests with coverage report
-make lint           # Run gorefactor-lint on this repo
+make lint           # Run gorefactor-lint on this repo, without the analyzers in LINT_BACKLOG
 make fmt            # Format code
 make dev            # Format, build, and test
 ```
