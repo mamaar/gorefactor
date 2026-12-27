@@ -171,3 +171,17 @@ func TestFindImplementations_UnknownMethodOnConcreteTypeIsAnError(t *testing.T) 
 		t.Errorf("want an error naming the method, got %q", errMsg)
 	}
 }
+
+func TestFindImplementations_ADeclaredTypeGoesBeforeAnAlias(t *testing.T) {
+	out, errMsg := findImplementations(t, map[string]string{
+		"p/p.go": "package p\n\ntype Runner interface{ Run() }\n\ntype Fast struct{}\n\nfunc (Fast) Run() {}\n",
+		"q/q.go": "package q\n\ntype Walker interface{ Walk() }\n\ntype Runner = Walker\n",
+	}, map[string]any{"type": "Runner"})
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+
+	if got := entryNames(t, out, "implementations"); !slices.Equal(got, []string{"Fast"}) {
+		t.Errorf("implementations of Runner = %q, want p's", got)
+	}
+}

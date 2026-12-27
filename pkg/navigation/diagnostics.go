@@ -334,15 +334,17 @@ func (s *Snapshot) PackageOf(path string) (Package, bool, error) {
 }
 
 // Affected returns the directories of the packages in which a change of the
-// files in the directories of changed can alter what is found: those, and every
-// package of a module that imports one of them, directly or not.
+// files in the directories of changed can alter what is found: those, every
+// package of a module that imports one of them, directly or not, and those
+// whose test files import one of these.
 //
 // It goes by the imports written in the files, those of every build
 // configuration and of external tests, which name a package that is gone or
 // does not parse as well, and which a module just loaded has not resolved yet.
 func (s *Snapshot) Affected(changed []string) map[string]bool {
-	importedBy, replaced := s.n.importedBy(), s.n.replacements()
+	imported, replaced := s.n.imports(), s.n.replacements()
 	affected := make(map[string]bool)
+	followed := make(map[string]bool)
 
 	for work := slices.Clone(changed); len(work) > 0; work = work[1:] {
 		dir := work[0]
@@ -350,15 +352,21 @@ func (s *Snapshot) Affected(changed []string) map[string]bool {
 
 		paths := []string{importPath(dir)}
 
-		for _, r := range replaced {
+		for r := range replaced {
 			if within(r.dir, dir) {
 				paths = append(paths, path.Join(r.path, strings.TrimPrefix(filepath.ToSlash(dir[len(r.dir):]), "/")))
 			}
 		}
 
 		for _, p := range paths {
-			for _, importer := range importedBy[p] {
-				if !affected[importer] {
+			// Nothing imports a test file, so it passes the change no further.
+			for _, importer := range imported.byTests[p] {
+				affected[importer] = true
+			}
+
+			for _, importer := range imported.byCode[p] {
+				if !followed[importer] {
+					followed[importer] = true
 					affected[importer] = true
 					work = append(work, importer)
 				}
@@ -369,10 +377,12 @@ func (s *Snapshot) Affected(changed []string) map[string]bool {
 	return affected
 }
 
-// importedBy returns, by import path, the directories of the modules' files
-// that import it.
-func (n *Navigator) importedBy() map[string][]string {
-	out := make(map[string][]string)
+// importers holds, by import path, the directories of the modules' files that
+// import it, test files apart.
+type importers struct{ byCode, byTests map[string][]string }
+
+func (n *Navigator) imports() importers {
+	out := importers{make(map[string][]string), make(map[string][]string)}
 
 	for _, m := range n.modules {
 		tree := m.set.Sources()
@@ -382,9 +392,14 @@ func (n *Navigator) importedBy() map[string][]string {
 					continue
 				}
 
+				by := out.byCode
+				if strings.HasSuffix(f.Name, "_test.go") {
+					by = out.byTests
+				}
+
 				for _, spec := range f.AST.Imports {
 					path := strings.Trim(spec.Path.Value, "`\"")
-					out[path] = append(out[path], dir)
+					by[path] = append(by[path], dir)
 				}
 			}
 		}
@@ -419,8 +434,8 @@ type replacement struct{ path, dir string }
 
 // replacements returns the folders the modules' go.mod and go.work files put in
 // the place of other modules, whose own go.mod may call them something else.
-func (n *Navigator) replacements() []replacement {
-	var out []replacement
+func (n *Navigator) replacements() map[replacement]bool {
+	out := make(map[replacement]bool)
 
 	add := func(file string, replaces []*modfile.Replace) {
 		for _, r := range replaces {
@@ -433,7 +448,7 @@ func (n *Navigator) replacements() []replacement {
 				dir = filepath.Join(filepath.Dir(file), dir)
 			}
 
-			out = append(out, replacement{r.Old.Path, filepath.Clean(dir)})
+			out[replacement{r.Old.Path, filepath.Clean(dir)}] = true
 		}
 	}
 

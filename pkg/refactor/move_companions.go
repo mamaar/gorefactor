@@ -396,7 +396,7 @@ func checkSplitInterfaceImplementers(ws *types.Workspace, pkg *types.Package, mo
 			}
 
 			named, ok := typeObj.Type().(*gotypes.Named)
-			if !ok || named.TypeParams().Len() > 0 || gotypes.IsInterface(named) || !TypeImplements(named, iface) {
+			if !ok || named.TypeParams().Len() > 0 || gotypes.IsInterface(named) || !typeMayImplement(named, iface) {
 				continue
 			}
 
