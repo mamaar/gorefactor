@@ -54,14 +54,15 @@ func run(pass *analysis.Pass) (any, error) {
 	return stores, nil
 }
 
-// recovering returns the functions of the package that call recover.
+// recovering tells of each function the package declares whether it calls
+// recover.
 func recovering(pass *analysis.Pass) map[types.Object]bool {
 	found := make(map[types.Object]bool)
 
 	for _, file := range pass.Files {
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil && callsRecover(pass.TypesInfo, fn.Body) {
-				found[pass.TypesInfo.Defs[fn.Name]] = true
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+				found[pass.TypesInfo.Defs[fn.Name]] = callsRecover(pass.TypesInfo, fn.Body)
 			}
 		}
 	}
@@ -190,6 +191,8 @@ func (f *function) declarations() {
 	})
 }
 
+// recovers reports whether a deferred call may recover, which one whose body
+// cannot be read is taken to do.
 func (f *function) recovers(recovering map[types.Object]bool) bool {
 	found := false
 
@@ -198,17 +201,30 @@ func (f *function) recovers(recovering map[types.Object]bool) bool {
 		case *ast.FuncLit:
 			return false
 		case *ast.DeferStmt:
-			if lit, ok := n.Call.Fun.(*ast.FuncLit); ok {
-				found = found || callsRecover(f.info, lit.Body)
-			} else {
-				found = found || recovering[typeutil.Callee(f.info, n.Call)]
-			}
+			found = found || mayRecover(f.info, n.Call, recovering)
 		}
 
 		return !found
 	})
 
 	return found
+}
+
+func mayRecover(info *types.Info, call *ast.CallExpr, recovering map[types.Object]bool) bool {
+	if lit, ok := ast.Unparen(call.Fun).(*ast.FuncLit); ok {
+		return callsRecover(info, lit.Body)
+	}
+
+	switch callee := typeutil.Callee(info, call).(type) {
+	case *types.Builtin:
+		return false
+	case *types.Func:
+		recovers, declared := recovering[callee.Origin()]
+
+		return recovers || !declared
+	}
+
+	return true
 }
 
 // mayReturn reports whether call is not one that always ends the goroutine.

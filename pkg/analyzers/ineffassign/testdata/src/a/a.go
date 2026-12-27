@@ -267,3 +267,38 @@ func panics(c bool) (r int) {
 	}
 	return 2
 }
+
+func rescuedByValue() (ok bool) {
+	h := func() { _ = recover() }
+	defer h()
+	ok = true
+	panics(true)
+	return false
+}
+
+type handler interface{ Handle() }
+
+func rescuedUnseen(h handler, make func() func()) (ok bool) {
+	defer h.Handle()
+	ok = true
+	panics(true)
+	return false
+}
+
+func rescuedByResult(make func() func()) (ok bool) {
+	defer make()()
+	ok = true
+	panics(true)
+	return false
+}
+
+func harmless() {}
+
+func closes(c bool) (r int) {
+	defer harmless()
+	r = 1 // want `ineffectual assignment to r`
+	if c {
+		return 3
+	}
+	return 2
+}
