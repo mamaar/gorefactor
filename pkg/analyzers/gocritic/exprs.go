@@ -7,6 +7,8 @@ import (
 	"go/types"
 	"strconv"
 	"strings"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 func (c checker) binary(b *ast.BinaryExpr) {
@@ -298,8 +300,7 @@ func (c checker) lambda(lit *ast.FuncLit) {
 }
 
 // plainFunc reports whether fun can stand for itself as a value: a function
-// that is not generic, or a method of a variable that holds no pointer or
-// interface, which could be nil or change.
+// that is not generic, or a method whose receiver cannot change.
 func (c checker) plainFunc(fun ast.Expr) bool {
 	id, ok := fun.(*ast.Ident)
 
@@ -313,12 +314,7 @@ func (c checker) plainFunc(fun ast.Expr) bool {
 		case *types.PkgName:
 			id, ok = sel.Sel, true
 		case *types.Var:
-			switch obj.Type().Underlying().(type) {
-			case *types.Pointer, *types.Interface:
-				return false
-			}
-
-			id, ok = sel.Sel, c.TypesInfo.Selections[sel].Kind() == types.MethodVal
+			id, ok = sel.Sel, c.boundAsCalled(obj, sel)
 		default:
 			return false
 		}
@@ -331,6 +327,77 @@ func (c checker) plainFunc(fun ast.Expr) bool {
 	fn, isFunc := c.TypesInfo.Uses[id].(*types.Func)
 
 	return isFunc && fn.Signature().TypeParams() == nil
+}
+
+// boundAsCalled reports whether the method value sel, which binds its receiver
+// at once, calls what a later call through v would.
+func (c checker) boundAsCalled(v *types.Var, sel *ast.SelectorExpr) bool {
+	s := c.TypesInfo.Selections[sel]
+	if s.Kind() != types.MethodVal || s.Indirect() {
+		return false
+	}
+
+	switch v.Type().Underlying().(type) {
+	case *types.Pointer, *types.Interface:
+		return false
+	}
+
+	switch s.Obj().(*types.Func).Signature().Recv().Type().Underlying().(type) {
+	case *types.Interface:
+		return false
+	case *types.Pointer:
+		return true // the address of v is bound
+	}
+
+	return v.Parent() != c.Pkg.Scope() && !c.written(v)
+}
+
+// written reports whether something assigns to v or a part of it, or takes an
+// address through which that can be done.
+func (c checker) written(v *types.Var) bool {
+	found := false
+	mark := func(e ast.Expr) {
+		found = found || e != nil && typeinfo.Holder(c.TypesInfo, e) == v
+	}
+
+	for _, file := range c.Files {
+		if file.FileStart > v.Pos() || v.Pos() >= file.FileEnd {
+			continue
+		}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for _, lhs := range n.Lhs {
+					// A ":=" that declares v is no change.
+					if id, ok := lhs.(*ast.Ident); !ok || c.TypesInfo.Defs[id] == nil {
+						mark(lhs)
+					}
+				}
+			case *ast.IncDecStmt:
+				mark(n.X)
+			case *ast.RangeStmt:
+				if n.Tok == token.ASSIGN {
+					mark(n.Key)
+					mark(n.Value)
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					mark(n.X)
+				}
+			case *ast.SliceExpr:
+				mark(n.X)
+			case *ast.SelectorExpr:
+				if typeinfo.TakesAddress(c.TypesInfo, n) {
+					mark(n.X)
+				}
+			}
+
+			return !found
+		})
+	}
+
+	return found
 }
 
 // mapKeys reports keys of a map literal that look mistyped.

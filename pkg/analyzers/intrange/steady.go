@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // steady reports whether the body of loop can change what bound reads only by
@@ -83,7 +85,7 @@ func newStorage(info *types.Info, decl ast.Decl, loop *ast.ForStmt) *storage {
 	s := &storage{info: info, decl: decl, escaped: make(map[*types.Var]bool)}
 
 	escape := func(e ast.Expr) {
-		if v := s.root(e); v != nil {
+		if v := typeinfo.Holder(info, e); v != nil {
 			s.escaped[v] = true
 		}
 	}
@@ -97,13 +99,8 @@ func newStorage(info *types.Info, decl ast.Decl, loop *ast.ForStmt) *storage {
 		case *ast.SliceExpr:
 			escape(e.X)
 		case *ast.SelectorExpr:
-			// A method with a pointer receiver takes the address of its operand.
-			sel := info.Selections[e]
-			if sel != nil && sel.Kind() == types.MethodVal {
-				_, pointer := sel.Obj().Type().(*types.Signature).Recv().Type().(*types.Pointer)
-				if pointer {
-					escape(e.X)
-				}
+			if typeinfo.TakesAddress(info, e) {
+				escape(e.X)
 			}
 		case *ast.FuncLit:
 			if e.Pos() <= loop.Pos() && loop.End() <= e.End() {
@@ -111,7 +108,7 @@ func newStorage(info *types.Info, decl ast.Decl, loop *ast.ForStmt) *storage {
 			}
 
 			for _, target := range targets(e.Body) {
-				v := s.root(target)
+				v := typeinfo.Holder(info, target)
 				if v != nil && (v.Pos() < e.Pos() || e.End() <= v.Pos()) {
 					s.escaped[v] = true
 				}
@@ -135,26 +132,6 @@ func (s *storage) private(v *types.Var) bool {
 	return scope.Pos() <= v.Pos() && v.Pos() < scope.End() && !s.escaped[v]
 }
 
-// root returns the variable that holds what e names itself, or nil if e goes
-// through a pointer, a slice or a map.
-func (s *storage) root(e ast.Expr) *types.Var {
-	switch e := ast.Unparen(e).(type) {
-	case *ast.Ident:
-		v, _ := s.info.ObjectOf(e).(*types.Var)
-		return v
-	case *ast.SelectorExpr:
-		if sel := s.info.Selections[e]; sel != nil && !sel.Indirect() {
-			return s.root(e.X)
-		}
-	case *ast.IndexExpr:
-		if _, array := s.info.TypeOf(e.X).Underlying().(*types.Array); array {
-			return s.root(e.X)
-		}
-	}
-
-	return nil
-}
-
 // inert reports whether body calls nothing, does not communicate and writes
 // only to private variables.
 func (s *storage) inert(body *ast.BlockStmt) bool {
@@ -163,7 +140,7 @@ func (s *storage) inert(body *ast.BlockStmt) bool {
 			continue
 		}
 
-		if v := s.root(target); v == nil || !s.private(v) {
+		if v := typeinfo.Holder(s.info, target); v == nil || !s.private(v) {
 			return false
 		}
 	}

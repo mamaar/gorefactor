@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/mamaar/gorefactor/pkg/analyzers/typesize"
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The SA checks of calls and values whose types show that they are misused.
@@ -326,7 +326,7 @@ func unalignedAtomic(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 
 	// The offset depends on the fields up to this one.
 	fields := slices.Collect(s.Fields())[:selection.Index()[0]+1]
-	if slices.ContainsFunc(fields, func(f *types.Var) bool { return !typesize.Known(f.Type()) }) {
+	if slices.ContainsFunc(fields, func(f *types.Var) bool { return !typeinfo.SizeKnown(f.Type()) }) {
 		return
 	}
 

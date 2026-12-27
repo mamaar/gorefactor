@@ -11,6 +11,8 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/cfg"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // Store is an assignment whose value is never read.
@@ -388,53 +390,20 @@ func (f *function) use(block *cfg.Block, n ast.Node) {
 			return false
 		case *ast.UnaryExpr:
 			if n.Op == token.AND {
-				add(escape, f.holder(n.X))
+				add(escape, typeinfo.Holder(f.info, n.X))
 			}
 		case *ast.SliceExpr:
 			if isArray(f.info.TypeOf(n.X)) {
-				add(escape, f.holder(n.X))
+				add(escape, typeinfo.Holder(f.info, n.X))
 			}
 		case *ast.SelectorExpr:
-			if f.takesAddress(n) {
-				add(escape, f.holder(n.X))
+			if typeinfo.TakesAddress(f.info, n) {
+				add(escape, typeinfo.Holder(f.info, n.X))
 			}
 		}
 
 		return true
 	})
-}
-
-// takesAddress reports whether sel is a pointer method of an addressable value.
-func (f *function) takesAddress(sel *ast.SelectorExpr) bool {
-	s := f.info.Selections[sel]
-	if s == nil || s.Kind() != types.MethodVal {
-		return false
-	}
-
-	_, pointerMethod := s.Obj().(*types.Func).Signature().Recv().Type().Underlying().(*types.Pointer)
-	_, pointer := f.info.TypeOf(sel.X).Underlying().(*types.Pointer)
-
-	return pointerMethod && !pointer
-}
-
-// holder returns the variable in whose own memory e lies, or nil.
-func (f *function) holder(e ast.Expr) *types.Var {
-	switch e := ast.Unparen(e).(type) {
-	case *ast.Ident:
-		v, _ := f.info.Uses[e].(*types.Var)
-
-		return v
-	case *ast.SelectorExpr:
-		if s := f.info.Selections[e]; s != nil && s.Kind() == types.FieldVal && !s.Indirect() {
-			return f.holder(e.X)
-		}
-	case *ast.IndexExpr:
-		if isArray(f.info.TypeOf(e.X)) {
-			return f.holder(e.X)
-		}
-	}
-
-	return nil
 }
 
 func isArray(t types.Type) bool {

@@ -153,6 +153,15 @@ func sum(x ...int) int           { return 0 }
 func join[A, B any](A, B) string { return "" }
 
 func lambdas(s service, ps *service, w io.Writer) {
+	// The method value would copy moved as it is now.
+	moved := s
+	_ = func(x int) int { return moved.do(x) }
+	moved = service{}
+
+	var kept service
+	_ = func(x int) int { return kept.change(x) } // want `unlambda: replace .* with .kept.change.`
+	kept = service{}
+
 	var local = double
 	_ = func(x int) int { return double(x) }                     // want `unlambda: replace .func\(x int\) int \{ return double\(x\) \}. with .double.`
 	_ = func(x int) int { return s.do(x) }                       // want `unlambda: replace .* with .s.do.`
