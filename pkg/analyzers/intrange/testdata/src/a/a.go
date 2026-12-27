@@ -99,6 +99,30 @@ func changing(n int, s []int, st state, m map[int]int) {
 	for i := 0; i < len(m); i++ {
 		m[i] = 1
 	}
+	for i := 0; i < n; i++ {
+		grow(&i)
+	}
+	for i := 0; i < n; i++ {
+		grow(&n)
+	}
+}
+
+func grow(p *int) { *p++ }
+
+// range needs one underlying type, and the count n+1 must fit it.
+func types_[T int | int8, U ~int](t T, u U, f float64) {
+	for i := T(0); i < t; i++ {
+	}
+	for i := U(0); i < u; i++ {
+	}
+	for i := float64(0); i < f; i++ {
+	}
+	for i := byte(0); i <= 254; i++ { // want `range over an integer`
+	}
+	for i := byte(0); i <= 255; i++ {
+	}
+	for i := int8(0); i <= 127; i++ {
+	}
 }
 
 func lengths(s []int, ar [3]int, str string, st state, m map[int]int) {

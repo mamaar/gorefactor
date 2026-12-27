@@ -33,7 +33,7 @@ func run(pass *analysis.Pass) (any, error) {
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch loop := n.(type) {
 				case *ast.ForStmt:
-					if counts(pass.TypesInfo, loop) && !leavesValue(pass, decl, loop) {
+					if counts(pass, loop) && !leavesValue(pass, decl, loop) {
 						pass.Reportf(loop.Pos(), "loop can range over an integer")
 					}
 				case *ast.RangeStmt:
@@ -49,7 +49,9 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 // counts reports whether loop visits 0 to bound-1 for a bound that stays the same.
-func counts(info *types.Info, loop *ast.ForStmt) bool {
+func counts(pass *analysis.Pass, loop *ast.ForStmt) bool {
+	info := pass.TypesInfo
+
 	init, ok := loop.Init.(*ast.AssignStmt)
 	if !ok || len(init.Lhs) != 1 || (init.Tok != token.DEFINE && init.Tok != token.ASSIGN) {
 		return false
@@ -61,6 +63,13 @@ func counts(info *types.Info, loop *ast.ForStmt) bool {
 	}
 
 	obj := info.ObjectOf(i)
+	// range takes integers only. A type parameter is left out, also when its
+	// types share the underlying type that range needs.
+	kind, ok := obj.Type().Underlying().(*types.Basic)
+	if !ok || kind.Info()&types.IsInteger == 0 {
+		return false
+	}
+
 	isI := func(e ast.Expr) bool {
 		id, ok := e.(*ast.Ident)
 
@@ -80,7 +89,7 @@ func counts(info *types.Info, loop *ast.ForStmt) bool {
 	case cond.Op == token.GTR && isI(cond.Y):
 		bound = cond.X
 	// i <= n is a range over n+1, which only a constant n makes plain.
-	case cond.Op == token.LEQ && isI(cond.X) && info.Types[cond.Y].Value != nil:
+	case cond.Op == token.LEQ && isI(cond.X) && belowMax(pass.TypesSizes, kind, info.Types[cond.Y].Value):
 		bound = cond.Y
 	default:
 		return false
@@ -94,6 +103,22 @@ func counts(info *types.Info, loop *ast.ForStmt) bool {
 	read[place(info, i)] = true
 
 	return !writes(info, loop.Body, read)
+}
+
+// belowMax reports whether v is a constant that kind can still add one to.
+func belowMax(sizes types.Sizes, kind *types.Basic, v constant.Value) bool {
+	if v == nil {
+		return false
+	}
+
+	bits := uint(sizes.Sizeof(kind)) * 8
+	if kind.Info()&types.IsUnsigned == 0 {
+		bits--
+	}
+
+	limit := constant.Shift(constant.MakeInt64(1), token.SHL, bits)
+
+	return constant.Compare(v, token.LSS, constant.BinaryOp(limit, token.SUB, constant.MakeInt64(1)))
 }
 
 // leavesValue reports whether something may see the value that loop, one that
@@ -268,8 +293,8 @@ func places(info *types.Info, e ast.Expr) map[string]bool {
 	return read
 }
 
-// writes reports whether body assigns to one of the places. Adding to a map
-// changes its length.
+// writes reports whether body assigns to one of the places, or takes the address
+// of one. Adding to a map changes its length.
 func writes(info *types.Info, body *ast.BlockStmt, read map[string]bool) bool {
 	written := func(e ast.Expr) bool {
 		if e == nil {
@@ -293,6 +318,8 @@ func writes(info *types.Info, body *ast.BlockStmt, read map[string]bool) bool {
 			found = found || slices.ContainsFunc(s.Lhs, written)
 		case *ast.IncDecStmt:
 			found = found || written(s.X)
+		case *ast.UnaryExpr:
+			found = found || s.Op == token.AND && written(s.X)
 		case *ast.RangeStmt:
 			found = found || s.Tok == token.ASSIGN && (written(s.Key) || written(s.Value))
 		}
