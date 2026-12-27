@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -77,25 +78,34 @@ func NewModuleFileWatcher(dirs []string, debounce time.Duration, logger *slog.Lo
 }
 
 // addTree watches dir and every directory below it that the go tool does not
-// ignore, and calls found with each file in them.
+// ignore, and calls found with each file in them. A directory below the root
+// that cannot be read is logged and left out.
 func (w *Watcher) addTree(dir string, found func(path string)) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return fmt.Errorf("add dirs: %w", err)
-		}
-
-		if !d.IsDir() {
+		if err == nil && !d.IsDir() {
 			found(path)
 			return nil
 		}
 
-		if analysis.InSkippedDir(w.rootPath, path) {
+		if err == nil {
+			if analysis.InSkippedDir(w.rootPath, path) {
+				return filepath.SkipDir
+			}
+
+			err = w.fsw.Add(path)
+		}
+
+		switch {
+		case errors.Is(err, fs.ErrPermission) && path != w.rootPath:
+			w.logger.Warn("cannot watch a folder", "path", path, "err", err)
 			return filepath.SkipDir
+		case err != nil:
+			return fmt.Errorf("add dirs: %w", err)
 		}
 
 		w.dirs[path] = true
 
-		return w.fsw.Add(path)
+		return nil
 	})
 }
 

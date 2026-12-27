@@ -1,11 +1,13 @@
 package analysis
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"golang.org/x/mod/modfile"
 )
@@ -50,12 +52,16 @@ func HasGoMod(dir string) bool {
 }
 
 // ModuleDirs returns the folders at and below root that hold a go.mod, outside
-// those the go tool ignores, in path order.
+// those the go tool ignores, in path order. A folder below root that cannot be
+// read is passed over.
 func ModuleDirs(root string) ([]string, error) {
 	var dirs []string
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
+		case unreadable(root, path, err):
+			dirs = slices.DeleteFunc(dirs, func(dir string) bool { return dir == path })
+			return filepath.SkipDir
 		case err != nil:
 			return err
 		case !d.IsDir():
@@ -73,6 +79,11 @@ func ModuleDirs(root string) ([]string, error) {
 	}
 
 	return dirs, nil
+}
+
+// unreadable reports whether err says that path, below root, may not be read.
+func unreadable(root, path string, err error) bool {
+	return errors.Is(err, fs.ErrPermission) && path != root
 }
 
 // GoModFile returns the go.mod file in dir or its closest parent holding one,

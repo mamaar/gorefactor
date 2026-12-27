@@ -46,7 +46,8 @@ stdio, for editors and viewers.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
   include its implementations. An interface declared outside the modules counts only in the method's own package.
 - Every module at and below the folder is loaded, each with its own dependencies, or else the one around it. A nested
-  module is searched with the rest. Without a `go.mod` in any of these places little can be resolved.
+  module is searched with the rest. Without a `go.mod` in any of these places little can be resolved. A folder below
+  that cannot be read is passed over; the refactoring tools refuse to load with one.
 - Implementations of an interface are the types in the modules that satisfy it, interfaces included; those of any other
   type are the interfaces it satisfies, from the modules and from packages they import directly or whose types they
   mention. At a method they are the methods. A generic interface is not matched against its instantiations, and function

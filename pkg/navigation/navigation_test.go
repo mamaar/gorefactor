@@ -461,23 +461,24 @@ func TestLookupsTryAFailedLoadAgain(t *testing.T) {
 	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nvar _ = ‸F\n\nfunc F() {}\n"})
 	expect(t, "definition", p.definition(t, "a.go"), "a.go:5:F")
 
-	closed := filepath.Join(p.root, "closed")
+	p.write(t, "a.go", "package a\n\nvar _ = ‸F\n\n// Moved down.\nfunc F() {}\n")
 
-	err := os.Mkdir(closed, 0)
+	// A root that cannot be listed, whose files can still be named.
+	err := os.Chmod(p.root, 0o300)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = os.ReadDir(closed)
+	t.Cleanup(func() { _ = os.Chmod(p.root, 0o755) })
+
+	_, err = os.ReadDir(p.root)
 	if err == nil {
 		t.Skip("permissions do not bind this user")
 	}
 
-	p.write(t, "a.go", "package a\n\nvar _ = ‸F\n\n// Moved down.\nfunc F() {}\n")
-
 	err = p.nav.Changed([]string{filepath.Join(p.root, "go.mod"), filepath.Join(p.root, "a.go")})
 	if err == nil {
-		t.Error("no error for a folder that cannot be read")
+		t.Error("no error for a root that cannot be read")
 	}
 
 	_, err = p.definitionAt(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
@@ -485,7 +486,7 @@ func TestLookupsTryAFailedLoadAgain(t *testing.T) {
 		t.Error("an answer from before the change")
 	}
 
-	err = os.Remove(closed)
+	err = os.Chmod(p.root, 0o755)
 	if err != nil {
 		t.Fatal(err)
 	}
