@@ -1,0 +1,45 @@
+package lsp
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestServe_TheFirstAnswerDoesNotWaitForTheDependenciesOfEveryModule(t *testing.T) {
+	// A driver that takes its time to leave each listing to go list.
+	driver := filepath.Join(t.TempDir(), "driver")
+
+	err := os.WriteFile(driver, []byte("#!/bin/sh\nsleep 3\necho '{\"NotHandled\": true}'\n"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GOPACKAGESDRIVER", driver)
+
+	const source = "package m\n\nimport \"fmt\"\n\nfunc F() { fmt.Println() }\n"
+
+	files := map[string]string{}
+	for i := range 5 {
+		files[fmt.Sprintf("m%d/go.mod", i)] = fmt.Sprintf("module example.com/m%d\n\ngo 1.24\n", i)
+		files[fmt.Sprintf("m%d/m.go", i)] = source
+	}
+
+	root := writeFiles(t, files)
+	path := filepath.Join(root, "m4/m.go")
+	c := connect(t)
+	started := time.Now()
+
+	c.start(t, root)
+	// Long enough for the modules to be loaded and the first listing to be under way.
+	time.Sleep(time.Second)
+	c.didOpen(t, path, source)
+	decoded(t, c.ask(t, "textDocument/definition", at(path, 4, 5)))
+
+	// Listing all five takes 15 seconds.
+	if took := time.Since(started); took > 11*time.Second {
+		t.Errorf("answered after %s", took)
+	}
+}

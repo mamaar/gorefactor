@@ -263,19 +263,23 @@ func moduleDirs(folders []string) ([]string, error) {
 }
 
 // Prepare loads the modules and checks the packages they depend on, which the
-// first lookup otherwise waits for.
+// first lookup otherwise waits for. It holds n for one module at a time, so
+// that edits do not wait for all of them.
 func (n *Navigator) Prepare() error {
-	s, err := n.Snapshot()
-	if err != nil {
-		return err
-	}
-	defer s.Release()
+	for i := 0; ; i++ {
+		s, err := n.Snapshot()
+		if err != nil {
+			return err
+		}
 
-	for _, m := range n.modules {
-		m.set.Primary().WarmExternals()
-	}
+		if i >= len(n.modules) {
+			s.Release()
+			return nil
+		}
 
-	return nil
+		n.modules[i].set.Primary().WarmExternals()
+		s.Release()
+	}
 }
 
 // Concerns returns those of paths, created, edited or removed on disk, that
