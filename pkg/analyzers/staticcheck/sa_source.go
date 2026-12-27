@@ -196,6 +196,7 @@ func untypedConstants(pass *analysis.Pass, n ast.Node) {
 
 		if len(run) > 0 && line(value.Pos()) > line(run[len(run)-1].End())+1 {
 			check()
+
 			run = nil
 		}
 
