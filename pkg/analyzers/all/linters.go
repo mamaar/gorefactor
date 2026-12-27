@@ -18,6 +18,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/unused"
 	"github.com/mamaar/gorefactor/pkg/analyzers/usetesting"
 	"github.com/mamaar/gorefactor/pkg/analyzers/wastedassign"
+	"github.com/mamaar/gorefactor/pkg/analyzers/wsl"
 )
 
 // Linters holds the checks that golangci-lint knows by these names, each of
@@ -37,4 +38,5 @@ var Linters = slices.Concat(
 	suppress.Group("unused", unused.Analyzer),
 	suppress.Group("usetesting", usetesting.Analyzer),
 	suppress.Group("wastedassign", wastedassign.Analyzer),
+	suppress.Group("wsl_v5", wsl.Analyzer),
 )

@@ -37,7 +37,7 @@ func TestLint_RunsTheRegistryAndNarrowsByAnalyzerAndPackage(t *testing.T) {
 		args map[string]any
 		want map[string]int
 	}{
-		"all":         {nil, map[string]int{"errorwrap": 1, "ifinit": 1, "nilnil": 2, "unused": 1, "unusedexport": 2, "unusedparam": 2}},
+		"all":         {nil, map[string]int{"errorwrap": 1, "ifinit": 1, "nilnil": 2, "unused": 1, "unusedexport": 2, "unusedparam": 2, "wsl_v5": 1}},
 		"by analyzer": {map[string]any{"analyzers": []string{"nilnil"}}, map[string]int{"nilnil": 2}},
 		"by package":  {map[string]any{"package": "example.com/lint/b"}, map[string]int{"nilnil": 1, "unusedexport": 1}},
 		"thresholds":  {map[string]any{"analyzers": []string{"paramcount", "resultcount"}, "max_params": 1, "max_results": 1}, map[string]int{"paramcount": 1, "resultcount": 2}},
