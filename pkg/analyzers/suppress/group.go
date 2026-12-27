@@ -11,6 +11,15 @@ import (
 // initialization writes it.
 var groups = make(map[*analysis.Analyzer]string)
 
+// aliases holds what Alias was told. Only package initialization writes it.
+var aliases = make(map[*analysis.Analyzer][]string)
+
+// Alias lets a directive name these too for the findings of a: of the checks
+// that would report the same, which a does in their place.
+func Alias(a *analysis.Analyzer, names ...string) {
+	aliases[a] = append(aliases[a], names...)
+}
+
 // Group returns copies of analyzers that know nothing of //nolint. The copies
 // leave out what a directive naming the group or the analyzer covers, and
 // generated files, and end each message with both names.
@@ -28,7 +37,7 @@ func Group(name string, analyzers ...*analysis.Analyzer) []*analysis.Analyzer {
 		c.Run = func(pass *analysis.Pass) (any, error) {
 			filtered := *pass
 			filtered.Report = func(d analysis.Diagnostic) {
-				if !at(pass, d.Pos, name, a.Name) {
+				if !at(pass, d.Pos, append([]string{name, a.Name}, aliases[a]...)...) {
 					d.Message = fmt.Sprintf("%s (%s)", d.Message, label)
 					pass.Report(d)
 				}

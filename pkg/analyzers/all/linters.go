@@ -46,3 +46,10 @@ var Linters = slices.Concat(
 	suppress.Group("wastedassign", wastedassign.Analyzer),
 	suppress.Group("wsl_v5", wsl.Analyzer),
 )
+
+// What two checks would report alike, one reports.
+func init() {
+	suppress.Alias(staticcheck.S1029, "SA6003")
+	suppress.Alias(staticcheck.QF1011, "ST1023")
+	suppress.Alias(staticcheck.SA1018, "gocritic")
+}

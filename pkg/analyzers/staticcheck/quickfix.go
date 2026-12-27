@@ -20,7 +20,7 @@ var (
 	QF1004 = newCheck("QF1004", "calls that replace or split without a limit", unlimited)
 	QF1006 = newCheck("QF1006", "loops that start by breaking on their condition", liftedCondition)
 	QF1008 = newCheck("QF1008", "embedded fields that a selector need not name", embeddedSelector)
-	QF1011 = newCheck("QF1011", "declarations whose type the value already gives", redundantType(false))
+	QF1011 = newCheck("QF1011", "declarations whose type the value already gives", redundantType)
 	QF1012 = newCheck("QF1012", "writes of a formatted string", writtenSprintf)
 )
 
@@ -310,40 +310,34 @@ func embeddedSelector(pass *analysis.Pass, n ast.Node) {
 // redundantType reports variables declared with the type their values have
 // anyway. A cautious check leaves alone the constant expressions, where the type
 // tells the reader what an untyped value becomes.
-func redundantType(cautious bool) func(*analysis.Pass, ast.Node) {
-	return func(pass *analysis.Pass, n ast.Node) {
-		decl, ok := n.(*ast.DeclStmt)
-		if !ok {
-			return
-		}
+func redundantType(pass *analysis.Pass, n ast.Node) {
+	decl, ok := n.(*ast.DeclStmt)
+	if !ok {
+		return
+	}
 
-		gen := decl.Decl.(*ast.GenDecl)
-		if gen.Tok != token.VAR {
-			return
-		}
+	gen := decl.Decl.(*ast.GenDecl)
+	if gen.Tok != token.VAR {
+		return
+	}
 
-		for _, spec := range gen.Specs {
-			v := spec.(*ast.ValueSpec)
-			if givenByValues(pass, v, cautious) {
-				pass.Reportf(v.Type.Pos(), "%s omit type %s from declaration; it will be inferred from the right-hand side",
-					map[bool]string{false: "could", true: "should"}[cautious], types.ExprString(v.Type))
-			}
+	for _, spec := range gen.Specs {
+		v := spec.(*ast.ValueSpec)
+		if givenByValues(pass, v) {
+			pass.Reportf(v.Type.Pos(), "could omit type %s from declaration; it will be inferred from the right-hand side",
+				types.ExprString(v.Type))
 		}
 	}
 }
 
-func givenByValues(pass *analysis.Pass, v *ast.ValueSpec, cautious bool) bool {
+func givenByValues(pass *analysis.Pass, v *ast.ValueSpec) bool {
 	if v.Type == nil || len(v.Values) != len(v.Names) {
 		return false
 	}
 
 	declared := pass.TypesInfo.TypeOf(v.Type)
 
-	for i, value := range v.Values {
-		if cautious && v.Names[i].Name == "_" {
-			return false
-		}
-
+	for _, value := range v.Values {
 		// The recorded type is the one the value was converted to.
 		info := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
 
@@ -355,7 +349,7 @@ func givenByValues(pass *analysis.Pass, v *ast.ValueSpec, cautious bool) bool {
 		own := info.Types[value].Type
 		if b, ok := own.(*types.Basic); ok && b.Info()&types.IsUntyped != 0 {
 			// Default names rune where int32 is the same type.
-			if types.Default(own) != declared || cautious && !plain(pass, value) {
+			if types.Default(own) != declared {
 				return false
 			}
 		} else if !types.Identical(own, declared) {
@@ -364,20 +358,6 @@ func givenByValues(pass *analysis.Pass, v *ast.ValueSpec, cautious bool) bool {
 	}
 
 	return true
-}
-
-// plain reports whether e is a literal, true or false.
-func plain(pass *analysis.Pass, e ast.Expr) bool {
-	switch e := e.(type) {
-	case *ast.BasicLit:
-		return true
-	case *ast.Ident:
-		obj := pass.TypesInfo.Uses[e]
-
-		return obj == types.Universe.Lookup("true") || obj == types.Universe.Lookup("false")
-	}
-
-	return false
 }
 
 func writtenSprintf(pass *analysis.Pass, n ast.Node) {

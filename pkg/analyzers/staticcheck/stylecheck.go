@@ -19,7 +19,6 @@ var (
 	ST1005 = &analysis.Analyzer{Name: "ST1005", Doc: "badly formed error strings", Run: errorStrings}
 	ST1012 = newCheck("ST1012", "error variables without the err prefix", errorNames)
 	ST1019 = newCheck("ST1019", "packages imported twice", repeatedImports)
-	ST1023 = newCheck("ST1023", "declarations whose type a literal or typed value gives", redundantType(true))
 )
 
 // errorStrings reports error strings that would read badly after a colon.

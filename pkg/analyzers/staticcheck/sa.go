@@ -14,7 +14,6 @@ import (
 // The SA checks, which find likely mistakes.
 var (
 	SA4004 = newCheck("SA4004", "loops that run only once", inFunctions(oneRound))
-	SA6003 = newCheck("SA6003", "conversions to runes only to range over them", runeSlice)
 	SA9003 = newCheck("SA9003", "empty if and else branches", emptyBranches)
 	SA9008 = newCheck("SA9008", "uses of the zero value a failed type assertion left", failedAssertion)
 )

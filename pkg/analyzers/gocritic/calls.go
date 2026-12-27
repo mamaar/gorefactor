@@ -79,9 +79,8 @@ func (c checker) literal(e ast.Expr) bool {
 }
 
 func (c checker) badCall(call *ast.CallExpr, name string) {
+	// A Replace of nothing is for staticcheck SA1018 to report.
 	switch name {
-	case "strings.Replace", "bytes.Replace":
-		c.zeroCount(call.Args[3])
 	case "strings.SplitN", "bytes.SplitN":
 		c.zeroCount(call.Args[2])
 	case "append":

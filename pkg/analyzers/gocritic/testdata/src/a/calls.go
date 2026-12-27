@@ -82,9 +82,9 @@ func order(s string, b []byte, names []string) {
 
 func badCalls(s string, b []byte, parts []string, x []int) {
 	const none = 0
-	_ = strings.Replace(s, "a", "b", 0)    // want `badCall: suspicious arg 0, probably meant -1`
-	_ = strings.Replace(s, "a", "b", none) // want `badCall`
-	_ = strings.SplitN(s, ",", 0)          // want `badCall`
+	_ = strings.Replace(s, "a", "b", 0)
+	_ = strings.Replace(s, "a", "b", none)
+	_ = strings.SplitN(s, ",", 0)          // want `badCall: suspicious arg 0, probably meant -1`
 	_ = bytes.SplitN(b, []byte(s), 0)      // want `badCall`
 	x = append(x)                          // want `badCall: no-op append call`
 	_ = filepath.Join(s)                   // want `badCall: suspicious Join on 1 argument`
