@@ -120,6 +120,13 @@ A message ends in the names `//nolint` takes, as in `(govet printf)`: the first 
 pass. Flags take the pass, as in `-printf=false`. `nolintlint` needs the test files, so it skips packages that have some
 under `-test=false`.
 
+The `staticcheck` checks in `pkg/analyzers/staticcheck` are some of those of staticcheck, under its numbers:
+
+- `SA`: not `SA4023`, `SA4031` and `SA5011`, which need data flow, `SA6000` to `SA6006`, which are about speed, `SA1015` and `SA3000`, which are about Go before 1.23 and 1.15, and not those that `govet` reports (`SA1014`, `SA1017`, `SA1028`, `SA2000`, `SA2002`, `SA4005`, `SA4018`, `SA4021`, `SA5009`, `SA5010`, `SA9006`) or `gocritic` does (`SA4000`, `SA4020`). Several of the others report less than staticcheck, as they follow no data flow.
+- `S`: only `S1002`, `S1017`, `S1029`, `S1034`, `S1038`, `S1039` and `S1040`.
+- `ST`: only `ST1005`, `ST1012`, `ST1019` and `ST1023`.
+- `QF`: only `QF1001` to `QF1004`, `QF1006`, `QF1008`, `QF1011` and `QF1012`.
+
 If `gorefactor-lint` prints `analysis skipped due to errors in package` for the standard library, the `go` command on
 `PATH` is older than the one `go.mod` asks for. Put the newer one first on `PATH`, or use `go run`.
 
