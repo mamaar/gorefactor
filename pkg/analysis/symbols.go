@@ -972,7 +972,7 @@ func (sr *SymbolResolver) extractSymbolsFromFile(file *types.File, symbolTable *
 		case *ast.FuncDecl:
 			symbol := sr.extractFunctionSymbol(node, file)
 			if node.Recv != nil {
-				recvType := sr.extractReceiverType(node.Recv)
+				recvType := receiverTypeName(node.Recv)
 				symbolTable.Methods[recvType] = append(symbolTable.Methods[recvType], symbol)
 			} else if !shadowsProduction(symbolTable.Functions[symbol.Name], symbol) {
 				symbolTable.Functions[symbol.Name] = symbol
@@ -1008,7 +1008,7 @@ func (sr *SymbolResolver) extractFunctionSymbol(funcDecl *ast.FuncDecl, file *ty
 	if funcDecl.Recv != nil {
 		symbol.Kind = types.MethodSymbol
 		// Set Parent to receiver type for method call matching
-		recvTypeName := sr.extractReceiverTypeName(funcDecl.Recv)
+		recvTypeName := receiverTypeName(funcDecl.Recv)
 		if recvTypeName != "" {
 			typeSymbol, err := sr.ResolveSymbol(file.Package, recvTypeName)
 			if err == nil {
@@ -1530,44 +1530,6 @@ func (sr *SymbolResolver) extractContext(ident *ast.Ident, file *types.File) str
 
 	if pos.Line > 0 && pos.Line <= len(lines) {
 		return strings.TrimSpace(lines[pos.Line-1])
-	}
-
-	return ""
-}
-
-// extractReceiverTypeName extracts the type name from a receiver field list
-func (sr *SymbolResolver) extractReceiverTypeName(recv *ast.FieldList) string {
-	if recv == nil || len(recv.List) == 0 {
-		return ""
-	}
-
-	field := recv.List[0]
-	switch typ := field.Type.(type) {
-	case *ast.Ident:
-		return typ.Name
-	case *ast.StarExpr:
-		ident, ok := typ.X.(*ast.Ident)
-		if ok {
-			return ident.Name
-		}
-	}
-
-	return ""
-}
-
-func (sr *SymbolResolver) extractReceiverType(recv *ast.FieldList) string {
-	if len(recv.List) == 0 {
-		return ""
-	}
-
-	switch t := recv.List[0].Type.(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.StarExpr:
-		ident, ok := t.X.(*ast.Ident)
-		if ok {
-			return ident.Name
-		}
 	}
 
 	return ""

@@ -674,25 +674,64 @@ func (s *Snapshot) References(ctx context.Context, path string, offset int) (*Re
 		target = obj.Pkg().Path()
 	}
 
-	refs := &References{Declarations: []Location{declared}}
-	home := n.moduleOf(declared.Path)
+	d := analysis.Declaration{Name: name, Path: declared.Path, Offset: declared.Offset, PkgPath: target}
+	views, home := n.views(src, path, declared.Path)
 
-	views := make([]*analysis.View, len(n.modules))
+	uses, err := reach(ctx, views, home, src.own(), obj, d, n.declares, usesIn)
+	if err != nil {
+		return nil, err
+	}
+
+	return &References{Declarations: []Location{declared}, Uses: uses}, nil
+}
+
+// views returns the view of each module to search from src, the file at path,
+// and the index of the one of the module declaredAt is in, or -1.
+func (n *Navigator) views(src *source, path, declaredAt string) (views []*analysis.View, home int) {
+	views, home = make([]*analysis.View, len(n.modules)), -1
+
 	for i, m := range n.modules {
 		views[i] = m.set.Primary()
 		if m == n.moduleOf(path) {
 			views[i] = src.view
 		}
+
+		if m == n.moduleOf(declaredAt) {
+			home = i
+		}
 	}
 
-	searched := []analysis.Declaration{{Name: name, Path: declared.Path, Offset: declared.Offset, PkgPath: target}}
+	return views, home
+}
+
+// own is the view that checked src's objects, or nil for a dependency, whose
+// check is one of its own.
+func (s *source) own() *analysis.View {
+	if s.dep != nil {
+		return nil
+	}
+
+	return s.view
+}
+
+// finder returns the places in v's workspace that name what is declared at declarations.
+type finder func(ctx context.Context, v *analysis.View, declarations []analysis.Declaration) ([]Location, error)
+
+// reach returns what find reports in each of views for d, and for the methods
+// it stands for through an interface if obj, checked in own, is a method. home
+// is the index of the view of the module that declares it.
+func reach(
+	ctx context.Context, views []*analysis.View, home int, own *analysis.View, obj gotypes.Object, d analysis.Declaration,
+	declares func(pkgPath string) bool, find finder,
+) ([]Location, error) {
+	searched := []analysis.Declaration{d}
 
 	var outside []analysis.Declaration // methods of interfaces no module declares
 
 	viaError := false // the method also stands for the Error of the language's error
 
 	for _, v := range views {
-		found, isError, err := corresponding(ctx, v, src, obj, target)
+		found, isError, err := corresponding(ctx, v, v == own, obj, d.PkgPath)
 		if err != nil {
 			return nil, err
 		}
@@ -700,7 +739,7 @@ func (s *Snapshot) References(ctx context.Context, path string, offset int) (*Re
 		viaError = viaError || isError
 
 		for _, d := range found {
-			if n.declares(d.PkgPath) {
+			if declares(d.PkgPath) {
 				searched = append(searched, d)
 			} else {
 				outside = append(outside, d)
@@ -708,38 +747,41 @@ func (s *Snapshot) References(ctx context.Context, path string, offset int) (*Re
 		}
 	}
 
-	for i, m := range n.modules {
-		uses, err := usesIn(ctx, views[i], searched)
+	var out []Location
+
+	dir := filepath.Dir(d.Path)
+
+	for i, v := range views {
+		uses, err := find(ctx, v, searched)
 		if err != nil {
 			return nil, err
 		}
 
-		refs.Uses = append(refs.Uses, uses...)
+		out = append(out, uses...)
 
-		if m != home {
+		if i != home {
 			continue
 		}
 
 		if viaError {
-			refs.Uses = append(refs.Uses, errorCallsIn(views[i], filepath.Dir(declared.Path))...)
+			out = append(out, errorCallsIn(v, dir)...)
 		}
 
-		uses, err = usesIn(ctx, views[i], outside)
+		uses, err = find(ctx, v, outside)
 		if err != nil {
 			return nil, err
 		}
 
 		for _, use := range uses {
-			if filepath.Dir(use.Path) == filepath.Dir(declared.Path) {
-				refs.Uses = append(refs.Uses, use)
+			if filepath.Dir(use.Path) == dir {
+				out = append(out, use)
 			}
 		}
 	}
 
-	sortLocations(refs.Uses)
-	refs.Uses = slices.Compact(refs.Uses)
+	sortLocations(out)
 
-	return refs, nil
+	return slices.Compact(out), nil
 }
 
 func sortLocations(locations []Location) {
@@ -798,10 +840,10 @@ func (n *Navigator) declares(pkgPath string) bool {
 	})
 }
 
-// corresponding returns the methods v knows that obj, found in src and
-// declared in pkgPath, stands for if it is a method. isError reports that one is
+// corresponding returns the methods v knows that obj, declared in pkgPath and
+// checked by v if own is set, stands for if it is a method. isError reports that one is
 // the language's error.Error, which has no declaration to search for.
-func corresponding(ctx context.Context, v *analysis.View, src *source, obj gotypes.Object, pkgPath string) (out []analysis.Declaration, isError bool, err error) {
+func corresponding(ctx context.Context, v *analysis.View, own bool, obj gotypes.Object, pkgPath string) (out []analysis.Declaration, isError bool, err error) {
 	method, ok := obj.(*gotypes.Func)
 	if !ok || method.Signature().Recv() == nil {
 		return nil, false, nil
@@ -812,7 +854,7 @@ func corresponding(ctx context.Context, v *analysis.View, src *source, obj gotyp
 		return nil, false, nil
 	}
 
-	if src.view != v || src.dep != nil {
+	if !own {
 		method = sameMethod(pkg, method)
 	}
 
@@ -867,19 +909,9 @@ func checkAll(ctx context.Context, v *analysis.View) error {
 
 // usesIn returns the uses in v's workspace of what is declared at declarations.
 func usesIn(ctx context.Context, v *analysis.View, declarations []analysis.Declaration) ([]Location, error) {
-	known := slices.ContainsFunc(declarations, func(d analysis.Declaration) bool { return v.TypesPackage(d.PkgPath) != nil })
-	if !known {
-		return nil, nil
-	}
-
-	err := checkAll(ctx, v)
-	if err != nil {
+	idx, err := indexFor(ctx, v, declarations)
+	if idx == nil {
 		return nil, err
-	}
-
-	idx, err := v.ReferenceIndex()
-	if err != nil {
-		return nil, fmt.Errorf("uses: %w", err)
 	}
 
 	var uses []Location
@@ -893,6 +925,27 @@ func usesIn(ctx context.Context, v *analysis.View, declarations []analysis.Decla
 	}
 
 	return uses, nil
+}
+
+// indexFor returns v's reference index with every package checked, or nil when
+// v knows the package of none of declarations.
+func indexFor(ctx context.Context, v *analysis.View, declarations []analysis.Declaration) (*analysis.ReferenceIndex, error) {
+	known := slices.ContainsFunc(declarations, func(d analysis.Declaration) bool { return v.TypesPackage(d.PkgPath) != nil })
+	if !known {
+		return nil, nil //nolint:nilnil // nothing to search
+	}
+
+	err := checkAll(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+
+	idx, err := v.ReferenceIndex()
+	if err != nil {
+		return nil, fmt.Errorf("uses: %w", err)
+	}
+
+	return idx, nil
 }
 
 // sameMethod returns pkg's own object for method, which was checked

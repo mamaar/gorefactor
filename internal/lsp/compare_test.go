@@ -27,6 +27,8 @@ import (
 type comparison struct {
 	method  string
 	perFile bool
+	// of is the request whose items method is about, where both servers have one.
+	of string
 	// answer reduces a result to strings that are equal when the servers agree.
 	answer func(t *testing.T, root string, result json.RawMessage) []string
 }
@@ -37,6 +39,10 @@ var comparisons = []comparison{
 	{method: "textDocument/hover", answer: signatureAnswer},
 	{method: "textDocument/typeDefinition", answer: locationAnswer},
 	{method: "textDocument/documentSymbol", perFile: true, answer: symbolAnswer},
+	{method: "textDocument/implementation", answer: locationAnswer},
+	{method: "textDocument/prepareCallHierarchy", answer: callAnswer},
+	{method: "callHierarchy/incomingCalls", of: "textDocument/prepareCallHierarchy", answer: callAnswer},
+	{method: "callHierarchy/outgoingCalls", of: "textDocument/prepareCallHierarchy", answer: callAnswer},
 }
 
 // intended lists the differences from gopls that are on purpose.
@@ -67,6 +73,55 @@ var intended = []struct {
 
 			return d.method == "textDocument/references" && d.identifier == "Elem" &&
 				subset(extra, d.theirs) && subset(inModule(d.theirs), d.ours)
+		},
+	},
+	{
+		"implementations: types outside the module are not listed, nor interfaces of packages it neither imports nor mentions",
+		func(d disagreement) bool {
+			return d.method == "textDocument/implementation" && subset(d.ours, d.theirs) && subset(inModule(d.theirs), d.ours)
+		},
+	},
+	{
+		"implementations: gopls answers a use of a function value with the functions of its signature",
+		func(d disagreement) bool {
+			found := inModule(d.theirs)
+
+			return d.method == "textDocument/implementation" && len(d.ours) == 0 && len(found) > 0 &&
+				!slices.ContainsFunc(found, func(l string) bool { return textAt(l) != "func" })
+		},
+	},
+	{
+		"implementations: for a method of an error gopls names the type error, we Error or nothing",
+		func(d disagreement) bool {
+			ours := slices.DeleteFunc(slices.Clone(d.ours), isBuiltinFile)
+
+			return d.method == "textDocument/implementation" && slices.ContainsFunc(d.theirs, isBuiltinFile) &&
+				subset(ours, d.theirs) && subset(inModule(d.theirs), ours)
+		},
+	},
+	{
+		"incoming calls: gopls names the package of what is called, we that of the caller",
+		sameCalls(func(string) bool { return false }),
+	},
+	{
+		"incoming calls: callers in the standard library and dependencies are not listed",
+		sameCalls(filepath.IsAbs),
+	},
+	{
+		"incoming calls: gopls also lists uses that are no calls, such as function values",
+		sameCalls(noCallInModule),
+	},
+	{
+		"incoming calls: calls through an interface without a name count, as for references",
+		func(d disagreement) bool {
+			// The callers the entry for references is about.
+			d.ours = slices.DeleteFunc(slices.Clone(d.ours), func(l string) bool {
+				unnamed := strings.HasPrefix(l, "pkg/analysis/field_reads.go:") || strings.HasPrefix(l, "pkg/refactor/change_signature_constant.go:")
+
+				return unnamed && !slices.ContainsFunc(d.theirs, func(t string) bool { return anyCaller(t) == anyCaller(l) })
+			})
+
+			return d.identifier == "Elem" && sameCalls(noCallInModule)(d)
 		},
 	},
 	{
@@ -135,6 +190,88 @@ func rewritten(old *regexp.Regexp, with string) func(disagreement) bool {
 	}
 }
 
+var detailPackage = regexp.MustCompile(`"[^"]* • `)
+
+// sameCalls matches incoming calls that agree but for the package in an item's
+// detail and what ignore drops of gopls's.
+func sameCalls(ignore func(line string) bool) func(disagreement) bool {
+	return func(d disagreement) bool {
+		normalize := func(lines []string) []string {
+			out := make([]string, len(lines))
+			for i, l := range lines {
+				out[i] = anyCaller(l)
+			}
+
+			slices.Sort(out)
+
+			return out
+		}
+
+		theirs := slices.DeleteFunc(slices.Clone(d.theirs), ignore)
+
+		return d.method == "callHierarchy/incomingCalls" && slices.Equal(normalize(d.ours), normalize(theirs))
+	}
+}
+
+// anyCaller drops the package from an item's detail.
+func anyCaller(line string) string { return detailPackage.ReplaceAllString(line, `"`) }
+
+func noCallInModule(line string) bool { return filepath.IsAbs(line) || !isCall(line) }
+
+// isCall reports whether what a line of callAnswer places is called there.
+func isCall(line string) bool {
+	path, _, _ := strings.Cut(line, ":")
+	at := line[strings.LastIndexByte(line, ' ')+1:]
+	_, after := sourceLine(path + ":" + at)
+	// A type argument list may come between a function and its arguments.
+	return strings.HasPrefix(after, "(") || strings.HasPrefix(after, "[")
+}
+
+// textAt is the source a location of locationAnswer covers.
+func textAt(location string) string {
+	text, _ := sourceLine(location)
+	return text
+}
+
+// sourceLine returns what a location "path:line:column-line:column" covers of
+// its first line, and what follows it there. Paths are from the module root.
+func sourceLine(location string) (text, after string) {
+	m := rangeOf.FindStringSubmatch(location)
+	if m == nil {
+		return "", ""
+	}
+
+	path := m[1]
+	if !filepath.IsAbs(path) {
+		path = filepath.Join("../..", path)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+
+	number := func(s string) int {
+		n, _ := strconv.Atoi(s)
+		return n - 1
+	}
+
+	from, errFrom := utf16Encoding.offset(content, position{number(m[2]), number(m[3])})
+	to, errTo := utf16Encoding.offset(content, position{number(m[4]), number(m[5])})
+
+	if errFrom != nil || errTo != nil || from > to {
+		return "", ""
+	}
+
+	after, _, _ = strings.Cut(string(content[to:]), "\n")
+
+	return string(content[from:to]), after
+}
+
+var rangeOf = regexp.MustCompile(`^(.*):(\d+):(\d+)-(\d+):(\d+)$`)
+
+func isBuiltinFile(l string) bool { return strings.Contains(l, "/builtin/builtin.go:") }
+
 // startLine cuts a location down to its file and first line.
 func startLine(l string) string {
 	parts := strings.Split(l, ":")
@@ -194,12 +331,17 @@ func TestCompareWithGopls(t *testing.T) {
 		t.Run(c.method, func(t *testing.T) {
 			t.Parallel()
 
+			ourPlaces, theirPlaces := places, places
+			if c.of != "" {
+				places, ourPlaces, theirPlaces = itemsOf(ours, theirs, c.of, places)
+			}
+
 			var a, b []reply
 
 			var wg sync.WaitGroup
 
-			wg.Go(func() { a = ours.askAll(c.method, places) })
-			wg.Go(func() { b = theirs.askAll(c.method, places) })
+			wg.Go(func() { a = ours.askAll(c.method, ourPlaces) })
+			wg.Go(func() { b = theirs.askAll(c.method, theirPlaces) })
 			wg.Wait()
 
 			if ours.isGone() || theirs.isGone() {
@@ -285,6 +427,97 @@ func locationAnswer(t *testing.T, root string, result json.RawMessage) []string 
 		}
 
 		out = append(out, fmt.Sprintf("%s:%d:%d-%d:%d", path, l.Range.Start.Line+1, l.Range.Start.Character+1, l.Range.End.Line+1, l.Range.End.Character+1))
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// itemsOf asks each server what method prepares at places, and returns those
+// where both have an item, with what each is to be asked about.
+func itemsOf(ours, theirs *peer, method string, places []comparedPlace) (kept, ourItems, theirItems []comparedPlace) {
+	var a, b []reply
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() { a = ours.askAll(method, places) })
+	wg.Go(func() { b = theirs.askAll(method, places) })
+	wg.Wait()
+
+	about := func(p comparedPlace, r reply) (comparedPlace, bool) {
+		var items []json.RawMessage
+
+		if r.Error != nil || json.Unmarshal(r.Result, &items) != nil || len(items) == 0 {
+			return p, false
+		}
+
+		p.params = map[string]any{"item": items[0]}
+
+		return p, true
+	}
+
+	for i, p := range places {
+		our, ok := about(p, a[i])
+		their, both := about(p, b[i])
+
+		if ok && both {
+			kept, ourItems, theirItems = append(kept, p), append(ourItems, our), append(theirItems, their)
+		}
+	}
+
+	return kept, ourItems, theirItems
+}
+
+// callAnswer is a line for each item, and for each range of a call: what is at
+// its other end, and where the call is written.
+func callAnswer(t *testing.T, root string, result json.RawMessage) []string {
+	t.Helper()
+
+	var found []struct {
+		hierarchyItem
+		From       *hierarchyItem `json:"from"`
+		To         *hierarchyItem `json:"to"`
+		FromRanges []span         `json:"fromRanges"`
+	}
+
+	err := json.Unmarshal(result, &found)
+	if err != nil {
+		t.Fatalf("%v: %s", err, result)
+	}
+
+	var out []string
+
+	for _, f := range found {
+		item := f.hierarchyItem
+
+		switch {
+		case f.From != nil:
+			item = *f.From
+		case f.To != nil:
+			item = *f.To
+		}
+
+		path, err := pathOf(item.URI)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rel, err := filepath.Rel(root, path)
+		if err == nil && filepath.IsLocal(rel) {
+			path = rel
+		}
+
+		at := item.SelectionRange.Start
+		line := fmt.Sprintf("%s:%d:%d %s %d %q", path, at.Line+1, at.Character+1, item.Name, item.Kind, item.Detail)
+
+		if len(f.FromRanges) == 0 {
+			out = append(out, line)
+		}
+
+		for _, r := range f.FromRanges {
+			out = append(out, fmt.Sprintf("%s %d:%d-%d:%d", line, r.Start.Line+1, r.Start.Character+1, r.End.Line+1, r.End.Character+1))
+		}
 	}
 
 	slices.Sort(out)

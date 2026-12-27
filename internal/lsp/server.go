@@ -1,7 +1,7 @@
-// Package lsp serves go to definition, type definition, find references, hover
-// and symbols over the Language Server Protocol. It answers for the text of open
-// documents. Edits to other files it learns from the client, or else by
-// watching the folders.
+// Package lsp serves go to definition, type definition and implementations,
+// find references, hover, call and type hierarchies and symbols over the
+// Language Server Protocol. It answers for the text of open documents. Edits to
+// other files it learns from the client, or else by watching the folders.
 package lsp
 
 import (
@@ -103,12 +103,19 @@ func (s *server) close() {
 type method func(s *server, ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error)
 
 var methods = map[string]method{
-	"textDocument/definition":     (*server).definition,
-	"textDocument/documentSymbol": (*server).documentSymbol,
-	"textDocument/hover":          (*server).hover,
-	"textDocument/references":     (*server).references,
-	"textDocument/typeDefinition": (*server).typeDefinition,
-	"workspace/symbol":            (*server).workspaceSymbol,
+	"callHierarchy/incomingCalls":       (*server).incomingCalls,
+	"callHierarchy/outgoingCalls":       (*server).outgoingCalls,
+	"textDocument/definition":           (*server).definition,
+	"textDocument/documentSymbol":       (*server).documentSymbol,
+	"textDocument/hover":                (*server).hover,
+	"textDocument/implementation":       (*server).implementation,
+	"textDocument/prepareCallHierarchy": (*server).prepareCallHierarchy,
+	"textDocument/prepareTypeHierarchy": (*server).prepareTypeHierarchy,
+	"textDocument/references":           (*server).references,
+	"textDocument/typeDefinition":       (*server).typeDefinition,
+	"typeHierarchy/subtypes":            (*server).subtypes,
+	"typeHierarchy/supertypes":          (*server).supertypes,
+	"workspace/symbol":                  (*server).workspaceSymbol,
 }
 
 // recovered runs f, and returns a panic in it as an error.
@@ -633,6 +640,9 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 			"hoverProvider":           true,
 			"referencesProvider":      true,
 			"documentSymbolProvider":  true,
+			"implementationProvider":  true,
+			"callHierarchyProvider":   true,
+			"typeHierarchyProvider":   true,
 			"workspaceSymbolProvider": true,
 			"workspace": map[string]any{
 				"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},

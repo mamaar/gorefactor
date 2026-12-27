@@ -2,6 +2,8 @@ package refactor
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
@@ -283,6 +285,43 @@ func (e *DefaultEngine) beginRun(p viewPreparer) ([]*analysis.View, error) {
 func (e *DefaultEngine) endRun(p viewPreparer) {
 	p.finish()
 	e.configRuns.Unlock()
+}
+
+// EachView runs visit on the view of every build configuration in turn, the
+// primary first, and releases the type information of the others. It returns
+// the configurations and the files none of them checks of the directories that
+// visit returns.
+func (e *DefaultEngine) EachView(visit func(*analysis.View) (dirs []string, err error)) (configs []string, unchecked []analysis.UncheckedFile, err error) {
+	run := &typesRun{}
+
+	views, err := e.beginRun(run)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer e.endRun(run)
+
+	seen := make(map[string]bool)
+
+	for i, v := range views {
+		v.InvalidateReferenceIndex() // it may predate type-checking
+
+		dirs, err := visit(v)
+		if err != nil {
+			return nil, nil, viewError(views, v, err)
+		}
+
+		for _, dir := range dirs {
+			seen[dir] = true
+		}
+
+		configs = append(configs, v.Config.String())
+
+		if i > 0 {
+			v.DropTypeInfo()
+		}
+	}
+
+	return configs, analysis.UncheckedFiles(views, slices.Sorted(maps.Keys(seen))), nil
 }
 
 // planAcrossConfigs runs p under every build configuration of the covering set

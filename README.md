@@ -38,14 +38,22 @@ The types of dependencies come from the Go build cache. The first load after a G
 
 ## Language server
 
-`gorefactor-lsp` answers go to definition, go to type definition, find references, hover, document symbols and
-workspace symbols over the Language Server Protocol on stdio, for editors and viewers.
+`gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
+hierarchy, type hierarchy, document symbols and workspace symbols over the Language Server Protocol on stdio, for
+editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
   include its implementations. An interface declared outside the modules counts only in the method's own package.
 - Every module at and below the folder is loaded, each with its own dependencies, or else the one around it. A nested
   module is searched with the rest. Without a `go.mod` in any of these places little can be resolved.
+- Implementations of an interface are the types in the modules that satisfy it, interfaces included; those of any other
+  type are the interfaces it satisfies, from the modules and from packages they import directly or whose types they
+  mention. At a method they are the methods. A generic interface is not matched against its instantiations, and function
+  values are not matched by signature. Type hierarchy lists the same, a step at a time in either direction.
+- Call hierarchy counts calls, not other uses such as function values; those in closures belong to the enclosing
+  function, and a package-level variable initializer that calls is listed as `init`. Incoming calls of a method include
+  those through an interface it satisfies, and an outgoing call through an interface is one of the interface method.
 - Hover shows the declaration, a constant's value, the doc comment and, for exported symbols outside the modules, a
   pkg.go.dev link; as Markdown if the client shows it, else as plain text.
 - The name in a package clause stands for the package: its definition is the clause that documents it, and its
@@ -159,6 +167,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 |------|-------------|
 | `analyze_symbol` | Analyze a symbol's doc comment, usage, references, and dependencies |
 | `find_implementations` | For an interface, the workspace types that implement it; for any other type, the interfaces it satisfies, from the workspace and from packages the workspace imports directly or whose interfaces its code mentions. Without `package` the type name must be declared in one package. Matched by go/types, with `pointer_receiver` set when only `*T` satisfies the interface; `method` reports the matching methods instead. Runs under every build configuration |
+| `call_hierarchy` | Who calls a function or method (`direction` `incoming`), or what it calls (`outgoing`), following the calls `depth` levels deep (default 1), under every build configuration. `symbol` is a name or `Type.Method`, interface methods included. Calls through interfaces are counted as in the language server, uses that are no calls are not listed, and a function listed before is marked `repeated` |
 | `package_outline` | List what each `.go` file of a package declares, with lines, fields and interface methods nested under their type. Test files and files that build constraints leave out are included, and files that do not type-check are listed as far as they parse |
 | `search_symbols` | Find declarations in the workspace by the letters of their name, ranked as workspace symbols are in the language server; `Type.Name` for a field or method. At most 100 are returned, with `truncated` and `total` when there are more |
 | `analyze_dependencies` | Analyze package dependency structure |
@@ -236,7 +245,7 @@ Files are selected with the Go toolchain's own rules: `//go:build` and `// +buil
 
 `load_workspace` and `workspace_status` report the set as `build_configs` (name, GOOS, GOARCH, cgo, tags and the number of files only that configuration adds) and list `uncovered_files`: files no configuration can include, such as `//go:build ignore`, an unsatisfiable constraint, or a file that does not parse.
 
-These tools plan under every configuration and merge the results: `rename_symbol`, `rename_method`, `rename_field`, `change_signature`, `add_context_parameter`, `inline_function`, `inline_method`, `safe_delete`, `unused`, `detect_variadics`, `detect_unused_params`, `detect_always_nil_errors` and `find_implementations`. Declarations of the same package, receiver and name in differently constrained files are changed together, identical edits are applied once, and conflicting edits abort the operation naming both configurations. `safe_delete` is blocked by a reference in any configuration, and `unused` reports a symbol only when no configuration uses it, where references from `_test.go` files and from unused code do not count. `move_symbol` is planned in the default configuration and refused when another configuration references or declares the symbol.
+These tools plan under every configuration and merge the results: `rename_symbol`, `rename_method`, `rename_field`, `change_signature`, `add_context_parameter`, `inline_function`, `inline_method`, `safe_delete`, `unused`, `detect_variadics`, `detect_unused_params`, `detect_always_nil_errors`, `find_implementations` and `call_hierarchy`. Declarations of the same package, receiver and name in differently constrained files are changed together, identical edits are applied once, and conflicting edits abort the operation naming both configurations. `safe_delete` is blocked by a reference in any configuration, and `unused` reports a symbol only when no configuration uses it, where references from `_test.go` files and from unused code do not count. `move_symbol` is planned in the default configuration and refused when another configuration references or declares the symbol.
 
 `rename_package`, `move_package`, `move_dir` and `move_packages` do not plan per configuration: they rewrite every `.go` file in the tree regardless of build constraints, so there is nothing to merge. A package is addressed by an absolute directory, a path relative to the workspace root, an import path, or a path suffix that matches exactly one directory.
 

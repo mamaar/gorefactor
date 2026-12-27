@@ -178,18 +178,31 @@ func (n *Navigator) standardFile(name string) (string, error) {
 	defer n.gorootMu.Unlock()
 
 	if n.goroot == "" {
-		cmd := exec.Command("go", "env", "GOROOT")
+		dir := ""
 		if len(n.folders) > 0 {
-			cmd.Dir = n.folders[0]
+			dir = n.folders[0]
 		}
 
-		out, err := cmd.Output()
+		goroot, err := GoRoot(dir)
 		if err != nil {
-			return "", fmt.Errorf("go env GOROOT: %w", err)
+			return "", err
 		}
 
-		n.goroot = strings.TrimSpace(string(out))
+		n.goroot = goroot
 	}
 
 	return filepath.Join(n.goroot, "src", filepath.FromSlash(name)), nil
+}
+
+// GoRoot returns the GOROOT of the toolchain that the go command selects in dir.
+func GoRoot(dir string) (string, error) {
+	cmd := exec.Command("go", "env", "GOROOT")
+	cmd.Dir = dir
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOROOT: %w", err)
+	}
+
+	return strings.TrimSpace(string(out)), nil
 }

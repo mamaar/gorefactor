@@ -17,6 +17,7 @@ type CallSite struct {
 	File   *types.File
 	Pkg    *types.Package
 	Call   *ast.CallExpr
+	Ident  *ast.Ident // the name of the callee in Call.Fun
 	Cursor inspector.Cursor
 
 	// Fn is the nearest enclosing named function declaration, even when Call
@@ -53,6 +54,29 @@ type ValueUse struct {
 // its origin declaration and is found regardless of which instantiation was
 // passed in.
 func (idx *ReferenceIndex) CallSitesOf(obj gotypes.Object) []CallSite {
+	return idx.callSites(ObjectIDOf(obj))
+}
+
+// CallSitesAt is CallSitesOf for the object declared at d.
+func (idx *ReferenceIndex) CallSitesAt(d Declaration) []CallSite {
+	var out []CallSite
+
+	if idx.workspaceIdx == nil {
+		return nil
+	}
+
+	// A file parsed both as a workspace and as a dependency file is in the
+	// file set more than once.
+	for f := range idx.workspaceIdx.fileSet.Iterate {
+		if f.Name() == d.Path && d.Offset <= f.Size() {
+			out = append(out, idx.callSites(ObjectID{pos: f.Pos(d.Offset), pkg: d.PkgPath, name: d.Name})...)
+		}
+	}
+
+	return out
+}
+
+func (idx *ReferenceIndex) callSites(id ObjectID) []CallSite {
 	if idx.workspaceIdx == nil {
 		return nil
 	}
@@ -60,7 +84,7 @@ func (idx *ReferenceIndex) CallSitesOf(obj gotypes.Object) []CallSite {
 	var sites []CallSite
 
 	for _, pix := range idx.workspaceIdx.packages {
-		for cur := range pix.Calls(obj) {
+		for use, cur := range pix.calls(id) {
 			call, ok := cur.Node().(*ast.CallExpr)
 			if !ok {
 				continue
@@ -77,6 +101,7 @@ func (idx *ReferenceIndex) CallSitesOf(obj gotypes.Object) []CallSite {
 				Call:   call,
 				Cursor: cur,
 			}
+			site.Ident, _ = use.Node().(*ast.Ident)
 
 			// Innermost enclosing FuncLit, regardless of whether a FuncDecl
 			// also encloses it — Lit != nil is how callers detect a closure.
