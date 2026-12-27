@@ -311,7 +311,8 @@ func (n *Navigator) changed(paths []string) error {
 	}
 
 	for i, m := range n.modules {
-		if n.dependsOn(m, paths) {
+		holdsError := slices.ContainsFunc(paths, func(path string) bool { return m.set.HoldsListingError(filepath.Dir(path)) })
+		if holdsError || n.dependsOn(m, paths) {
 			done := n.loading()
 			fresh, err := n.load(m.dir)
 

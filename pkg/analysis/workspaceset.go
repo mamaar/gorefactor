@@ -388,6 +388,22 @@ func (s *WorkspaceSet) DependsOn(dir, importPath string) bool {
 	return false
 }
 
+// HoldsListingError reports whether a built view asked for the package at dir,
+// a directory of the set without one, and keeps why it could not be read. The
+// set does not follow changes to that: load it again.
+func (s *WorkspaceSet) HoldsListingError(dir string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, v := range s.views {
+		if v.Parser.importer.ext.unread(computeImportPath(v.Workspace, dir)) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (s *WorkspaceSet) invalidateCovering() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

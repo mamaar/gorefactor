@@ -191,3 +191,20 @@ func TestServe_OffersPullsOnlyToAClientThatTakesNoPushes(t *testing.T) {
 		}
 	}
 }
+
+func TestServe_WhyAPackageCannotBeImportedFollowsItsText(t *testing.T) {
+	const declared = "package b\n\nvar V = 1\n"
+
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "a.go": importsB, "b/b.go": declared})
+	path, imported := filepath.Join(root, "a.go"), filepath.Join(root, "b/b.go")
+	c := editor(t, root)
+
+	c.didOpen(t, imported, declared)
+	c.didOpen(t, path, importsB)
+	c.publishedFor(t, path, clean)
+
+	for _, clause := range []string{"packag", "pakage"} {
+		c.change(t, imported, clause+" b\n")
+		c.publishedFor(t, path, mentions("found "+clause))
+	}
+}
