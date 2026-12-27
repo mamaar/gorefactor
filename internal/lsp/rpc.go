@@ -56,6 +56,7 @@ type rpcError struct {
 func (e rpcError) Error() string { return e.Message }
 
 const (
+	codeParseError      = -32700
 	codeMethodNotFound  = -32601
 	codeInvalidParams   = -32602
 	codeInternal        = -32603
@@ -106,6 +107,12 @@ func (c *conn) read(in *bufio.Reader, queue chan<- message) error {
 		m, err := readMessage(in)
 		if errors.Is(err, io.EOF) {
 			return nil
+		}
+
+		bad, undecodable := errors.AsType[rpcError](err)
+		if undecodable {
+			go c.respond(nil, nil, bad) // as in cancel
+			continue
 		}
 
 		if err != nil {
@@ -261,7 +268,8 @@ func (c *conn) deliver(m message) {
 	}
 }
 
-// readMessage returns io.EOF when in ends between messages.
+// readMessage returns io.EOF when in ends between messages, and an rpcError for
+// a message that was read whole and cannot be decoded.
 func readMessage(in *bufio.Reader) (message, error) {
 	var m message
 
@@ -288,7 +296,7 @@ func readMessage(in *bufio.Reader) (message, error) {
 
 	err = json.Unmarshal(body, &m)
 	if err != nil {
-		return m, fmt.Errorf("decode a message: %w", err)
+		return m, rpcError{Code: codeParseError, Message: "decode a message: " + err.Error()}
 	}
 
 	return m, nil
