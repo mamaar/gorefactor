@@ -1,6 +1,8 @@
 package navigation
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -26,7 +29,7 @@ func load(t *testing.T, files map[string]string) *project {
 		p.write(t, name, content)
 	}
 
-	p.nav = New(p.root, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p.nav = New(slog.New(slog.NewTextHandler(io.Discard, nil)), p.root)
 
 	return p
 }
@@ -52,12 +55,35 @@ func (p *project) write(t *testing.T, name, content string) {
 	}
 }
 
+func (p *project) definitionAt(path string, offset int) ([]Location, error) {
+	s, err := p.nav.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer s.Release()
+
+	return s.Definition(context.Background(), path, offset)
+}
+
+func (p *project) referencesAt(path string, offset int) (*References, error) {
+	s, err := p.nav.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer s.Release()
+
+	return s.References(context.Background(), path, offset)
+}
+
+// readFile is the text lookups answer for.
+func (p *project) readFile(path string) ([]byte, error) { return p.nav.open.ReadFile(path) }
+
 // show renders a location as file:line:text, the file relative to the project
 // or to GOROOT's src.
 func (p *project) show(t *testing.T, l Location) string {
 	t.Helper()
 
-	content, err := p.nav.ReadFile(l.Path)
+	content, err := p.readFile(l.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +99,7 @@ func (p *project) show(t *testing.T, l Location) string {
 func (p *project) definition(t *testing.T, name string) []string {
 	t.Helper()
 
-	locations, err := p.nav.Definition(filepath.Join(p.root, name), p.cursors[name])
+	locations, err := p.definitionAt(filepath.Join(p.root, name), p.cursors[name])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,12 +116,12 @@ func (p *project) definition(t *testing.T, name string) []string {
 func (p *project) references(t *testing.T, name string) []string {
 	t.Helper()
 
-	refs, err := p.nav.References(filepath.Join(p.root, name), p.cursors[name])
+	refs, err := p.referencesAt(filepath.Join(p.root, name), p.cursors[name])
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	out := []string{p.show(t, refs.Declaration)}
+	out := []string{p.show(t, refs.Declarations[0])}
 	for _, l := range refs.Uses {
 		out = append(out, p.show(t, l))
 	}
@@ -160,7 +186,7 @@ func TestDefinition_OfAnImportPathIsThePackagesFiles(t *testing.T) {
 func TestDefinition_WithoutAnIdentifier(t *testing.T) {
 	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\n// ‸comment\n"})
 
-	_, err := p.nav.Definition(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
+	_, err := p.definitionAt(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
 	if err == nil {
 		t.Error("no error for a position inside a comment")
 	}
@@ -180,7 +206,7 @@ func TestDefinition_FromAFileOfAnotherBuildConfiguration(t *testing.T) {
 func TestDefinition_FromInsideTheStandardLibrary(t *testing.T) {
 	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nimport \"strings\"\n\nvar _ = strings.‸Cut\n"})
 
-	cut, err := p.nav.Definition(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
+	cut, err := p.definitionAt(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +219,7 @@ func TestDefinition_FromInsideTheStandardLibrary(t *testing.T) {
 	// Contains calls Index, which only a check of function bodies resolves.
 	call := strings.Index(string(content), "return Index(") + len("return ")
 
-	index, err := p.nav.Definition(cut[0].Path, call)
+	index, err := p.definitionAt(cut[0].Path, call)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,31 +461,32 @@ func TestLookupsTryAFailedLoadAgain(t *testing.T) {
 	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nvar _ = ‸F\n\nfunc F() {}\n"})
 	expect(t, "definition", p.definition(t, "a.go"), "a.go:5:F")
 
-	closed := filepath.Join(p.root, "closed")
+	p.write(t, "a.go", "package a\n\nvar _ = ‸F\n\n// Moved down.\nfunc F() {}\n")
 
-	err := os.Mkdir(closed, 0)
+	// A root that cannot be listed, whose files can still be named.
+	err := os.Chmod(p.root, 0o300)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, err = os.ReadDir(closed)
+	t.Cleanup(func() { _ = os.Chmod(p.root, 0o755) })
+
+	_, err = os.ReadDir(p.root)
 	if err == nil {
 		t.Skip("permissions do not bind this user")
 	}
 
-	p.write(t, "a.go", "package a\n\nvar _ = ‸F\n\n// Moved down.\nfunc F() {}\n")
-
 	err = p.nav.Changed([]string{filepath.Join(p.root, "go.mod"), filepath.Join(p.root, "a.go")})
 	if err == nil {
-		t.Error("no error for a folder that cannot be read")
+		t.Error("no error for a root that cannot be read")
 	}
 
-	_, err = p.nav.Definition(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
+	_, err = p.definitionAt(filepath.Join(p.root, "a.go"), p.cursors["a.go"])
 	if err == nil {
 		t.Error("an answer from before the change")
 	}
 
-	err = os.Remove(closed)
+	err = os.Chmod(p.root, 0o755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +514,7 @@ func TestAFolderInsideAModuleIsPartOfIt(t *testing.T) {
 		"a/a.go":     "package a\n\nfunc F() {}\n",
 		"sub/b/b.go": "package b\n\nimport \"example.com/m/a\"\n\nvar _ = a.‸F\n",
 	})
-	p.nav = New(filepath.Join(p.root, "sub"), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p.nav = New(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(p.root, "sub"))
 
 	expect(t, "definition", p.definition(t, "sub/b/b.go"), "a/a.go:3:F")
 }
@@ -496,4 +523,77 @@ func TestAnImportWithoutQuotes(t *testing.T) {
 	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nimport (\n\tfmt\n)\n\nfunc F() {}\n\nvar _ = ‸F\n"})
 
 	expect(t, "definition", p.definition(t, "a.go"), "a.go:7:F")
+}
+
+func TestLookups_EndWithTheirContext(t *testing.T) {
+	p := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nfunc ‸F() {}\n"})
+
+	s, err := p.nav.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err = s.References(ctx, filepath.Join(p.root, "a.go"), p.cursors["a.go"])
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("references = %v, want the context's error", err)
+	}
+
+	checked := s.n.modules[0].set.Primary().Workspace.Packages[p.root].TypesChecked
+	if checked {
+		t.Error("a package was checked for a lookup that had ended")
+	}
+}
+
+func TestNavigator_SearchesEveryFolder(t *testing.T) {
+	a := load(t, map[string]string{"go.mod": mod, "a.go": "package a\n\nfunc F() {}\n\nvar _ = ‸F\n"})
+	b := load(t, map[string]string{"go.mod": "module example.com/b\n\ngo 1.22\n", "b.go": "package b\n\nfunc G() {}\n\nvar _ = ‸G\n"})
+
+	a.nav.SetFolders(a.root, b.root)
+	expect(t, "definition in the first", a.definition(t, "a.go"), "a.go:3:F")
+
+	found, err := a.definitionAt(filepath.Join(b.root, "b.go"), b.cursors["b.go"])
+	if err != nil || len(found) != 1 || found[0].Path != filepath.Join(b.root, "b.go") {
+		t.Errorf("definition in the second = %v, %v", found, err)
+	}
+
+	a.nav.SetFolders(b.root)
+
+	_, err = a.definitionAt(filepath.Join(a.root, "a.go"), a.cursors["a.go"])
+	if err == nil {
+		t.Error("a folder that was removed is still answered for")
+	}
+}
+
+// Checking the function bodies of one dependency forgets the files of the last.
+func TestLookups_InDifferentDependenciesAtOnce(t *testing.T) {
+	p := load(t, map[string]string{
+		"go.mod": mod,
+		"a.go":   "package a\n\nimport (\n\t\"errors\"\n)\n\nvar _ = errors.‸New\n",
+		"b.go":   "package a\n\nimport \"unicode/utf8\"\n\nvar _ = utf8.‸RuneLen\n",
+	})
+
+	var wg sync.WaitGroup
+
+	for _, file := range []string{"a.go", "b.go"} {
+		found, err := p.definitionAt(filepath.Join(p.root, file), p.cursors[file])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wg.Go(func() {
+			for range 300 {
+				again, err := p.definitionAt(found[0].Path, found[0].Offset)
+				if err != nil || !slices.Equal(again, found) {
+					t.Errorf("definition in %s = %v, %v", found[0].Path, again, err)
+					return
+				}
+			}
+		})
+	}
+
+	wg.Wait()
 }

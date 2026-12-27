@@ -154,7 +154,12 @@ func (d *Dependency) Inspect() (map[string]*ast.File, *gotypes.Info) {
 	in := &inspected{
 		pkg:   n,
 		files: make(map[string]*ast.File),
-		info:  &gotypes.Info{Defs: make(map[*ast.Ident]gotypes.Object), Uses: make(map[*ast.Ident]gotypes.Object)},
+		info: &gotypes.Info{
+			Types:     make(map[ast.Expr]gotypes.TypeAndValue),
+			Instances: make(map[*ast.Ident]gotypes.Instance),
+			Defs:      make(map[*ast.Ident]gotypes.Object),
+			Uses:      make(map[*ast.Ident]gotypes.Object),
+		},
 	}
 
 	var files []*ast.File
@@ -173,3 +178,6 @@ func (d *Dependency) Inspect() (map[string]*ast.File, *gotypes.Info) {
 
 	return in.files, in.info
 }
+
+// ReadFile returns the text of the file at path that v was built from.
+func (v *View) ReadFile(path string) ([]byte, error) { return v.Parser.sources.overlay.ReadFile(path) }

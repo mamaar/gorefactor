@@ -193,32 +193,33 @@ func (e *DefaultEngine) RenameFieldAcrossConfigs(req types.RenameFieldRequest) (
 // build configuration covering the workspace, and returns one merged plan. A
 // function that gains ctx under one configuration gains it under all of them.
 func (e *DefaultEngine) ThreadContextAcrossConfigs(req types.ThreadContextRequest) (*types.RefactoringPlan, error) {
-	views, err := e.set.Views()
+	planner := &threadContextPlanner{engine: e, req: req, resolved: make(map[string]bool)}
+
+	// Held from here: finding the stops and the reach reads the views too.
+	views, err := e.beginRun(planner)
 	if err != nil {
 		return nil, err
 	}
+	defer e.endRun(planner)
 
 	wss := make([]*types.Workspace, len(views))
 	for i, v := range views {
 		wss[i] = v.Workspace
 	}
 	// Resolved before planning: planIn swallows SymbolNotFound per view.
-	stop, err := resolveStopAt(wss, req.StopAt)
+	planner.stop, err = resolveStopAt(wss, req.StopAt)
 	if err != nil {
 		return nil, err
 	}
 
-	var reach *EntryReach
 	if req.EntryPackage != "" {
-		reach, err = e.entryReach(views, req.EntryPackage, req.WithinFunction)
+		planner.reach, err = e.entryReach(views, req.EntryPackage, req.WithinFunction)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	planner := &threadContextPlanner{engine: e, req: req, stop: stop, reach: reach, resolved: make(map[string]bool)}
-
-	plan, err := e.planAcrossConfigs(planner)
+	plan, err := e.planViews(views, planner)
 	if err != nil {
 		return nil, err
 	}

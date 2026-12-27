@@ -251,13 +251,14 @@ func (t *SourceTree) Load(root string) error {
 	return t.load(&treeWalker{root: root})
 }
 
-// LoadModule is Load without the modules nested below root.
+// LoadModule is Load without the modules nested below root, and passing over the
+// folders below it that cannot be read, for which Load fails.
 func (t *SourceTree) LoadModule(root string) error {
 	return t.load(&treeWalker{root: root, ownModule: true})
 }
 
 func (t *SourceTree) load(w *treeWalker) error {
-	err := filepath.WalkDir(w.root, w.visit)
+	err := WalkTree(w.root, w.visit)
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
 	}
@@ -284,7 +285,7 @@ func (t *SourceTree) load(w *treeWalker) error {
 func SourceDirs(root string) ([]string, error) {
 	w := &treeWalker{root: absDir(root)}
 
-	err := filepath.WalkDir(w.root, w.visit)
+	err := WalkTree(w.root, w.visit)
 	if err != nil {
 		return w.dirs, fmt.Errorf("source dirs: %w", err)
 	}
@@ -296,10 +297,15 @@ type treeWalker struct {
 	root string
 	dirs []string
 
-	ownModule bool // skip directories below root that hold a go.mod
+	ownModule bool // skip directories below root that hold a go.mod, or cannot be read
 }
 
 func (w *treeWalker) visit(path string, d fs.DirEntry, err error) error {
+	if w.ownModule && unreadable(w.root, path, err) {
+		w.dirs = slices.DeleteFunc(w.dirs, func(dir string) bool { return dir == path })
+		return filepath.SkipDir
+	}
+
 	if err != nil {
 		return err
 	}

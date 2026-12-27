@@ -256,7 +256,7 @@ func g(fn func()) {}`,
 
 			var got int
 
-			for cur := range ti.ix.Calls(callee) {
+			for _, cur := range ti.ix.calls(ObjectIDOf(callee)) {
 				_, ok := cur.Node().(*ast.CallExpr)
 				if !ok {
 					t.Errorf("Calls yielded %T, want *ast.CallExpr", cur.Node())
@@ -280,7 +280,7 @@ func f()   {}
 func use() { f(); f(); f() }`, "")
 
 	var got int
-	for range ti.ix.Calls(ti.lookup(t, "f")) {
+	for range ti.ix.calls(ObjectIDOf(ti.lookup(t, "f"))) {
 		got++
 		break
 	}

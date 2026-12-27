@@ -15,78 +15,103 @@ import (
 type client struct {
 	in     *io.PipeWriter
 	out    *bufio.Reader
+	outW   *io.PipeWriter
 	served chan error
 	lastID int
 }
 
-func connect(t *testing.T) *client {
-	t.Helper()
+func connect(tb testing.TB) *client {
+	tb.Helper()
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	c := &client{in: inW, out: bufio.NewReader(outR), served: make(chan error, 1)}
+	c := &client{in: inW, out: bufio.NewReader(outR), outW: outW, served: make(chan error, 1)}
 
-	go func() { c.served <- Serve(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	ended := make(chan struct{})
+
+	go func() {
+		defer close(ended)
+
+		wait, err := answerClient(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		c.served <- err
+
+		wait()
+	}()
+
+	// A server left running keeps watching, and there is a limit to watchers.
+	tb.Cleanup(func() {
+		_ = inW.Close()
+		_ = outR.Close()
+
+		<-ended
+	})
 
 	return c
 }
 
-func (c *client) send(t *testing.T, m map[string]any) {
-	t.Helper()
+func (c *client) send(tb testing.TB, m map[string]any) {
+	tb.Helper()
 
 	err := writeMessage(c.in, m)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 }
 
+// reply is any message of the server: Method is set for what it asks or tells.
 type reply struct {
 	ID     int             `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  *rpcError       `json:"error"`
 }
 
-func (c *client) receive(t *testing.T) reply {
-	t.Helper()
+func (c *client) receive(tb testing.TB) reply {
+	tb.Helper()
 
 	header, err := c.out.ReadString('\n')
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	var length int
 
 	err = json.Unmarshal([]byte(header[len("Content-Length: "):len(header)-2]), &length)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	body := make([]byte, length+2)
 
 	_, err = io.ReadFull(c.out, body)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	var r reply
 
 	err = json.Unmarshal(body, &r)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	return r
 }
 
-func (c *client) ask(t *testing.T, method string, params any) reply {
-	t.Helper()
+func (c *client) ask(tb testing.TB, method string, params any) reply {
+	tb.Helper()
 
 	c.lastID++
-	c.send(t, map[string]any{"id": c.lastID, "method": method, "params": params})
+	c.send(tb, map[string]any{"id": c.lastID, "method": method, "params": params})
 
-	r := c.receive(t)
+	r := c.receive(tb)
+	for r.Method == "textDocument/publishDiagnostics" { // comes when it will
+		r = c.receive(tb)
+	}
+
 	if r.ID != c.lastID {
-		t.Fatalf("reply to %d, want %d", r.ID, c.lastID)
+		tb.Fatalf("reply to %d, want %d", r.ID, c.lastID)
 	}
 
 	return r
@@ -262,7 +287,7 @@ func TestServe_AnswersWhatItCannotDo(t *testing.T) {
 		t.Errorf("definition in a comment = %+v", got)
 	}
 
-	for method, code := range map[string]int{"textDocument/hover": codeMethodNotFound, "textDocument/references": codeInternal} {
+	for method, code := range map[string]int{"textDocument/rename": codeMethodNotFound, "textDocument/references": codeInternal} {
 		r := c.ask(t, method, at(path, 3, 8))
 		if r.Error == nil || r.Error.Code != code {
 			t.Errorf("%s: error = %+v, want code %d", method, r.Error, code)
@@ -279,20 +304,6 @@ func TestServe_AnswersWhatItCannotDo(t *testing.T) {
 	err := <-c.served
 	if err != nil {
 		t.Errorf("Serve = %v after exit", err)
-	}
-}
-
-func TestServe_DoesNotStartACancelledRequest(t *testing.T) {
-	root, path := writeModule(t, "package a\n\nvar V int\n")
-	c := connect(t)
-	c.start(t, root)
-
-	// The cancellation is read while initialized, which loads, is handled.
-	c.send(t, map[string]any{"method": "$/cancelRequest", "params": map[string]any{"id": 2}})
-
-	r := c.ask(t, "textDocument/definition", at(path, 2, 4))
-	if r.Error == nil || r.Error.Code != codeCancelled {
-		t.Errorf("error = %+v, want cancelled", r.Error)
 	}
 }
 

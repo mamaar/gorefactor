@@ -17,17 +17,19 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:     "boolparam",
 	Doc:      "detects exported functions with bool parameters",
-	Requires: []*analysis.Analyzer{suppress.Analyzer},
+	Requires: []*analysis.Analyzer{suppress.Analyzer, signatures.Analyzer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	own := pass.ResultOf[signatures.Analyzer].(signatures.Own)
+
 	for _, file := range pass.Files {
 		if strings.HasSuffix(pass.Fset.File(file.FileStart).Name(), "_test.go") {
 			continue
 		}
 
-		for _, d := range signatures.Own(pass, file) {
+		for _, d := range own[file] {
 			bools := boolParams(d.Func.Signature())
 			if len(bools) > 0 && d.Exported() && !suppress.At(pass, d.Name.Pos()) {
 				pass.ReportRangef(d.Name, "%s takes %s", d, advice(bools))

@@ -13,6 +13,7 @@ import (
 // package. Their error may name the symbol instead.
 var requiredArgs = map[string]map[string]any{
 	"analyze_symbol":       {"symbol": "F"},
+	"call_hierarchy":       {"symbol": "F", "direction": "incoming"},
 	"extract_interface":    {"source_struct": "S", "interface_name": "I", "methods": []string{"M"}},
 	"find_implementations": {"type": "I"},
 	"rename_field":         {"type_name": "S", "field_name": "A", "new_field_name": "B"},

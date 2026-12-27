@@ -249,17 +249,27 @@ func (b *ifaceSurveyor) addImportedInterfaces(checked *gotypes.Package) {
 			continue
 		}
 
-		for _, named := range scopeTypes(imp) {
-			if !named.Obj().Exported() {
-				continue
-			}
-
-			iface, ok := asInterfaceType(named)
-			if ok {
-				b.add(ifaceCandidate{named: named, iface: iface})
+		for _, t := range exportedTypes(imp) {
+			if gotypes.IsInterface(t) {
+				collectIfaceTypes(t, b.seenType, b.add)
 			}
 		}
 	}
+}
+
+// exportedTypes returns what the exported type names of checked stand for,
+// aliases resolved.
+func exportedTypes(checked *gotypes.Package) []gotypes.Type {
+	var out []gotypes.Type
+
+	for _, name := range checked.Scope().Names() {
+		tn, ok := checked.Scope().Lookup(name).(*gotypes.TypeName)
+		if ok && tn.Exported() {
+			out = append(out, gotypes.Unalias(tn.Type()))
+		}
+	}
+
+	return out
 }
 
 // addMentionedInterfaces adds the interfaces reachable from the types info
@@ -335,6 +345,8 @@ func collectIfaceTypes(t gotypes.Type, seen map[gotypes.Type]bool, add func(ifac
 	seen[t] = true
 
 	switch t := t.(type) {
+	case *gotypes.Alias:
+		collectIfaceTypes(gotypes.Unalias(t), seen, add)
 	case *gotypes.Named:
 		iface, ok := t.Underlying().(*gotypes.Interface)
 		if ok {
@@ -391,7 +403,7 @@ func (op *ThreadContextOperation) externalInterfaceAbort(ws *pkgtypes.Workspace,
 func (s *ifaceSurvey) externalInterfaceOf(f *gotypes.Func) (ifaceCandidate, bool) {
 	for _, recv := range s.receiversOf(f) {
 		for _, ext := range slices.Concat(s.external, s.anonymous) {
-			if interfaceMethodNamed(ext.iface, f.Name()) != nil && typeImplements(recv, ext.iface) {
+			if interfaceMethodNamed(ext.iface, f.Name()) != nil && TypeImplements(recv, ext.iface) {
 				return ext, true
 			}
 		}
@@ -447,7 +459,7 @@ func (s *ifaceSurvey) implementationsOf(iface *gotypes.Interface, methodName str
 	var out []*gotypes.Func
 
 	for _, named := range s.impls {
-		if !typeImplements(named, iface) {
+		if !TypeImplements(named, iface) {
 			continue
 		}
 
@@ -476,7 +488,7 @@ func lookupMethod(named *gotypes.Named, name string) *gotypes.Func {
 	return m
 }
 
-// typeImplements reports whether t satisfies iface, testing t AND *t.
+// TypeImplements reports whether t satisfies iface, testing t AND *t.
 //
 // Both must be tested. A method declared with a VALUE receiver belongs to the
 // method sets of both T and *T, so a type whose OTHER methods take pointer
@@ -485,12 +497,12 @@ func lookupMethod(named *gotypes.Named, name string) *gotypes.Func {
 // signature change would break, which for an external interface means a silent
 // break. Note *T's method set is a superset of T's, so the pointer test alone
 // can never be less permissive.
-func typeImplements(t gotypes.Type, iface *gotypes.Interface) bool {
+func TypeImplements(t gotypes.Type, iface *gotypes.Interface) bool {
 	if t == nil || iface == nil {
 		return false
 	}
 
-	if gotypes.Implements(t, iface) {
+	if implements(t, iface) {
 		return true
 	}
 	// An interface's own "pointer" has an empty method set, and taking a pointer
@@ -504,7 +516,19 @@ func typeImplements(t gotypes.Type, iface *gotypes.Interface) bool {
 		return false
 	}
 
-	return gotypes.Implements(gotypes.NewPointer(t), iface)
+	return implements(gotypes.NewPointer(t), iface)
+}
+
+// implements is gotypes.Implements without its leniency towards a type that
+// embeds an invalid one: every method of iface must be found.
+func implements(t gotypes.Type, iface *gotypes.Interface) bool {
+	if !gotypes.Implements(t, iface) {
+		return false
+	}
+
+	missing, _ := gotypes.MissingMethod(t, iface, true)
+
+	return missing == nil
 }
 
 // interfaceMethodNamed returns iface's method called name, or nil. NumMethods
@@ -605,7 +629,7 @@ func (s *ifaceSurvey) expansionOf(f *gotypes.Func) []*gotypes.Func {
 
 		for _, cand := range s.workspace {
 			m := interfaceMethodNamed(cand.iface, f.Name())
-			if m == nil || !typeImplements(view, cand.iface) {
+			if m == nil || !TypeImplements(view, cand.iface) {
 				continue
 			}
 

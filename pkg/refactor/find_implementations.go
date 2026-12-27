@@ -122,24 +122,32 @@ func (r *implementationsRun) visit(v *analysis.View, out *ImplementationsReport)
 	}
 
 	r.pkgPath = pkgPath
-	survey := surveyInterfaces(ws)
-	var hits []Implementation
+	var related []Related
 
-	_, isIface := asInterfaceType(named)
-	if isIface {
+	iface, isIface := asInterfaceType(named)
+
+	switch {
+	case isIface:
 		out.IsInterface = true
-		hits, err = r.implementersOf(ws, survey, named)
-	} else {
-		hits, err = r.interfacesOf(ws, survey, named)
-	}
 
-	if err != nil {
-		return true, err
+		if r.method != "" && interfaceMethodNamed(iface, r.method) == nil {
+			return true, fmt.Errorf("interface %s has no method %s", r.typeName, r.method)
+		}
+
+		// Only the types are listed, not the interfaces that extend this one.
+		related = slices.DeleteFunc(Subtypes(v, named, r.method), func(rel Related) bool {
+			return gotypes.IsInterface(rel.Type.Type())
+		})
+	case r.method != "" && lookupMethod(named, r.method) == nil:
+		return true, fmt.Errorf("type %s has no method %s", r.typeName, r.method)
+	default:
+		related = Supertypes(v, named, r.method)
 	}
 
 	r.dirs[filepath.Dir(ws.FileSet.Position(named.Obj().Pos()).Filename)] = true
 
-	for _, impl := range hits {
+	for _, rel := range related {
+		impl := implementation(ws, rel, r.method)
 		key := fmt.Sprintf("%s.%s|%s:%d:%d", impl.Package, impl.Name, impl.File, impl.Line, impl.Column)
 
 		entry := r.found[key]
@@ -169,28 +177,42 @@ func (r *implementationsRun) lookup(ws *types.Workspace) (*gotypes.Named, string
 		path := types.ResolvePackagePath(ws, r.pkg)
 		return namedIn(ws.Packages[path], r.typeName), path, nil
 	}
-	var found []string
+	// By declared type, as a type and its aliases are one. The package that
+	// declares it is preferred.
+	found := make(map[analysis.ObjectID]string)
 
 	for _, path := range slices.Sorted(maps.Keys(ws.Packages)) {
 		if r.pkgPath != "" && path != r.pkgPath {
 			continue
 		}
 
-		if namedIn(ws.Packages[path], r.typeName) != nil {
-			found = append(found, path)
+		named := namedIn(ws.Packages[path], r.typeName)
+		if named == nil {
+			continue
+		}
+
+		id := analysis.ObjectIDOf(named.Obj())
+		declares := named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == ws.Packages[path].ImportPath
+
+		if found[id] == "" || declares {
+			found[id] = path
 		}
 	}
 
-	switch len(found) {
+	paths := slices.Sorted(maps.Values(found))
+
+	switch len(paths) {
 	case 0:
 		return nil, "", nil
 	case 1:
-		return namedIn(ws.Packages[found[0]], r.typeName), found[0], nil
+		return namedIn(ws.Packages[paths[0]], r.typeName), paths[0], nil
 	}
 
-	return nil, "", fmt.Errorf("type %s is declared in several packages, pass package: %s", r.typeName, strings.Join(found, ", "))
+	return nil, "", fmt.Errorf("type %s is declared in several packages, pass package: %s", r.typeName, strings.Join(paths, ", "))
 }
 
+// namedIn returns the named type that name stands for in pkg, the generic one
+// of an alias of an instance.
 func namedIn(pkg *types.Package, name string) *gotypes.Named {
 	if pkg == nil || pkg.TypesPkg == nil {
 		return nil
@@ -201,73 +223,124 @@ func namedIn(pkg *types.Package, name string) *gotypes.Named {
 		return nil
 	}
 
-	named, _ := tn.Type().(*gotypes.Named)
+	named, ok := gotypes.Unalias(tn.Type()).(*gotypes.Named)
+	if !ok {
+		return nil
+	}
 
-	return named
+	return named.Origin()
 }
 
-// implementersOf returns the workspace types that implement the interface
-// named, in each checked copy of it, deduplicated by declaration.
-func (r *implementationsRun) implementersOf(ws *types.Workspace, s *ifaceSurvey, named *gotypes.Named) ([]Implementation, error) {
-	var out []Implementation
+// Related is a type that satisfies a queried interface, or an interface the
+// queried type satisfies.
+type Related struct {
+	Type *gotypes.TypeName
+	// Member is the queried method as Type has it; nil without one.
+	Member gotypes.Object
+	// PointerReceiver is set when only a pointer to the type satisfies the interface.
+	PointerReceiver bool
+	External        bool // the interface is declared outside the workspace
+}
+
+// Subtypes returns the workspace types of v that satisfy the interface iface
+// names, other interfaces among them, each with its method if one is named.
+// The packages of v must be type-checked.
+func Subtypes(v *analysis.View, iface *gotypes.Named, method string) []Related {
+	return surveyInterfaces(v.Workspace).subtypes(iface, method)
+}
+
+// Supertypes returns the interfaces that t satisfies, of those v's workspace
+// declares, mentions or imports, each with its method if one is named. The
+// packages of v must be type-checked.
+func Supertypes(v *analysis.View, t *gotypes.Named, method string) []Related {
+	return surveyInterfaces(v.Workspace).supertypes(t, method)
+}
+
+// subtypes deduplicates what each checked copy of named finds by declaration.
+func (s *ifaceSurvey) subtypes(named *gotypes.Named, method string) []Related {
+	var out []Related
+	self := analysis.ObjectIDOf(named.Obj())
 	seen := make(map[analysis.ObjectID]bool)
 
 	for _, view := range s.viewsOf(named) {
-		iface, _ := asInterfaceType(view)
-		if r.method != "" && interfaceMethodNamed(iface, r.method) == nil {
-			return nil, fmt.Errorf("interface %s has no method %s", r.typeName, r.method)
+		iface, ok := asInterfaceType(view)
+		if !ok {
+			continue
 		}
 
-		for _, impl := range s.impls {
-			id := analysis.ObjectIDOf(impl.Obj())
-			if seen[id] || !typeImplements(impl, iface) {
-				continue
+		collect := func(cand *gotypes.Named) {
+			id := analysis.ObjectIDOf(cand.Obj())
+			if id == self || seen[id] || !TypeImplements(cand, iface) {
+				return
 			}
 
-			where := gotypes.Object(impl.Obj())
-			if r.method != "" {
-				where = lookupMethod(impl, r.method)
+			var member gotypes.Object
+			if method != "" {
+				member = memberOf(cand, method)
 			}
 
 			seen[id] = true
 
-			out = append(out, implementation(ws, impl.Obj(), where, !gotypes.Implements(impl, iface), false))
+			out = append(out, Related{Type: cand.Obj(), Member: member, PointerReceiver: !implements(cand, iface)})
+		}
+		for _, impl := range s.impls {
+			collect(impl)
+		}
+
+		for _, cand := range s.workspace {
+			collect(cand.named)
 		}
 	}
 
-	return out, nil
+	return out
 }
 
-// interfacesOf returns the interfaces the concrete type named satisfies, in
-// each checked copy of it, deduplicated by declaration.
-func (r *implementationsRun) interfacesOf(ws *types.Workspace, s *ifaceSurvey, named *gotypes.Named) ([]Implementation, error) {
-	if r.method != "" && lookupMethod(named, r.method) == nil {
-		return nil, fmt.Errorf("type %s has no method %s", r.typeName, r.method)
+// memberOf returns the method of t, an interface's own or one in the method set.
+func memberOf(t *gotypes.Named, method string) gotypes.Object {
+	iface, ok := asInterfaceType(t)
+	if ok {
+		m := interfaceMethodNamed(iface, method)
+		if m != nil {
+			return m
+		}
+
+		return nil
 	}
-	var out []Implementation
+
+	m := lookupMethod(t, method)
+	if m != nil {
+		return m
+	}
+
+	return nil
+}
+
+func (s *ifaceSurvey) supertypes(named *gotypes.Named, method string) []Related {
+	var out []Related
 	self := analysis.ObjectIDOf(named.Obj())
 	seen := make(map[analysis.ObjectID]bool)
 
 	collect := func(view gotypes.Type, cands []ifaceCandidate, external bool) {
 		for _, cand := range cands {
 			id := analysis.ObjectIDOf(cand.named.Obj())
-			if id == self || seen[id] || cand.iface.NumMethods() == 0 || !typeImplements(view, cand.iface) {
+			if id == self || seen[id] || cand.iface.NumMethods() == 0 || !TypeImplements(view, cand.iface) {
 				continue
 			}
 
-			where := gotypes.Object(cand.named.Obj())
-			if r.method != "" {
-				m := interfaceMethodNamed(cand.iface, r.method)
+			var member gotypes.Object
+
+			if method != "" {
+				m := interfaceMethodNamed(cand.iface, method)
 				if m == nil {
 					continue
 				}
 
-				where = m
+				member = m
 			}
 
 			seen[id] = true
 
-			out = append(out, implementation(ws, cand.named.Obj(), where, !gotypes.Implements(view, cand.iface), external))
+			out = append(out, Related{Type: cand.named.Obj(), Member: member, PointerReceiver: !implements(view, cand.iface), External: external})
 		}
 	}
 	for _, view := range s.viewsOf(named) {
@@ -275,17 +348,22 @@ func (r *implementationsRun) interfacesOf(ws *types.Workspace, s *ifaceSurvey, n
 		collect(view, s.external, true)
 	}
 
-	return out, nil
+	return out
 }
 
-// implementation describes obj, located by where when it is in the workspace.
-func implementation(ws *types.Workspace, obj, where gotypes.Object, pointer, external bool) Implementation {
-	impl := Implementation{Name: obj.Name(), PointerReceiver: pointer, External: external}
-	if obj.Pkg() != nil {
-		impl.Package = obj.Pkg().Path()
+// implementation describes r, located by its method if one was asked for.
+func implementation(ws *types.Workspace, r Related, method string) Implementation {
+	impl := Implementation{Name: r.Type.Name(), PointerReceiver: r.PointerReceiver, External: r.External}
+	if r.Type.Pkg() != nil {
+		impl.Package = r.Type.Pkg().Path()
 	}
 
-	if !external && where != nil {
+	where := gotypes.Object(r.Type)
+	if method != "" {
+		where = r.Member
+	}
+
+	if !r.External && where != nil {
 		p := ws.FileSet.Position(where.Pos())
 		impl.File, impl.Line, impl.Column = p.Filename, p.Line, p.Column
 	}

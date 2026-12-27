@@ -123,6 +123,12 @@ func (s *externalSet) hasDir(dir string) bool {
 	return false
 }
 
+// unread reports whether the load listed path and could not read it. A nil set
+// lists nothing.
+func (s *externalSet) unread(path string) bool {
+	return s.lists(path) && s.byPath[path].listingError() != nil
+}
+
 // errNotListed reports that the load gave no types for a path.
 var errNotListed = errors.New("package not listed")
 

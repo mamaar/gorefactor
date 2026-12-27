@@ -61,6 +61,10 @@ func (v *View) InvalidateReferenceIndex() {
 	v.refIndex = nil
 }
 
+// Sources returns every file of the view's source tree, those its
+// configuration leaves out included.
+func (v *View) Sources() *SourceTree { return v.Parser.sources }
+
 // WarmExternals loads the view's third-party packages and type-checks those
 // its files import, without type-checking any workspace package.
 func (v *View) WarmExternals() { v.Parser.importer.warm() }
@@ -377,6 +381,22 @@ func (s *WorkspaceSet) DependsOn(dir, importPath string) bool {
 	for _, v := range s.views {
 		ext := v.Parser.importer.ext
 		if ext.lists(importPath) || ext.hasDir(dir) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// HoldsListingError reports whether a built view asked for the package at dir,
+// a directory of the set without one, and keeps why it could not be read. The
+// set does not follow changes to that: load it again.
+func (s *WorkspaceSet) HoldsListingError(dir string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, v := range s.views {
+		if v.Parser.importer.ext.unread(computeImportPath(v.Workspace, dir)) {
 			return true
 		}
 	}

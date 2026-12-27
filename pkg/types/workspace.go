@@ -98,6 +98,10 @@ type Package struct {
 	// did not settle and every remaining test file was dropped. Files without
 	// an error of their own then map to this error in ExcludedTestFiles.
 	UnattributedTestErr error
+
+	// Errors holds every type error of the package as checked with its test
+	// files, those of the files then dropped included.
+	Errors []gotypes.Error
 }
 
 // File represents a single Go source file

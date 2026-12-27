@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/ast/edge"
 	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -743,7 +744,43 @@ func convertsTo(info *gotypes.Info, c inspector.Cursor, typ gotypes.Type) bool {
 
 	param := paramTypeOf(info, c)
 
-	return param != nil && gotypes.Identical(param, typ)
+	return param != nil && gotypes.Identical(param, typ) && !infersFrom(info, c, param)
+}
+
+// infersFrom reports whether the argument at arg, whose parameter has the type
+// param at this call, decides a type argument of a generic function.
+func infersFrom(info *gotypes.Info, arg inspector.Cursor, param gotypes.Type) bool {
+	_, i := arg.ParentEdge()
+	call := arg.Parent().Node().(*ast.CallExpr)
+
+	fn, ok := typeutil.Callee(info, call).(*gotypes.Func)
+	if !ok {
+		return false
+	}
+
+	sig := fn.Origin().Signature()
+	explicit := 0
+
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.IndexExpr:
+		explicit = 1
+	case *ast.IndexListExpr:
+		explicit = len(fun.Indices)
+	}
+
+	if explicit >= sig.TypeParams().Len() {
+		return false
+	}
+
+	generic := sig.Params().At(min(i, sig.Params().Len()-1)).Type()
+
+	slice, ok := generic.(*gotypes.Slice)
+	if ok && sig.Variadic() && i >= sig.Params().Len()-1 {
+		generic = slice.Elem()
+	}
+
+	// One without a type parameter is the same at every call.
+	return !gotypes.Identical(generic, param)
 }
 
 // paramTypeOf returns the type of the parameter that gets the argument at arg,

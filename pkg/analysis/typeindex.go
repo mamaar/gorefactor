@@ -154,21 +154,13 @@ func (ix *packageIndex) usesOf(id ObjectID) iter.Seq[inspector.Cursor] {
 	}
 }
 
-// Calls returns an iterator over call sites that invoke callee within this package.
-func (ix *packageIndex) Calls(callee gotypes.Object) iter.Seq[inspector.Cursor] {
-	return func(yield func(inspector.Cursor) bool) {
-		u := ix.uses[ObjectIDOf(callee)]
-		if u == nil {
-			return
-		}
-
-		for idx := range u.decode() {
-			call, ok := callSiteFor(ix.inspect.At(idx))
-			if !ok {
-				continue
-			}
-
-			if !yield(call) {
+// calls iterates over the call sites in this package of the object identified
+// by callee, yielding the name that is called and the call.
+func (ix *packageIndex) calls(callee ObjectID) iter.Seq2[inspector.Cursor, inspector.Cursor] {
+	return func(yield func(name, call inspector.Cursor) bool) {
+		for use := range ix.usesOf(callee) {
+			call, ok := callSiteFor(use)
+			if ok && !yield(use, call) {
 				return
 			}
 		}

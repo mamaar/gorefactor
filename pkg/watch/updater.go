@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -32,9 +33,15 @@ type syncedChange struct {
 	present bool
 }
 
-// HandleChanges processes a batch of file-change events: each file is synced
+// HandleChanges processes a batch of file-change events: each .go file is synced
 // into the shared source tree once, then re-projected into every built view.
 func (u *WorkspaceUpdater) HandleChanges(events []ChangeEvent) {
+	// Module files take a reload, which is the caller's.
+	events = slices.DeleteFunc(slices.Clone(events), func(ev ChangeEvent) bool { return !strings.HasSuffix(ev.Path, ".go") })
+	if len(events) == 0 {
+		return
+	}
+
 	start := time.Now()
 
 	changes := make([]syncedChange, 0, len(events))

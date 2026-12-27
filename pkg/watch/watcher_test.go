@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -243,5 +244,48 @@ func TestWatcher_CreatedTestdataDirNotWatched(t *testing.T) {
 	case batch := <-out:
 		t.Fatalf("expected no events from testdata, got %d", len(batch))
 	case <-ctx.Done():
+	}
+}
+
+func TestWatcher_ReportsModuleFilesAndFilesOfANewTree(t *testing.T) {
+	dir := t.TempDir()
+	tree := filepath.Join(t.TempDir(), "a")
+
+	err := os.MkdirAll(filepath.Join(tree, "b"), 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeGoFile(t, filepath.Join(tree, "b"), "b.go", "package b\n")
+
+	w, err := NewWatcher(dir, 50*time.Millisecond, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	out := make(chan []ChangeEvent, 10)
+	go func() { _ = w.Run(ctx, out) }()
+
+	writeGoFile(t, dir, "go.mod", "module m\n")
+
+	err = os.Rename(tree, filepath.Join(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, ev := range waitForBatch(t, out, 2*time.Second) {
+		got = append(got, ev.Path)
+	}
+
+	slices.Sort(got)
+
+	want := []string{filepath.Join(dir, "a", "b", "b.go"), filepath.Join(dir, "go.mod")}
+	if !slices.Equal(got, want) {
+		t.Errorf("events for %v, want %v", got, want)
 	}
 }
