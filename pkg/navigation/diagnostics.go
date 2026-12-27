@@ -6,10 +6,13 @@ import (
 	"go/ast"
 	"go/scanner"
 	"go/token"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"golang.org/x/mod/modfile"
 	goanalysis "golang.org/x/tools/go/analysis"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
@@ -324,35 +327,73 @@ func (s *Snapshot) PackageOf(path string) (Package, bool, error) {
 	return Package{}, false, nil
 }
 
-// Reaches reports whether a change of the files in the directories of changed
-// can change what is found in p.
-func (s *Snapshot) Reaches(p Package, changed []string) bool {
-	imports := analysis.ImportGraph(p.View.Workspace).Union()
-	seen := make(map[string]bool)
+// Affected returns the directories of the packages in which a change of the
+// files in the directories of changed can alter what is found: those, and every
+// package of a module that imports one of them, directly or not.
+//
+// It goes by the imports written in the files, those of every build
+// configuration and of external tests, which name a package that is gone or
+// does not parse as well, and which a module just loaded has not resolved yet.
+func (s *Snapshot) Affected(changed []string) map[string]bool {
+	importedBy := s.n.importedBy()
+	affected := make(map[string]bool)
 
-	var reaches func(dir string) bool
+	for work := slices.Clone(changed); len(work) > 0; work = work[1:] {
+		dir := work[0]
+		affected[dir] = true
 
-	reaches = func(dir string) bool {
-		if seen[dir] {
-			return false
+		for _, importer := range importedBy[importPath(dir)] {
+			if !affected[importer] {
+				affected[importer] = true
+				work = append(work, importer)
+			}
 		}
-
-		seen[dir] = true
-
-		return slices.Contains(changed, dir) || slices.ContainsFunc(imports[dir], reaches)
 	}
 
-	if reaches(p.Dir) {
-		return true
+	return affected
+}
+
+// importedBy returns, by import path, the directories of the modules' files
+// that import it.
+func (n *Navigator) importedBy() map[string][]string {
+	out := make(map[string][]string)
+
+	for _, m := range n.modules {
+		tree := m.set.Sources()
+		for _, dir := range tree.Dirs() {
+			for _, f := range tree.Dir(dir) {
+				if f.AST == nil {
+					continue
+				}
+
+				for _, spec := range f.AST.Imports {
+					path := strings.Trim(spec.Path.Value, "`\"")
+					out[path] = append(out[path], dir)
+				}
+			}
+		}
 	}
 
-	// Packages of other modules are not in the graph.
-	m := s.n.moduleOf(filepath.Join(p.Dir, "x.go"))
-	files := make([]string, len(changed))
+	return out
+}
 
-	for i, dir := range changed {
-		files[i] = filepath.Join(dir, "x.go")
+// importPath returns what the module around dir calls the package there, or ""
+// without one. dir may be gone.
+func importPath(dir string) string {
+	mod := analysis.GoModFile(dir)
+	if mod == "" {
+		return ""
 	}
 
-	return m != nil && s.n.dependsOn(m, files)
+	content, err := os.ReadFile(mod)
+	if err != nil {
+		return ""
+	}
+
+	rel, err := filepath.Rel(filepath.Dir(mod), dir)
+	if err != nil {
+		return ""
+	}
+
+	return path.Join(modfile.ModulePath(content), filepath.ToSlash(rel))
 }

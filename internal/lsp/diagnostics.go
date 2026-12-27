@@ -255,6 +255,8 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 	var first, then []*opened
 
 	err := s.under(ctx, func(snap *navigation.Snapshot) error {
+		affected := snap.Affected(changed)
+
 		for _, path := range paths {
 			pkg, ok, err := snap.PackageOf(path)
 			if err != nil {
@@ -277,7 +279,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 			switch doc := (&opened{path: path, pkg: pkg, content: content}); {
 			case slices.Contains(changed, pkg.Dir):
 				first = append(first, doc)
-			case anything || snap.Reaches(pkg, changed):
+			case anything || affected[pkg.Dir]:
 				then = append(then, doc)
 			}
 		}
