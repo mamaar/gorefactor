@@ -93,6 +93,11 @@ func writes(pass *analysis.Pass, root ast.Node, v types.Object) int {
 			if node.Op == token.AND {
 				count(node.X)
 			}
+		case *ast.SelectorExpr:
+			// A pointer method takes the address by itself.
+			if takesAddress(pass, node) {
+				count(node.X)
+			}
 		}
 
 		return true
@@ -147,4 +152,17 @@ func onlyValue(pass *analysis.Pass, id *ast.Ident) ast.Expr {
 	}
 
 	return value
+}
+
+// takesAddress reports whether sel names a pointer method of a value.
+func takesAddress(pass *analysis.Pass, sel *ast.SelectorExpr) bool {
+	selection := pass.TypesInfo.Selections[sel]
+	if selection == nil || selection.Kind() != types.MethodVal {
+		return false
+	}
+
+	_, wants := selection.Obj().(*types.Func).Signature().Recv().Type().(*types.Pointer)
+	_, has := selection.Recv().Underlying().(*types.Pointer)
+
+	return wants && !has
 }

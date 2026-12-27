@@ -50,3 +50,19 @@ loop:
 }
 
 func fill(p *map[string]int) { *p = m{} }
+
+type lazy map[string]int
+
+func (l *lazy) alloc() { *l = lazy{} }
+
+func (l lazy) len() int { return len(l) }
+
+func set() {
+	var a lazy
+	a.alloc()
+	a["x"] = 1
+
+	var b lazy
+	b.len()
+	b["x"] = 1 // want `assignment to nil map`
+}

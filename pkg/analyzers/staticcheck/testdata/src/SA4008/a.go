@@ -33,3 +33,18 @@ func f(n, j int, s []int) {
 	for ; j < 10; n++ {
 	}
 }
+
+type counter int
+
+func (c *counter) bump() { *c++ }
+
+func g(j int) {
+	for i := counter(0); i < 10; j++ {
+		i.bump()
+	}
+
+	s := []int{3}
+	for i := 0; i < s[0]; j++ {
+		s[0]--
+	}
+}

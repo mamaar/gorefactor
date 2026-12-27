@@ -57,7 +57,7 @@ func unchangedCondition(pass *analysis.Pass, n ast.Node) {
 			changes = changes || !isBuiltin(pass, n, "len") && !isBuiltin(pass, n, "cap")
 		case *ast.UnaryExpr:
 			changes = changes || n.Op == token.ARROW
-		case *ast.StarExpr, *ast.SelectorExpr:
+		case *ast.StarExpr, *ast.SelectorExpr, *ast.IndexExpr:
 			changes = true
 		case *ast.Ident:
 			if other, ok := pass.TypesInfo.Uses[n].(*types.Var); ok {
