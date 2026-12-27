@@ -28,3 +28,12 @@ func TestPackageAndItsExternalTestsMayUseWhatItDeprecates(t *testing.T) {
 func TestJSONsOwnPackageMayTryAnyTag(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), staticcheck.SA5008, "encoding/json/own")
 }
+
+// A call may take another's results, or its receiver as an argument.
+func TestCallsWhoseArgumentsAreNotTheParameters(t *testing.T) {
+	for _, a := range staticcheck.Analyzers {
+		t.Run(a.Name, func(t *testing.T) {
+			analysistest.Run(t, analysistest.TestData(), a, "shapes")
+		})
+	}
+}

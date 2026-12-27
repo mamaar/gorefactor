@@ -10,10 +10,10 @@ import (
 )
 
 // callCheck returns an analyzer that shows visit every call of a function or
-// method, with its full name.
+// method whose arguments stand for its parameters, with its full name.
 func callCheck(name, doc string, visit func(pass *analysis.Pass, call *ast.CallExpr, fn string)) *analysis.Analyzer {
 	return newCheck(name, doc, func(pass *analysis.Pass, n ast.Node) {
-		if call, ok := n.(*ast.CallExpr); ok {
+		if call, ok := n.(*ast.CallExpr); ok && !shifted(pass, call) {
 			if fn := callee(pass, call); fn != "" {
 				visit(pass, call, fn)
 			}
@@ -165,4 +165,22 @@ func takesAddress(pass *analysis.Pass, sel *ast.SelectorExpr) bool {
 	_, has := selection.Recv().Underlying().(*types.Pointer)
 
 	return wants && !has
+}
+
+// shifted reports whether the arguments of call are not one for each parameter:
+// it takes the receiver first, or the results of another call.
+func shifted(pass *analysis.Pass, call *ast.CallExpr) bool {
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if s := pass.TypesInfo.Selections[sel]; s != nil && s.Kind() == types.MethodExpr {
+			return true
+		}
+	}
+
+	if len(call.Args) != 1 {
+		return false
+	}
+
+	_, spread := pass.TypesInfo.TypeOf(call.Args[0]).(*types.Tuple)
+
+	return spread
 }
