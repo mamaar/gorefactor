@@ -13,6 +13,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/mirror"
 	"github.com/mamaar/gorefactor/pkg/analyzers/predeclared"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
+	"github.com/mamaar/gorefactor/pkg/analyzers/thelper"
 	"github.com/mamaar/gorefactor/pkg/analyzers/unconvert"
 	"github.com/mamaar/gorefactor/pkg/analyzers/wastedassign"
 )
@@ -29,6 +30,7 @@ var Linters = slices.Concat(
 	suppress.Group("makezero", makezero.Analyzer),
 	suppress.Group("mirror", mirror.Analyzer),
 	suppress.Group("predeclared", predeclared.Analyzer),
+	suppress.Group("thelper", thelper.Analyzer),
 	suppress.Group("unconvert", unconvert.Analyzer),
 	suppress.Group("wastedassign", wastedassign.Analyzer),
 )
