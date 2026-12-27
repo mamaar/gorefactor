@@ -335,17 +335,27 @@ func (s *Snapshot) PackageOf(path string) (Package, bool, error) {
 // configuration and of external tests, which name a package that is gone or
 // does not parse as well, and which a module just loaded has not resolved yet.
 func (s *Snapshot) Affected(changed []string) map[string]bool {
-	importedBy := s.n.importedBy()
+	importedBy, replaced := s.n.importedBy(), s.n.replacements()
 	affected := make(map[string]bool)
 
 	for work := slices.Clone(changed); len(work) > 0; work = work[1:] {
 		dir := work[0]
 		affected[dir] = true
 
-		for _, importer := range importedBy[importPath(dir)] {
-			if !affected[importer] {
-				affected[importer] = true
-				work = append(work, importer)
+		paths := []string{importPath(dir)}
+
+		for _, r := range replaced {
+			if within(r.dir, dir) {
+				paths = append(paths, path.Join(r.path, strings.TrimPrefix(filepath.ToSlash(dir[len(r.dir):]), "/")))
+			}
+		}
+
+		for _, p := range paths {
+			for _, importer := range importedBy[p] {
+				if !affected[importer] {
+					affected[importer] = true
+					work = append(work, importer)
+				}
 			}
 		}
 	}
@@ -396,4 +406,53 @@ func importPath(dir string) string {
 	}
 
 	return path.Join(modfile.ModulePath(content), filepath.ToSlash(rel))
+}
+
+// replacement is a folder that stands for the module at path.
+type replacement struct{ path, dir string }
+
+// replacements returns the folders the modules' go.mod and go.work files put in
+// the place of other modules, whose own go.mod may call them something else.
+func (n *Navigator) replacements() []replacement {
+	var out []replacement
+
+	add := func(file string, replaces []*modfile.Replace) {
+		for _, r := range replaces {
+			if r.New.Version != "" {
+				continue // a module, not a folder
+			}
+
+			dir := filepath.FromSlash(r.New.Path)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(filepath.Dir(file), dir)
+			}
+
+			out = append(out, replacement{r.Old.Path, filepath.Clean(dir)})
+		}
+	}
+
+	// The go tool reports a file that cannot be read or parsed.
+	for _, m := range n.modules {
+		file := filepath.Join(m.dir, "go.mod")
+
+		content, err := os.ReadFile(file)
+		if err == nil {
+			parsed, err := modfile.Parse(file, content, nil)
+			if err == nil {
+				add(file, parsed.Replace)
+			}
+		}
+
+		file = analysis.GoWorkFile(m.dir)
+
+		content, err = os.ReadFile(file)
+		if err == nil {
+			parsed, err := modfile.ParseWork(file, content, nil)
+			if err == nil {
+				add(file, parsed.Replace)
+			}
+		}
+	}
+
+	return out
 }
