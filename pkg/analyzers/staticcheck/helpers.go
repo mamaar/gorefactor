@@ -3,6 +3,7 @@ package staticcheck
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
@@ -61,4 +62,89 @@ func qualified(pass *analysis.Pass, e ast.Expr) string {
 	}
 
 	return obj.Pkg().Path() + "." + obj.Name()
+}
+
+// writes returns how often the statements below root give v a value or hand out
+// its address.
+func writes(pass *analysis.Pass, root ast.Node, v types.Object) int {
+	n := 0
+	count := func(e ast.Expr) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok && pass.TypesInfo.ObjectOf(id) == v {
+			n++
+		}
+	}
+
+	ast.Inspect(root, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				count(lhs)
+			}
+		case *ast.ValueSpec:
+			for _, name := range node.Names {
+				count(name)
+			}
+		case *ast.RangeStmt:
+			count(node.Key)
+			count(node.Value)
+		case *ast.IncDecStmt:
+			count(node.X)
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				count(node.X)
+			}
+		}
+
+		return true
+	})
+
+	return n
+}
+
+// isNamed reports whether t is the type of that name in the package of path.
+func isNamed(t types.Type, path, name string) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+
+	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == path
+}
+
+func isBuiltin(pass *analysis.Pass, call *ast.CallExpr, name string) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+
+	return ok && pass.TypesInfo.Uses[id] == types.Universe.Lookup(name)
+}
+
+// onlyValue returns what defines the local variable that id names, if nothing
+// else writes to it, else nil. With more results than one it is the call.
+func onlyValue(pass *analysis.Pass, id *ast.Ident) ast.Expr {
+	v := pass.TypesInfo.Uses[id]
+	if v == nil || v.Pkg() == nil || v.Parent() == v.Pkg().Scope() {
+		return nil
+	}
+
+	var value ast.Expr
+
+	for _, file := range pass.Files {
+		if file.FileStart > v.Pos() || file.FileEnd < v.Pos() {
+			continue
+		}
+
+		if writes(pass, file, v) != 1 {
+			return nil
+		}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			if a, ok := n.(*ast.AssignStmt); ok && a.Tok == token.DEFINE {
+				for i, lhs := range a.Lhs {
+					if def, ok := lhs.(*ast.Ident); ok && pass.TypesInfo.Defs[def] == v {
+						value = a.Rhs[min(i, len(a.Rhs)-1)]
+					}
+				}
+			}
+
+			return value == nil
+		})
+	}
+
+	return value
 }
