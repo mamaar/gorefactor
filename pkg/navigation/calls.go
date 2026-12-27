@@ -140,27 +140,57 @@ func (s *Snapshot) bodyOf(ctx context.Context, path string, offset int) (at Loca
 	return at, err == nil, err
 }
 
-// FunctionOn returns the function or method declared in v's workspace at line
-// and column of the file at path.
-func FunctionOn(v *analysis.View, path string, line, column int) (CallNode, bool) {
-	src := workspaceSource(v, path)
-	if src == nil {
-		return CallNode{}, false
+// FunctionsNamed returns the functions that name, a function or Type.Method,
+// declares in v's package of the directory dir, or in all of them without one. A
+// bare name is that of functions and of methods. The packages of v must be
+// type-checked.
+func FunctionsNamed(v *analysis.View, dir, name string) []CallNode {
+	receiver, method, dotted := strings.Cut(name, ".")
+	if !dotted {
+		method = name
 	}
 
-	for id, obj := range src.info.Defs {
-		fn, ok := obj.(*gotypes.Func)
-		if !ok {
+	var out []CallNode
+
+	for path, pkg := range v.Workspace.Packages {
+		if dir != "" && path != dir || pkg.TypesInfo == nil {
 			continue
 		}
 
-		p := src.fset.PositionFor(id.Pos(), false)
-		if p.Filename == path && p.Line == line && p.Column == column {
-			return funcNode(fn, src.site(id)), true
+		for id, obj := range pkg.TypesInfo.Defs {
+			fn, ok := obj.(*gotypes.Func)
+			if !ok || fn.Name() != method || !atPackageLevel(fn) {
+				continue
+			}
+
+			node := funcNode(fn, siteOf(v.Workspace.FileSet, id.Pos(), len(id.Name)))
+			if !dotted || node.Receiver == receiver {
+				out = append(out, node)
+			}
 		}
 	}
 
-	return CallNode{}, false
+	return out
+}
+
+// atPackageLevel reports whether fn is a function, or a method of a type of its
+// package's scope.
+func atPackageLevel(fn *gotypes.Func) bool {
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return true
+	}
+
+	t := recv.Type()
+
+	ptr, ok := t.(*gotypes.Pointer)
+	if ok {
+		t = ptr.Elem()
+	}
+
+	named, ok := gotypes.Unalias(t).(*gotypes.Named)
+
+	return ok && named.Obj().Parent() == fn.Pkg().Scope()
 }
 
 // Callers is IncomingCalls within v's workspace, for the function whose name is

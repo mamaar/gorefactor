@@ -8,12 +8,14 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
 	"github.com/mamaar/gorefactor/pkg/refactor"
+	"github.com/mamaar/gorefactor/pkg/types"
 )
 
 type CallHierarchyInput struct {
@@ -21,6 +23,8 @@ type CallHierarchyInput struct {
 	Package   string `json:"package,omitempty" jsonschema:"package path to search in (empty for workspace-wide search)"`
 	Direction string `json:"direction" jsonschema:"incoming (who calls it) or outgoing (what it calls)"`
 	Depth     int    `json:"depth,omitempty" jsonschema:"how many levels of calls to follow (default 1)"`
+	File      string `json:"file,omitempty" jsonschema:"file that declares it, to tell functions of one name apart"`
+	Line      int    `json:"line,omitempty" jsonschema:"line of its name in file, such as one of several init"`
 }
 
 type CallSiteInfo struct {
@@ -59,7 +63,8 @@ func registerCallHierarchy(s *mcpsdk.Server, state *MCPServer) {
 			"Calls inside closures belong to the enclosing declaration, and a package-level variable initializer that calls is listed as `init`. " +
 			"Incoming calls of a method include those through an interface it satisfies; an outgoing call through an interface is one of the interface method. " +
 			"Uses that are no calls, such as function values, are not listed. Callers in dependencies are not searched, and calls made by them are not followed. " +
-			"A function listed before is marked `repeated` and not expanded again.",
+			"A function listed before is marked `repeated` and not expanded again. " +
+			"A `symbol` that names several functions is refused with their places: narrow it with `package`, Type.Method, or `file` and `line`.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in CallHierarchyInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -67,6 +72,10 @@ func registerCallHierarchy(s *mcpsdk.Server, state *MCPServer) {
 		ws, err := state.GetWorkspace()
 		if err != nil {
 			return errResult(err), nil, nil
+		}
+
+		if in.File != "" {
+			in.File = resolveFile(ws, in.File)
 		}
 
 		out, unchecked, err := callHierarchy(ctx, state.GetEngine(), ws.RootPath, in)
@@ -115,11 +124,6 @@ func callHierarchy(
 
 	depth := max(in.Depth, 1)
 
-	report, err := engine.AnalyzeSymbolAcrossConfigs(in.Symbol, in.Package)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	goroot, err := navigation.GoRoot(root)
 	if err != nil {
 		return nil, nil, err
@@ -134,15 +138,26 @@ func callHierarchy(
 	roots := make(map[callNodeID]bool)
 
 	configs, unchecked, err := engine.EachView(func(v *analysis.View) ([]string, error) {
+		err := v.Parser.EnsureAllTypeCheckedContext(ctx, v.Workspace)
+		if err != nil {
+			return nil, err
+		}
+
+		dir := ""
+		if in.Package != "" {
+			dir = types.ResolvePackagePath(v.Workspace, in.Package)
+		}
+
 		var level []navigation.CallNode
 
-		for _, d := range report.Declarations {
-			node, ok := navigation.FunctionOn(v, d.File, d.Line, d.Column)
-			if ok {
-				level = append(level, node)
-				roots[idOf(node)] = true
-				graph.nodes[idOf(node)] = node
+		for _, node := range navigation.FunctionsNamed(v, dir, in.Symbol) {
+			if in.File != "" && node.At.Path != in.File || in.Line != 0 && node.At.Line != in.Line {
+				continue
 			}
+
+			level = append(level, node)
+			roots[idOf(node)] = true
+			graph.nodes[idOf(node)] = node
 		}
 
 		return graph.follow(ctx, v, level, in.Direction == "incoming", depth)
@@ -152,15 +167,72 @@ func callHierarchy(
 	}
 
 	if len(roots) == 0 {
-		return nil, nil, fmt.Errorf("%s is not a function or method", in.Symbol)
+		// The symbol lookup says whether there is no such name at all.
+		_, err := engine.AnalyzeSymbolAcrossConfigs(in.Symbol, in.Package)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return nil, nil, fmt.Errorf("%s is not a function or method, or not declared at that file and line", in.Symbol)
 	}
 
-	out := graph.tree(slices.SortedFunc(maps.Keys(roots), compareCallNodes), depth)
+	found, err := graph.only(in.Symbol, slices.SortedFunc(maps.Keys(roots), compareCallNodes))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	out := graph.tree(found, depth)
 	if len(configs) > 1 {
 		out.BuildConfigs = configs
 	}
 
 	return out, unchecked, nil
+}
+
+// only returns the declarations of the one function that name means among
+// found, those of its build configurations, and refuses when there are several.
+// A function takes precedence over methods of its name.
+func (g *callGraph) only(name string, found []callNodeID) ([]callNodeID, error) {
+	isFunction := func(id callNodeID) bool { return id.receiver == "" }
+	if slices.ContainsFunc(found, isFunction) {
+		found = slices.DeleteFunc(found, func(id callNodeID) bool { return !isFunction(id) })
+	}
+
+	type function struct {
+		pkg, receiver string
+		line          int // tells several init of a package apart
+		file          string
+	}
+
+	functions := make(map[function]bool)
+	packages := make(map[string]bool)
+
+	var places, methods []string
+
+	for _, id := range found {
+		node := g.nodes[id]
+		f := function{pkg: node.Package, receiver: node.Receiver}
+
+		if node.Receiver == "" && node.Name == "init" {
+			f.file, f.line = id.path, id.line
+		}
+
+		functions[f] = true
+		packages[node.Package] = true
+
+		spelled := g.info(id).Name
+		methods = append(methods, spelled)
+		places = append(places, fmt.Sprintf("%s.%s at %s:%d", node.Package, spelled, id.path, id.line))
+	}
+
+	switch {
+	case len(functions) == 1:
+		return found, nil
+	case len(packages) == 1 && !strings.Contains(name, ".") && found[0].receiver != "":
+		return nil, types.AmbiguousMethodError(name, slices.Compact(slices.Sorted(slices.Values(methods))))
+	}
+
+	return nil, fmt.Errorf("%s is ambiguous, pass package, Type.Method, or file and line: %s", name, strings.Join(places, ", "))
 }
 
 // follow adds the calls of level, as v has them, depth levels deep, and returns
