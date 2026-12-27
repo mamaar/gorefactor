@@ -470,8 +470,7 @@ func decimalMode(pass *analysis.Pass, n ast.Node) {
 		lit.Value, strconv.FormatInt(value, 8), lit.Value)
 }
 
-// removedDirectory reports os.RemoveAll of a shared directory, at the call that
-// named the directory.
+// removedDirectory reports os.RemoveAll of a directory that others use.
 func removedDirectory(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 	if fn != "os.RemoveAll" {
 		return
@@ -489,6 +488,6 @@ func removedDirectory(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 
 	switch dir := callee(pass, named); dir {
 	case "os.TempDir", "os.UserCacheDir", "os.UserConfigDir", "os.UserHomeDir":
-		pass.Reportf(named.Pos(), "trying to delete the directory %s returns", dir)
+		pass.Reportf(call.Pos(), "trying to delete the directory %s returns", dir)
 	}
 }
