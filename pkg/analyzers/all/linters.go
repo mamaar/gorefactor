@@ -7,6 +7,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/durationcheck"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errcheck"
 	"github.com/mamaar/gorefactor/pkg/analyzers/errorlint"
+	"github.com/mamaar/gorefactor/pkg/analyzers/intrange"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
@@ -17,4 +18,5 @@ var Linters = slices.Concat(
 	suppress.Group("durationcheck", durationcheck.Analyzer),
 	suppress.Group("errcheck", errcheck.Analyzer),
 	suppress.Group("errorlint", errorlint.Analyzer),
+	suppress.Group("intrange", intrange.Analyzer),
 )
