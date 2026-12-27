@@ -12,8 +12,9 @@ import (
 )
 
 // Analyzer reports calls made as a statement, by go or by defer whose results
-// hold an error, and errors received from a channel and dropped. Functions documented never to fail are left out. An error
-// assigned to _ counts as handled.
+// hold an error, and errors received from a channel and dropped. Functions
+// documented never to fail are left out. An error assigned to _ counts as
+// handled.
 var Analyzer = &analysis.Analyzer{
 	Name: "errcheck",
 	Doc:  "detects unchecked errors",

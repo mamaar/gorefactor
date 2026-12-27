@@ -138,8 +138,7 @@ func startsWithHelper(info *types.Info, body *ast.BlockStmt, param types.Object)
 }
 
 // subtests returns the functions of the package that Run, Fuzz or synctest is
-// given:
-// those named, those written in place and those a call there returns.
+// given: those named, those written in place and those a call there returns.
 func subtests(pass *analysis.Pass) map[ast.Node]bool {
 	info := pass.TypesInfo
 	decls := make(map[types.Object]*ast.FuncDecl)
