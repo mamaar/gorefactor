@@ -465,8 +465,13 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 
 	var outside []analysis.Declaration // methods of interfaces no module declares
 
+	viaError := false // the method also stands for the Error of the language's error
+
 	for _, v := range views {
-		for _, d := range corresponding(v, src, obj, target) {
+		found, isError := corresponding(v, src, obj, target)
+		viaError = viaError || isError
+
+		for _, d := range found {
 			if n.declares(d.PkgPath) {
 				searched = append(searched, d)
 			} else {
@@ -485,6 +490,10 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 
 		if m != home {
 			continue
+		}
+
+		if viaError {
+			refs.Uses = append(refs.Uses, errorCallsIn(views[i], filepath.Dir(declared.Path))...)
 		}
 
 		uses, err = usesIn(views[i], outside)
@@ -558,16 +567,17 @@ func (n *Navigator) declares(pkgPath string) bool {
 }
 
 // corresponding returns the methods v knows that obj, found in src and
-// declared in pkgPath, stands for if it is a method.
-func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath string) []analysis.Declaration {
+// declared in pkgPath, stands for if it is a method. isError reports that one is
+// the language's error.Error, which has no declaration to search for.
+func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath string) (out []analysis.Declaration, isError bool) {
 	method, ok := obj.(*gotypes.Func)
 	if !ok || method.Signature().Recv() == nil {
-		return nil
+		return nil, false
 	}
 
 	pkg := v.TypesPackage(pkgPath)
 	if pkg == nil {
-		return nil
+		return nil, false
 	}
 
 	if src.view != v || src.dep != nil {
@@ -575,20 +585,42 @@ func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath st
 	}
 
 	if method == nil {
-		return nil
+		return nil, false
 	}
 
 	checkAll(v)
 
-	var out []analysis.Declaration
-
 	for _, m := range refactor.CorrespondingMethods(v.Workspace, method) {
 		if m.Pkg() == nil {
-			continue // the Error of the language's error
+			isError = true
+			continue
 		}
 
 		f := v.Workspace.FileSet.File(m.Pos())
 		out = append(out, analysis.Declaration{Name: m.Name(), Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
+	}
+
+	return out, isError
+}
+
+// errorCallsIn returns the uses of the language's error.Error in the package at dir.
+func errorCallsIn(v *analysis.View, dir string) []Location {
+	pkg := v.Workspace.Packages[dir]
+	if pkg == nil {
+		return nil
+	}
+
+	v.Parser.EnsureTypeChecked(v.Workspace, pkg)
+
+	builtin := gotypes.Universe.Lookup("error").Type().Underlying().(*gotypes.Interface).Method(0)
+
+	var out []Location
+
+	for id, obj := range pkg.TypesInfo.Uses {
+		if obj == builtin {
+			f := v.Workspace.FileSet.File(id.Pos())
+			out = append(out, Location{Path: f.Name(), Offset: f.Offset(id.Pos()), End: f.Offset(id.End())})
+		}
 	}
 
 	return out

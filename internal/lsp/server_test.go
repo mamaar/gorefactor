@@ -320,6 +320,29 @@ func TestServe_EndsWhenTheClientGoes(t *testing.T) {
 	}
 }
 
+func TestServe_ReferencesToAnErrorMethodIncludeCallsThroughErrorInItsPackage(t *testing.T) {
+	root, path := writeModule(t, "package a\n\ntype E struct{}\n\nfunc (E) Error() string { return \"\" }\n")
+	test := filepath.Join(root, "a_test.go")
+
+	err := os.WriteFile(test, []byte("package a\n\nfunc f(err error) string { return err.Error() }\n"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := connect(t)
+	c.start(t, root)
+
+	got := decoded(t, c.ask(t, "textDocument/references", at(path, 4, 9)))
+	want := []location{
+		{URI: uriOf(path), Range: span{position{4, 9}, position{4, 14}}},
+		{URI: uriOf(test), Range: span{position{2, 38}, position{2, 43}}},
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("references = %+v, want %+v", got, want)
+	}
+}
+
 func TestServe_ADiscardingBlankNamesNothing(t *testing.T) {
 	root, path := writeModule(t, "package a\n\nfunc f(b int) {\n\t_, b = 1, 2\n\t_ = b\n}\n")
 	c := connect(t)
