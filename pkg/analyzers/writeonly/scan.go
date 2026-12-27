@@ -5,6 +5,8 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
 // site is one statement (or var spec) that writes candidate variables.
@@ -44,6 +46,9 @@ type scan struct {
 	*prog
 	file    *ast.File
 	content []byte
+
+	optedOut      []*types.Var // left out of cands by //nolint
+	judgeOptedOut bool         // keep them in cands instead
 
 	bad        map[*types.Var]bool // a local given a value something else may hold
 	badElem    map[*types.Var]bool // a map given a slice element that something else may hold
@@ -230,7 +235,12 @@ func (s *scan) addLocal(id *ast.Ident) {
 }
 
 func (s *scan) addCand(v *types.Var, id *ast.Ident) {
-	if s.cands[v] != nil || s.suppressed(s.usesOf[v], id) {
+	if s.cands[v] != nil {
+		return
+	}
+
+	if !s.judgeOptedOut && s.mentioned(v, id, suppress.Covered) {
+		s.optedOut = append(s.optedOut, v)
 		return
 	}
 

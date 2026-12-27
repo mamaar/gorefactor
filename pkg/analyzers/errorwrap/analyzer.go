@@ -175,7 +175,7 @@ func analyzeFunc(pass *analysis.Pass, cfg *config, site siteInfo) []*Result {
 		stack = append(stack, n)
 
 		ret, ok := n.(*ast.ReturnStmt)
-		if ok && !suppress.At(pass, ret.Pos()) {
+		if ok {
 			site.stack = stack
 			results = append(results, checkReturnStmt(pass, cfg, site, ret)...)
 		}
@@ -313,7 +313,7 @@ func checkBareReturn(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.R
 		return nil
 	}
 
-	if getsContextElsewhere(pass, site, ident.Name) {
+	if getsContextElsewhere(pass, site, ident.Name) || suppress.At(pass, ret.Pos()) {
 		return nil
 	}
 
@@ -424,7 +424,7 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 		lastArg := call.Args[len(call.Args)-1]
 
 		ident, ok := lastArg.(*ast.Ident)
-		if ok && isErrorVarName(ident.Name) && matchesSeverity(cfg.severity, SeverityCritical) {
+		if ok && isErrorVarName(ident.Name) && matchesSeverity(cfg.severity, SeverityCritical) && !suppress.At(pass, ret.Pos()) {
 			litStart := pass.Fset.Position(formatLit.Pos()).Offset
 			litEnd := pass.Fset.Position(formatLit.End()).Offset
 
@@ -478,7 +478,7 @@ func checkFmtErrorf(pass *analysis.Pass, cfg *config, site siteInfo, ret *ast.Re
 		inner = strings.TrimSpace(inner)
 		inner = strings.TrimRight(inner, ": ")
 
-		if isGenericMessage(inner) && matchesSeverity(cfg.severity, SeverityWarning) {
+		if isGenericMessage(inner) && matchesSeverity(cfg.severity, SeverityWarning) && !suppress.At(pass, ret.Pos()) {
 			litStart := pass.Fset.Position(formatLit.Pos()).Offset
 			litEnd := pass.Fset.Position(formatLit.End()).Offset
 

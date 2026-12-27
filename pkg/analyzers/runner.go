@@ -40,6 +40,27 @@ func WithModule(m *module.Module) Option {
 	return func(rs *runState) { rs.module = m }
 }
 
+// Shared holds what runs over the same unchanged workspace have in common: the
+// results and facts of the analyzers that others require.
+type Shared struct {
+	// facts holds object facts exported so far, so a package sees the facts
+	// of the workspace packages it imports.
+	facts map[factKey]analysis.Fact
+	// results caches required analyzers' results, one computation per unit.
+	results map[resultKey]any
+}
+
+// NewShared returns an empty Shared.
+func NewShared() *Shared {
+	return &Shared{facts: make(map[factKey]analysis.Fact), results: make(map[resultKey]any)}
+}
+
+// WithShared lets a run reuse and extend s. Runs that share must not overlap,
+// and s keeps every syntax tree index alive: use one per batch of runs.
+func WithShared(s *Shared) Option {
+	return func(rs *runState) { rs.Shared = s }
+}
+
 // Run executes an analyzer against workspace packages and returns its typed result
 // plus any diagnostics reported. If pkgFilter is non-empty, only the matching
 // package is reported on, and it is an error if there is none; otherwise all
@@ -69,18 +90,14 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 		})
 	}
 
-	rs := &runState{
-		ws:      ws,
-		facts:   make(map[factKey]analysis.Fact),
-		results: make(map[resultKey]any),
-	}
+	rs := &runState{ws: ws, Shared: NewShared()}
 	for _, opt := range opts {
 		opt(rs)
 	}
 
 	combined := &RunResult{}
 
-	for _, pkg := range dependenciesFirst(ws, packages, pkgFilter != "" && usesFacts(a)) {
+	for _, pkg := range dependenciesFirst(ws, packages, pkgFilter != "" && UsesFacts(a)) {
 		reported := slices.Contains(packages, pkg)
 
 		rr, err := rs.runPackage(a, pkg)
@@ -100,9 +117,11 @@ func Run(ws *wstypes.Workspace, a *analysis.Analyzer, pkgFilter string, opts ...
 	return combined, nil
 }
 
-// usesFacts reports whether a or an analyzer it requires exchanges facts.
-func usesFacts(a *analysis.Analyzer) bool {
-	return len(a.FactTypes) > 0 || slices.ContainsFunc(a.Requires, usesFacts)
+// UsesFacts reports whether a or an analyzer it requires exchanges facts. Run
+// has those of workspace packages only, not of the standard library and other
+// dependencies.
+func UsesFacts(a *analysis.Analyzer) bool {
+	return len(a.FactTypes) > 0 || slices.ContainsFunc(a.Requires, UsesFacts)
 }
 
 // mergeResults accumulates per-package analyzer results into a single value.
@@ -136,13 +155,10 @@ func mergeResults(acc, next any) any {
 
 // runState is the state shared by the packages of one Run call.
 type runState struct {
-	ws *wstypes.Workspace
-	// facts holds object facts exported so far, so a package sees the facts
-	// of the workspace packages it imports.
-	facts  map[factKey]analysis.Fact
+	*Shared
+
+	ws     *wstypes.Workspace
 	module *module.Module
-	// results caches required analyzers' results, one computation per unit.
-	results map[resultKey]any
 }
 
 // factKey names a fact. Objects reachable by an object path are keyed by it,
@@ -174,14 +190,19 @@ func newFactKey(a *analysis.Analyzer, obj types.Object, fact analysis.Fact, exte
 	return key
 }
 
+// resultKey names a result by what the pass covered. Import paths do not: they
+// are empty without a go.mod, and that of external tests can be a package's own.
 type resultKey struct {
-	unit     *unit
+	of       *wstypes.Package
+	external bool
+	files    int // an analyzer that runs despite errors sees more of a unit's files
 	analyzer *analysis.Analyzer
 }
 
 // unit is what one pass covers: a package's own files, or the files of its
 // external test package, each with its own type information.
 type unit struct {
+	of       *wstypes.Package
 	name     string
 	files    []*wstypes.File
 	pkg      *types.Package
@@ -205,8 +226,8 @@ func unitsOf(pkg *wstypes.Package, a *analysis.Analyzer) (units []*unit, failed,
 		typesInfo = &types.Info{}
 	}
 
-	own := &unit{name: pkg.ImportPath, pkg: typesPkg, info: typesInfo}
-	ext := &unit{name: pkg.ImportPath + "_test", pkg: pkg.ExternalTestTypesPkg, info: pkg.ExternalTestTypesInfo, external: true}
+	own := &unit{of: pkg, name: pkg.ImportPath, pkg: typesPkg, info: typesInfo}
+	ext := &unit{of: pkg, name: pkg.ImportPath + "_test", pkg: pkg.ExternalTestTypesPkg, info: pkg.ExternalTestTypesInfo, external: true}
 
 	for _, name := range slices.Sorted(maps.Keys(pkg.Files)) {
 		own.files = append(own.files, pkg.Files[name])
@@ -415,7 +436,7 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 		switch {
 		case req.Name == "inspect":
 			// One inspector per unit: typeindex rejects results built on a different one.
-			key := resultKey{u, req}
+			key := resultKey{u.of, u.external, len(u.files), req}
 
 			res, ok := rs.results[key]
 			if !ok {
@@ -431,7 +452,7 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 
 			pass.ResultOf[req] = rs.module
 		default:
-			key := resultKey{u, req}
+			key := resultKey{u.of, u.external, len(u.files), req}
 
 			res, ok := rs.results[key]
 			if !ok {

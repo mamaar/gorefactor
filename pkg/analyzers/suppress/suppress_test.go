@@ -33,6 +33,27 @@ var probe = &analysis.Analyzer{
 	},
 }
 
+func TestGroupedAnalyzerHonoursItsOwnNameAndTheGroups(t *testing.T) {
+	bare := *probe
+	bare.Requires = nil
+	bare.Run = func(pass *analysis.Pass) (any, error) {
+		for _, file := range pass.Files {
+			for _, decl := range file.Decls {
+				pass.ReportRangef(decl, "finding")
+			}
+		}
+
+		return nil, nil //nolint:nilnil // the probe has no result
+	}
+
+	grouped := suppress.Group("family", &bare)
+	analysistest.Run(t, analysistest.TestData(), grouped[0], "group")
+
+	if got := suppress.GroupOf(grouped[0]); got != "family" {
+		t.Errorf("group = %q, want family", got)
+	}
+}
+
 func TestFindingsTheSourceOptsOutOfAreSuppressed(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), probe, "a")
 }

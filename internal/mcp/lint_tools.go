@@ -9,10 +9,10 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
-	"github.com/mamaar/gorefactor/pkg/analyzers/all"
 	"github.com/mamaar/gorefactor/pkg/analyzers/module"
 	"github.com/mamaar/gorefactor/pkg/analyzers/paramcount"
 	"github.com/mamaar/gorefactor/pkg/analyzers/resultcount"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suite"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -36,8 +36,8 @@ type LintFinding struct {
 func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name: "lint",
-		Description: "Run every gorefactor analyzer with its default options, or the subset named in `analyzers`, and list the findings by file and line with a count per analyzer. " +
-			"Reports the same findings as the gorefactor-lint command. A `//nolint` or `//nolint:<analyzer>` comment suppresses findings as in golangci-lint: on its own line, or in the whole declaration or statement below it; the detect_* and fix_* tools honour it too. Generated files are left out and counted in generated_files_skipped. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options. " +
+		Description: "Run gorefactor's analyzers, the go vet passes and the other linters gorefactor-lint bundles, or the subset named in `analyzers`, and list the findings by file and line with a count per analyzer. " +
+			"Reports the findings of the gorefactor-lint command, but leaves out the analyzers that need facts about dependencies: inline, lostcancel, nilness, printf, unusedwrite, newexpr and nolintlint. Naming one of these is an error; run gorefactor-lint for them. It does not read assembly or files that build tags exclude either: asmdecl and framepointer find nothing here, buildtag and directive only what is in built files. A `//nolint` or `//nolint:<analyzer>` comment suppresses findings as in golangci-lint: on its own line, or in the whole declaration or statement below it; the detect_* and fix_* tools honour it too. Generated files are left out and counted in generated_files_skipped. On a large workspace narrow it with `package` or `analyzers`; the detect_* tools give more detail per finding and take options. " +
 			"unusedexport, unusedparam, singleimpliface and singleuserfunc judge by the whole workspace under every build configuration, also with `package`; uses outside the workspace are not seen. A message that ends in a tool name and a JSON object is the call that fixes the finding.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in LintInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
@@ -81,12 +81,12 @@ func registerLintTools(s *mcpsdk.Server, state *MCPServer) {
 
 // lint returns the findings in file order and the packages left unanalyzed.
 func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, []string, error) {
-	selected := all.Analyzers
+	selected := suite.WithoutFacts
 
 	if len(in.Analyzers) > 0 {
 		var err error
 
-		selected, err = analyzersNamed(in.Analyzers, all.Analyzers)
+		selected, err = analyzersNamed(in.Analyzers, suite.WithoutFacts)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -106,8 +106,10 @@ func lint(ws *types.Workspace, m *module.Module, in LintInput) ([]LintFinding, [
 
 	var skipped []string
 
+	shared := analyzers.NewShared()
+
 	for _, a := range selected {
-		rr, err := analyzers.Run(ws, a, in.Package, analyzers.WithModule(m))
+		rr, err := analyzers.Run(ws, a, in.Package, analyzers.WithModule(m), analyzers.WithShared(shared))
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", a.Name, err)
 		}

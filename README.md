@@ -56,16 +56,20 @@ configuration, or that of the file asked from if the host's leaves it out.
 
 ## Linter
 
-`gorefactor-lint ./...` runs the analyzers behind the `detect_*` tools with their default options, and those listed
-below, outside the MCP server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the
-suggested fixes. The `lint` tool reports the same findings inside the server, except in cgo files, where `nilnil`,
-`nilreceiver` and those listed below report only there.
+`gorefactor-lint ./...` runs the analyzers behind the `detect_*` tools with their default options, those listed
+below, and the [bundled linters](#bundled-linters), outside the MCP server. `-nilnil` runs one of them, `-nilnil=false` all but that one, and `-fix` applies the
+suggested fixes. The `lint` tool reports the same findings inside the server, with two exceptions. In cgo files `nilnil`,
+`nilreceiver` and those listed below report only there. And it leaves out the analyzers that need facts about
+dependencies, whose code the server does not load: `inline`, `lostcancel`, `nilness`, `printf`, `unusedwrite`,
+`newexpr` and `nolintlint`. It does not read assembly or files that build tags exclude either, so
+`asmdecl` and `framepointer` find nothing there, and `buildtag` and `directive` see only the files that are built.
 
 `//nolint` or `//nolint:errorwrap,nilnil` keeps findings out, by the rules of golangci-lint: on the line of the finding,
-or above a statement, declaration or package clause for everything in it. `//nolint:gorefactor` names all analyzers. The
-MCP tools honour it as well, the `fix_*` ones included. Generated files are never reported on.
+or above a statement, declaration or package clause for everything in it. `//nolint:gorefactor` names all of
+gorefactor's own analyzers, not the bundled linters. The MCP tools honour `//nolint` as well, the `fix_*` ones included.
+Generated files are never reported on.
 
-The same analyzers, but for the last four listed below, are a golangci-lint module plugin. `golangci-lint custom`
+Gorefactor's own analyzers, but for the last four listed below, are a golangci-lint module plugin. `golangci-lint custom`
 (v2.15.0, run with Go 1.27 or later) reads `.custom-gcl.yml` and builds `bin/custom-gcl`, which runs them once the
 configuration enables them:
 
@@ -103,6 +107,23 @@ seen. The `lint` tool asks the loaded workspace, `gorefactor-lint` loads the mod
 the golangci-lint plugin, whose cache would not notice that an importing package changed.
 
 A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus its line in `pkg/analyzers/all`.
+
+### Bundled linters
+
+`gorefactor-lint` also runs:
+
+- `govet`: the passes of `go vet`, and `inline`, `deepequalerrors`, `nilness`, `sortslice` and `unusedwrite`
+- `modernize`: the suite of `golang.org/x/tools`
+- `nolintlint`: `//nolint` comments that are malformed or suppress nothing. Names it does not know are left alone
+
+A message ends in the names `//nolint` takes, as in `(govet printf)`: the first covers the whole group, the second one
+pass. Flags take the pass, as in `-printf=false`. `nolintlint` needs the test files, so it skips packages that have some
+under `-test=false`.
+
+If `gorefactor-lint` prints `analysis skipped due to errors in package` for the standard library, the `go` command on
+`PATH` is older than the one `go.mod` asks for. Put the newer one first on `PATH`, or use `go run`.
+
+They are listed in `pkg/analyzers/all/standard.go`.
 
 ## Tools
 
@@ -287,7 +308,7 @@ Threading aborts outright â€” making no changes at all and returning an error â€
 ```bash
 make test           # Run all tests
 make test-coverage  # Run tests with coverage report
-make lint           # Run golangci-lint
+make lint           # Run gorefactor-lint on this repo
 make fmt            # Format code
 make dev            # Format, build, and test
 ```
