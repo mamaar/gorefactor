@@ -412,7 +412,13 @@ func capturingFinalizer(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 	}
 
 	id, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
-	finalizer, also := ast.Unparen(call.Args[1]).(*ast.FuncLit)
+
+	given := ast.Unparen(call.Args[1])
+	if name, named := given.(*ast.Ident); named {
+		given = onlyValue(pass, name)
+	}
+
+	finalizer, also := given.(*ast.FuncLit)
 
 	if ok && also && mentions(pass, finalizer, pass.TypesInfo.Uses[id]) {
 		pass.Reportf(call.Pos(), "the finalizer closes over the object, preventing the finalizer from ever running")
