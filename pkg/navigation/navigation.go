@@ -12,7 +12,9 @@ import (
 	"go/ast"
 	"go/token"
 	gotypes "go/types"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -232,6 +234,11 @@ func moduleDirs(folders []string) ([]string, error) {
 	var out []string
 
 	for _, folder := range folders {
+		_, err := os.Stat(folder)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // removed, and the client has yet to say so
+		}
+
 		dirs, err := analysis.ModuleDirs(folder)
 		if err != nil {
 			return nil, fmt.Errorf("module dirs: %w", err)
@@ -270,7 +277,7 @@ func (n *Navigator) Prepare() error {
 	return nil
 }
 
-// Changed takes in files that were created, edited or removed on disk.
+// Changed takes in files and folders that were created, edited or removed on disk.
 func (n *Navigator) Changed(paths []string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -279,7 +286,8 @@ func (n *Navigator) Changed(paths []string) error {
 }
 
 func (n *Navigator) changed(paths []string) error {
-	if n.stale || slices.ContainsFunc(paths, analysis.IsModuleFile) {
+	paths, reload := n.expand(paths)
+	if n.stale || reload || slices.ContainsFunc(paths, analysis.IsModuleFile) {
 		n.stale = true
 		return n.refresh()
 	}
@@ -315,6 +323,75 @@ func (n *Navigator) changed(paths []string) error {
 	}
 
 	return nil
+}
+
+// expand replaces each folder among paths, there or gone, by the .go and module
+// files it holds or held. reload reports that one is, or holds, a folder that
+// is searched.
+func (n *Navigator) expand(paths []string) (files []string, reload bool) {
+	for _, path := range paths {
+		if strings.HasSuffix(path, ".go") || analysis.IsModuleFile(path) {
+			files = append(files, path)
+			continue
+		}
+
+		holds := func(dir string) bool { return within(path, dir) }
+		reload = reload || slices.ContainsFunc(n.folders, holds) ||
+			slices.ContainsFunc(n.modules, func(m *module) bool { return holds(m.dir) })
+
+		files = append(files, n.knownBelow(path)...)
+		files = append(files, filesBelow(path)...)
+	}
+
+	slices.Sort(files)
+
+	return slices.Compact(files), reload
+}
+
+// within reports whether path is dir or lies below it.
+func within(dir, path string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// knownBelow returns the loaded files at and below dir.
+func (n *Navigator) knownBelow(dir string) []string {
+	var out []string
+
+	for _, m := range n.modules {
+		tree := m.set.Sources()
+		for _, d := range tree.Dirs() {
+			if !within(dir, d) {
+				continue
+			}
+
+			for _, f := range tree.Dir(d) {
+				out = append(out, f.Path)
+			}
+		}
+	}
+
+	return out
+}
+
+// filesBelow returns the .go and module files now below dir.
+func filesBelow(dir string) []string {
+	var out []string
+
+	// What cannot be read, as what is gone, holds nothing to search.
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return nil //nolint:nilerr // see above
+		case d.IsDir() && analysis.InSkippedDir(dir, path):
+			return filepath.SkipDir
+		case !d.IsDir() && (strings.HasSuffix(path, ".go") || analysis.IsModuleFile(path)):
+			out = append(out, path)
+		}
+
+		return nil
+	})
+
+	return out
 }
 
 // dependsOn reports whether m uses a package that one of paths belongs to

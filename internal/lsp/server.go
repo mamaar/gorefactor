@@ -77,9 +77,12 @@ type server struct {
 	nav      *navigation.Navigator // set by initialize
 	shutdown bool
 
-	folders       []string
-	clientWatches bool // the client tells of changed files
-	unwatch       context.CancelFunc
+	folders          []string
+	clientWatches    bool // the client tells of changed files
+	relativePatterns bool // and of those in a folder it is given
+	unwatch          context.CancelFunc
+	registrations    int    // made of files above the folders
+	aboveID          string // the one in force
 
 	loadMu sync.Mutex
 	loads  int           // loads under way
@@ -211,63 +214,153 @@ func (s *server) notified(m message) error {
 
 func (s *server) initialized() {
 	if s.clientWatches {
-		s.background.Go(s.register)
-	} else {
-		s.watch()
+		// The patterns are relative to the folders, so they outlast changes to them.
+		var files []map[string]any
+		for _, pattern := range []string{"**/*.go", "**/go.mod", "**/go.sum", "**/go.work"} {
+			files = append(files, map[string]any{"globPattern": pattern})
+		}
+
+		// A folder that is moved or removed may be all that is reported. Only its
+		// creation and deletion: changes would be reported for every file.
+		folders := []map[string]any{{"globPattern": "**/*", "kind": watchCreate | watchDelete}}
+
+		s.register(watching("watched-files", files), watching("watched-folders", folders))
 	}
+
+	s.follow()
 
 	if len(s.folders) > 0 {
 		s.prepare()
 	}
 }
 
-// register asks the client to tell of the files the lookups read.
-func (s *server) register() {
-	var watchers []map[string]any
-	for _, pattern := range []string{"**/*.go", "**/go.mod", "**/go.sum", "**/go.work"} {
-		watchers = append(watchers, map[string]any{"globPattern": pattern})
-	}
+// The WatchKinds of a file system watcher.
+const (
+	watchCreate = 1
+	watchDelete = 4
+)
 
-	err := s.call("client/registerCapability", map[string]any{"registrations": []map[string]any{{
-		"id":              "watched-files",
-		"method":          "workspace/didChangeWatchedFiles",
-		"registerOptions": map[string]any{"watchers": watchers},
-	}}})
-	if err != nil {
-		s.logger.Warn("the client does not watch files", "err", err)
-	}
+const watchedFiles = "workspace/didChangeWatchedFiles"
+
+// watching is the registration of watchers under id.
+func watching(id string, watchers []map[string]any) map[string]any {
+	return map[string]any{"id": id, "method": watchedFiles, "registerOptions": map[string]any{"watchers": watchers}}
+}
+
+// register asks the client to tell of the files of registrations.
+func (s *server) register(registrations ...map[string]any) {
+	s.expect(s.ask("client/registerCapability", map[string]any{"registrations": registrations}))
+}
+
+func (s *server) unregister(id string) {
+	s.expect(s.ask("client/unregisterCapability", map[string]any{
+		"unregisterations": []map[string]any{{"id": id, "method": watchedFiles}}, // as the protocol spells it
+	}))
+}
+
+// expect logs the refusal of what the client was asked.
+func (s *server) expect(wait func() error) {
+	s.background.Go(func() {
+		err := wait()
+		if err != nil {
+			s.logger.Warn("the client does not watch files", "err", err)
+		}
+	})
 }
 
 const debounce = 200 * time.Millisecond
 
-// watch follows the folders on disk, in place of what was watched before.
-func (s *server) watch() {
+// follow sees to it that changes on disk are reported for the folders as they
+// are now: by the client where it can, and else by watching them.
+func (s *server) follow() {
 	s.unwatch()
 
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.unwatch = cancel
 
-	for _, folder := range s.folders {
-		w, err := watch.NewWatcher(folder, debounce, s.logger)
-		if err != nil {
-			s.logger.Warn("cannot watch", "folder", folder, "err", err)
-			continue
+	if s.aboveID != "" {
+		s.unregister(s.aboveID)
+		s.aboveID = ""
+	}
+
+	if !s.clientWatches {
+		for _, folder := range s.folders {
+			w, err := watch.NewWatcher(folder, debounce, s.logger)
+			s.run(ctx, w, err)
+		}
+	}
+
+	above := moduleFilesAbove(s.folders)
+
+	switch {
+	case len(above) == 0:
+	case s.clientWatches && s.relativePatterns:
+		var watchers []map[string]any
+		for _, a := range above {
+			watchers = append(watchers, map[string]any{"globPattern": map[string]any{"baseUri": uriOf(a.dir), "pattern": a.pattern}})
 		}
 
-		batches := make(chan []watch.ChangeEvent)
+		s.registrations++
+		s.aboveID = fmt.Sprintf("above-%d", s.registrations)
+		s.register(watching(s.aboveID, watchers))
+	default:
+		var dirs []string
+		for _, a := range above {
+			dirs = append(dirs, a.dir)
+		}
 
-		s.background.Go(func() {
-			defer close(batches)
+		w, err := watch.NewModuleFileWatcher(dirs, debounce, s.logger)
+		s.run(ctx, w, err)
+	}
+}
 
-			err := w.Run(ctx, batches)
-			if err != nil && ctx.Err() == nil {
-				s.logger.Error("watching ended", "folder", folder, "err", err)
+// filesIn is the files matching pattern in dir.
+type filesIn struct{ dir, pattern string }
+
+// moduleFilesAbove returns where the module files that hold for folders but lie
+// outside them are.
+func moduleFilesAbove(folders []string) []filesIn {
+	var out []filesIn
+
+	for _, folder := range folders {
+		for _, f := range []struct{ file, pattern string }{
+			{analysis.GoModFile(folder), "{go.mod,go.sum}"},
+			{analysis.GoWorkFile(folder), "{go.work,go.work.sum}"},
+		} {
+			if f.file == "" || filepath.Dir(f.file) == folder {
+				continue
 			}
 
-			_ = w.Close()
-		})
-		s.background.Go(func() { s.apply(batches) })
+			found := filesIn{filepath.Dir(f.file), f.pattern}
+			if !slices.Contains(out, found) {
+				out = append(out, found)
+			}
+		}
 	}
+
+	return out
+}
+
+// run takes in what w reports until ctx ends, or logs why there is no w.
+func (s *server) run(ctx context.Context, w *watch.Watcher, err error) {
+	if err != nil {
+		s.logger.Warn("cannot watch", "err", err)
+		return
+	}
+
+	batches := make(chan []watch.ChangeEvent)
+
+	s.background.Go(func() {
+		defer close(batches)
+
+		err := w.Run(ctx, batches)
+		if err != nil && ctx.Err() == nil {
+			s.logger.Error("watching ended", "err", err)
+		}
+
+		_ = w.Close()
+	})
+	s.background.Go(func() { s.apply(batches) })
 }
 
 func (s *server) apply(batches <-chan []watch.ChangeEvent) {
@@ -329,7 +422,7 @@ func (s *server) loading() (done func()) {
 }
 
 func (s *server) showProgress(token int, loaded <-chan struct{}) {
-	err := s.call("window/workDoneProgress/create", map[string]any{"token": token})
+	err := s.ask("window/workDoneProgress/create", map[string]any{"token": token})()
 	if err != nil {
 		s.logger.Debug("no progress", "err", err)
 		return
@@ -411,10 +504,7 @@ func (s *server) foldersChanged(params json.RawMessage) error {
 func (s *server) useFolders(folders []string) {
 	s.folders = folders
 	s.nav.SetFolders(folders...)
-
-	if !s.clientWatches {
-		s.watch()
-	}
+	s.follow()
 
 	s.prepare()
 }
@@ -484,7 +574,8 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 			} `json:"window"`
 			Workspace struct {
 				DidChangeWatchedFiles struct {
-					DynamicRegistration bool `json:"dynamicRegistration"`
+					DynamicRegistration    bool `json:"dynamicRegistration"`
+					RelativePatternSupport bool `json:"relativePatternSupport"`
 				} `json:"didChangeWatchedFiles"`
 			} `json:"workspace"`
 		} `json:"capabilities"`
@@ -504,6 +595,8 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.nav = navigation.New(s.logger, s.folders...)
 	// The client's patterns are relative to its folders, so without any it watches nothing.
 	s.clientWatches = p.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration && len(s.folders) > 0
+
+	s.relativePatterns = p.Capabilities.Workspace.DidChangeWatchedFiles.RelativePatternSupport
 
 	if p.Capabilities.Window.WorkDoneProgress {
 		s.nav.Loading = s.loading

@@ -216,9 +216,9 @@ func (c *conn) notify(method string, params any) {
 	c.write(outgoing{Version: "2.0", Method: method, Params: params})
 }
 
-// call asks the client and waits for its reply. It must not be called by what
-// the reader waits for.
-func (c *conn) call(method string, params any) error {
+// ask sends the client a request, and returns what waits for its reply. The
+// reader must not be what waits.
+func (c *conn) ask(method string, params any) (wait func() error) {
 	reply := make(chan message, 1)
 
 	c.mu.Lock()
@@ -229,15 +229,17 @@ func (c *conn) call(method string, params any) error {
 
 	c.write(outgoing{Version: "2.0", ID: id, Method: method, Params: params})
 
-	select {
-	case m := <-reply:
-		if m.Error != nil {
-			return fmt.Errorf("%s: %w", method, *m.Error)
-		}
+	return func() error {
+		select {
+		case m := <-reply:
+			if m.Error != nil {
+				return fmt.Errorf("%s: %w", method, *m.Error)
+			}
 
-		return nil
-	case <-c.ctx.Done():
-		return context.Cause(c.ctx)
+			return nil
+		case <-c.ctx.Done():
+			return context.Cause(c.ctx)
+		}
 	}
 }
 

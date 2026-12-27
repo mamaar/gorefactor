@@ -53,8 +53,9 @@ module around the first file opened. Requests are answered concurrently, each fo
 be cancelled. A request sent after an edit waits for those still running to finish.
 
 It answers for the text of open documents, saved or not. For edits to other files it asks the client to watch `.go`,
-`go.mod`, `go.sum` and `go.work` files, or else watches the folders itself. A removed folder has to be reported file by
-file, and a folder moved out of the workspace goes unnoticed. Files that no package includes,
+`go.mod`, `go.sum` and `go.work` files, and the creation and deletion of anything else, or else watches the folders
+itself. Either way a folder that is removed, renamed or moved takes its packages with it. The `go.mod`, `go.sum` and
+`go.work` closest above a folder are followed too. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
 
