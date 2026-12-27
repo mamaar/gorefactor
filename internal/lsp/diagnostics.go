@@ -63,6 +63,9 @@ type diagnosis struct {
 	modules map[string]saved
 	toCheck map[string]bool // roots of modules with a saved file
 
+	checking     string             // the root of the module under analysis
+	stopChecking context.CancelFunc // ends that analysis
+
 	wake  chan struct{}
 	saves chan struct{}
 }
@@ -114,6 +117,32 @@ func (d *diagnosis) change(ctx context.Context, paths ...string) {
 	}
 
 	signal(d.wake)
+}
+
+// saved queues the module at root to be analyzed, ending an analysis of it
+// under way, which read the files as they were.
+func (d *diagnosis) saved(root string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.toCheck[root] = true
+	if d.checking == root {
+		d.stopChecking()
+	}
+
+	signal(d.saves)
+}
+
+// analyzing returns the context of an analysis of the module at root, which a
+// save in it ends.
+func (d *diagnosis) analyzing(ctx context.Context, root string) (context.Context, context.CancelFunc) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	d.checking, d.stopChecking = root, cancel
+
+	return ctx, cancel
 }
 
 // current ends with the next change.
@@ -415,8 +444,13 @@ func (s *server) checkModules() {
 		d.mu.Unlock()
 
 		for _, root := range roots {
-			err := s.recovered(func() error { return s.checkModule(root) })
-			if err != nil && s.ctx.Err() == nil {
+			ctx, done := d.analyzing(s.ctx, root)
+			err := s.recovered(func() error { return s.checkModule(ctx, root) })
+			ended := ctx.Err() != nil
+
+			done()
+
+			if err != nil && !ended {
 				s.logger.Warn("module analyzers failed", "module", root, "err", err)
 			}
 		}
@@ -428,7 +462,7 @@ func (s *server) checkModules() {
 
 // checkModule runs the module analyzers on the module at root as saved, on a
 // workspace of its own, which the refactoring engine needs, and dropped after.
-func (s *server) checkModule(root string) error {
+func (s *server) checkModule(ctx context.Context, root string) error {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{}, logger)
 
@@ -439,7 +473,7 @@ func (s *server) checkModule(root string) error {
 
 	dirs := slices.DeleteFunc(engine.WorkspaceSet().Sources().Dirs(), func(dir string) bool { return !navigation.InModule(ws.RootPath, dir) })
 
-	found, err := moduleFindings(s.ctx, engine, dirs)
+	found, err := moduleFindings(ctx, engine, dirs)
 	if err != nil {
 		return err
 	}
@@ -455,11 +489,18 @@ func (s *server) checkModule(root string) error {
 	d := s.diagnosis
 
 	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	// A save that came meanwhile has these worked out anew.
+	err = ctx.Err()
+	if err != nil {
+		return err
+	}
+
 	for path, f := range files {
 		d.modules[path] = f
 		d.changed[filepath.Dir(path)] = true // to be published
 	}
-	d.mu.Unlock()
 
 	signal(d.wake)
 

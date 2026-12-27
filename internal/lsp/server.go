@@ -606,10 +606,7 @@ func (s *server) documentChanged(m message) error {
 
 	switch {
 	case m.Method == "textDocument/didSave":
-		d.mu.Lock()
-		d.toCheck[moduleRoot(path)] = true
-		d.mu.Unlock()
-		signal(d.saves)
+		d.saved(moduleRoot(path))
 	case m.Method == "textDocument/didClose":
 		d.change(s.ctx, path)
 		s.nav.Close(path)
