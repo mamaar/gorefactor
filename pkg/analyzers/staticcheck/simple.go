@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The S checks, which point at needlessly complicated code.
@@ -47,7 +49,14 @@ func boolComparison(pass *analysis.Pass, n ast.Node) {
 
 	simpler := types.ExprString(other)
 	if constant.BoolVal(value) != (b.Op == token.EQL) {
+		// "!" binds tighter than a comparison it would stand before.
+		if _, binary := other.(*ast.BinaryExpr); binary {
+			simpler = "(" + simpler + ")"
+		}
+
 		simpler = "!" + simpler
+	} else if paren, ok := other.(*ast.ParenExpr); ok {
+		simpler = types.ExprString(paren.X)
 	}
 
 	// Two negations cancel.
@@ -87,7 +96,7 @@ func guardedTrim(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	pkg, name, _ := strings.Cut(callee(pass, test), ".")
+	pkg, name, _ := strings.Cut(typeinfo.CalleeName(pass.TypesInfo, test), ".")
 	if pkg != "strings" && pkg != "bytes" {
 		return
 	}
@@ -118,7 +127,7 @@ func guardedTrim(pass *analysis.Pass, n ast.Node) {
 	switch rhs := assign.Rhs[0].(type) {
 	case *ast.CallExpr:
 		// The call does nothing when the part is absent.
-		if callee(pass, rhs) != pkg+"."+instead || !sameSource(rhs.Args[0], subject) || !sameSource(rhs.Args[1], part) {
+		if typeinfo.CalleeName(pass.TypesInfo, rhs) != pkg+"."+instead || !sameSource(rhs.Args[0], subject) || !sameSource(rhs.Args[1], part) {
 			return
 		}
 	case *ast.SliceExpr:
@@ -327,7 +336,7 @@ func printedSprintf(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	name := callee(pass, call)
+	name := typeinfo.CalleeName(pass.TypesInfo, call)
 
 	first, ok := prints[name]
 	if !ok || len(call.Args) != first+1 {
@@ -335,7 +344,7 @@ func printedSprintf(pass *analysis.Pass, n ast.Node) {
 	}
 
 	sprintf, ok := call.Args[first].(*ast.CallExpr)
-	if !ok || callee(pass, sprintf) != "fmt.Sprintf" {
+	if !ok || typeinfo.CalleeName(pass.TypesInfo, sprintf) != "fmt.Sprintf" {
 		return
 	}
 
@@ -358,7 +367,7 @@ func loneSprint(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	name := callee(pass, call)
+	name := typeinfo.CalleeName(pass.TypesInfo, call)
 	if name != "fmt.Sprintf" && name != "fmt.Sprint" {
 		return
 	}
@@ -378,7 +387,8 @@ func sameAssertion(pass *analysis.Pass, n ast.Node) {
 	}
 
 	has := pass.TypesInfo.TypeOf(assert.X)
-	if types.Identical(has, pass.TypesInfo.TypeOf(assert.Type)) {
+	// With comma-ok the assertion has a second result and tells nil apart.
+	if types.Identical(has, pass.TypesInfo.TypeOf(assert.Type)) && types.Identical(has, pass.TypesInfo.TypeOf(assert)) {
 		pass.Reportf(assert.Pos(), "type assertion to the same type: %s already has type %s",
 			types.ExprString(assert.X), types.TypeString(has, types.RelativeTo(pass.Pkg)))
 	}

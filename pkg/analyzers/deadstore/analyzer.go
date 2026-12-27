@@ -77,7 +77,7 @@ func callsRecover(info *types.Info, n ast.Node) bool {
 	found := false
 
 	ast.Inspect(n, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok && isBuiltin(info, call, "recover") {
+		if call, ok := n.(*ast.CallExpr); ok && typeinfo.IsBuiltin(info, call, "recover") {
 			found = true
 		}
 
@@ -85,12 +85,6 @@ func callsRecover(info *types.Info, n ast.Node) bool {
 	})
 
 	return found
-}
-
-func isBuiltin(info *types.Info, call *ast.CallExpr, name string) bool {
-	b, ok := typeutil.Callee(info, call).(*types.Builtin)
-
-	return ok && b.Name() == name
 }
 
 type kind int
@@ -235,7 +229,7 @@ func mayRecover(info *types.Info, call *ast.CallExpr, recovering map[types.Objec
 
 // mayReturn reports whether call is not one that always ends the goroutine.
 func mayReturn(info *types.Info, call *ast.CallExpr) bool {
-	if isBuiltin(info, call, "panic") {
+	if typeinfo.IsBuiltin(info, call, "panic") {
 		return false
 	}
 

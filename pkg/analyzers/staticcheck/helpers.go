@@ -7,6 +7,8 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // callCheck returns an analyzer that shows visit every call of a function or
@@ -14,7 +16,7 @@ import (
 func callCheck(name, doc string, visit func(pass *analysis.Pass, call *ast.CallExpr, fn string)) *analysis.Analyzer {
 	return newCheck(name, doc, func(pass *analysis.Pass, n ast.Node) {
 		if call, ok := n.(*ast.CallExpr); ok && !shifted(pass, call) {
-			if fn := callee(pass, call); fn != "" {
+			if fn := typeinfo.CalleeName(pass.TypesInfo, call); fn != "" {
 				visit(pass, call, fn)
 			}
 		}
@@ -111,12 +113,6 @@ func isNamed(t types.Type, path, name string) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 
 	return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == path
-}
-
-func isBuiltin(pass *analysis.Pass, call *ast.CallExpr, name string) bool {
-	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
-
-	return ok && pass.TypesInfo.Uses[id] == types.Universe.Lookup(name)
 }
 
 // onlyValue returns what defines the local variable that id names, if nothing

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // SA1006 reports a format that is not constant and has no arguments, where go
@@ -44,12 +46,12 @@ func dynamicFormat(pass *analysis.Pass, n ast.Node) {
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok || call.Ellipsis != token.NoPos || !printfFunctions[callee(pass, call)] {
+		if !ok || call.Ellipsis != token.NoPos || !printfFunctions[typeinfo.CalleeName(pass.TypesInfo, call)] {
 			return true
 		}
 
 		format := 0
-		if callee(pass, call) == "fmt.Fprintf" {
+		if typeinfo.CalleeName(pass.TypesInfo, call) == "fmt.Fprintf" {
 			format = 1
 		}
 

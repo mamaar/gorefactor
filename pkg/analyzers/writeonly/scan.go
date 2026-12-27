@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // site is one statement (or var spec) that writes candidate variables.
@@ -268,7 +269,7 @@ func (s *scan) freshValue(v *types.Var, self, rhs ast.Expr) bool {
 
 		call, _ := ast.Unparen(rhs).(*ast.CallExpr)
 
-		return isLit || call != nil && s.isBuiltin(call, "make")
+		return isLit || call != nil && typeinfo.IsBuiltin(s.info, call, "make")
 	}
 
 	return false
@@ -305,7 +306,7 @@ func (s *scan) newSlice(e ast.Expr) bool {
 
 		return isNil || e == nilLiteral
 	case *ast.CallExpr:
-		return s.isBuiltin(e, "make")
+		return typeinfo.IsBuiltin(s.info, e, "make")
 	}
 
 	return false
@@ -313,7 +314,7 @@ func (s *scan) newSlice(e ast.Expr) bool {
 
 // isSelfAppend reports whether call is append(self, ...).
 func (s *scan) isSelfAppend(self ast.Expr, call *ast.CallExpr) bool {
-	if !s.isBuiltin(call, "append") || len(call.Args) == 0 {
+	if !typeinfo.IsBuiltin(s.info, call, "append") || len(call.Args) == 0 {
 		return false
 	}
 
@@ -535,7 +536,7 @@ func (s *scan) incDecSite(a *ast.IncDecStmt, place string) *site {
 // deleteSite recognizes delete(m, k) on a map nothing else holds.
 func (s *scan) deleteSite(x *ast.ExprStmt, place string) *site {
 	call, _ := x.X.(*ast.CallExpr)
-	if call == nil || !s.isBuiltin(call, "delete") || len(call.Args) != 2 {
+	if call == nil || !typeinfo.IsBuiltin(s.info, call, "delete") || len(call.Args) != 2 {
 		return nil
 	}
 

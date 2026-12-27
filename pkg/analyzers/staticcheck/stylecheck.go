@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The ST checks, which are about style.
@@ -58,7 +60,7 @@ func errorStrings(pass *analysis.Pass) (any, error) {
 }
 
 func makesError(pass *analysis.Pass, call *ast.CallExpr) bool {
-	name := callee(pass, call)
+	name := typeinfo.CalleeName(pass.TypesInfo, call)
 
 	return name == "errors.New" || name == "fmt.Errorf"
 }

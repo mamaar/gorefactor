@@ -302,3 +302,11 @@ func stillRead(a, b int, s string) (string, string) {
 
 // Implemented in assembly.
 func bodiless(X int)
+
+// Which types T covers is not known.
+func genericOrder[T any](v any) {
+	switch v.(type) {
+	case T:
+	case int:
+	}
+}

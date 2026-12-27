@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The SA checks of expressions and conditions whose outcome is known.
@@ -188,7 +190,7 @@ func comparedWithNaN(pass *analysis.Pass, n ast.Node) {
 	}
 
 	for _, side := range []ast.Expr{b.X, b.Y} {
-		if call, ok := ast.Unparen(side).(*ast.CallExpr); ok && callee(pass, call) == "math.NaN" {
+		if call, ok := ast.Unparen(side).(*ast.CallExpr); ok && typeinfo.CalleeName(pass.TypesInfo, call) == "math.NaN" {
 			pass.Reportf(b.Pos(), "no value is equal to NaN, not even NaN itself")
 
 			return
@@ -380,9 +382,9 @@ func negativeLength(pass *analysis.Pass, n ast.Node) {
 	}
 
 	name := "cap"
-	if isBuiltin(pass, call, "len") {
+	if typeinfo.IsBuiltin(pass.TypesInfo, call, "len") {
 		name = "len"
-	} else if !isBuiltin(pass, call, name) {
+	} else if !typeinfo.IsBuiltin(pass.TypesInfo, call, name) {
 		return
 	}
 
@@ -416,17 +418,11 @@ func zeroDivision(pass *analysis.Pass, n ast.Node) {
 	}
 }
 
-func isFloat(t types.Type) bool {
-	basic, ok := t.Underlying().(*types.Basic)
-
-	return ok && basic.Info()&types.IsFloat != 0
-}
-
 // negativeZero reports -0.0 and the negated conversion of 0 to a float. Other
 // spellings, such as -0 in a table of values, are left alone.
 func negativeZero(pass *analysis.Pass, n ast.Node) {
 	u, ok := n.(*ast.UnaryExpr)
-	if !ok || u.Op != token.SUB || !isFloat(pass.TypesInfo.TypeOf(u)) {
+	if !ok || u.Op != token.SUB || !typeinfo.IsInexact(pass.TypesInfo.TypeOf(u)) {
 		return
 	}
 

@@ -109,7 +109,7 @@ func (s *scan) makeReason(call *ast.CallExpr) string {
 		}
 
 		c, _ := ast.Unparen(size).(*ast.CallExpr)
-		if c == nil || !s.isBuiltin(c, "len") && !s.isBuiltin(c, "cap") {
+		if c == nil || !typeinfo.IsBuiltin(s.info, c, "len") && !typeinfo.IsBuiltin(s.info, c, "cap") {
 			return panics
 		}
 
@@ -244,7 +244,7 @@ func (s *scan) binaryReason(b *ast.BinaryExpr) string {
 }
 
 func (s *scan) divisionReason(operand types.Type, divisor ast.Expr) string {
-	if s.info.Types[divisor].Value != nil || isFloat(operand) {
+	if s.info.Types[divisor].Value != nil || operand != nil && typeinfo.IsInexact(operand) {
 		return ""
 	}
 
@@ -290,17 +290,6 @@ func (s *scan) literalReason(lit *ast.CompositeLit) string {
 	return ""
 }
 
-func (s *scan) isBuiltin(call *ast.CallExpr, name string) bool {
-	id, _ := ast.Unparen(call.Fun).(*ast.Ident)
-	if id == nil {
-		return false
-	}
-
-	b, ok := s.info.Uses[id].(*types.Builtin)
-
-	return ok && b.Name() == name
-}
-
 // hashSafe reports whether comparing or hashing values of t cannot panic.
 func hashSafe(t types.Type) bool {
 	switch u := t.Underlying().(type) {
@@ -319,16 +308,6 @@ func hashSafe(t types.Type) bool {
 	}
 
 	return false
-}
-
-func isFloat(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-
-	b, ok := t.Underlying().(*types.Basic)
-
-	return ok && b.Info()&(types.IsFloat|types.IsComplex) != 0
 }
 
 func isTypeParam(t types.Type) bool {

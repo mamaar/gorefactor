@@ -7,12 +7,10 @@ import (
 	"go/ast"
 	"go/printer"
 	"go/token"
-	"go/types"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 // Analyzer reports likely mistakes and needlessly roundabout code.
@@ -105,19 +103,6 @@ func (c checker) text(n ast.Node) string {
 
 func (c checker) same(a, b ast.Node) bool {
 	return c.text(a) == c.text(b)
-}
-
-// callee returns the full name of the function or builtin that call names, such
-// as "strings.Index" or "(*log.Logger).Fatal", else "".
-func (c checker) callee(call *ast.CallExpr) string {
-	switch fn := typeutil.Callee(c.TypesInfo, call).(type) {
-	case *types.Func:
-		return fn.FullName()
-	case *types.Builtin:
-		return fn.Name()
-	}
-
-	return ""
 }
 
 // pure reports whether two evaluations of e give one value: it calls nothing

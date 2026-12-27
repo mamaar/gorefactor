@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 func (c checker) call(call *ast.CallExpr) {
@@ -16,7 +18,7 @@ func (c checker) call(call *ast.CallExpr) {
 		return
 	}
 
-	name := c.callee(call)
+	name := typeinfo.CalleeName(c.TypesInfo, call)
 	if name == "" {
 		c.handlerConversion(call)
 
@@ -240,7 +242,7 @@ func (c checker) containsSuggestion(b *ast.BinaryExpr) {
 		return
 	}
 
-	pkg, fn, _ := strings.Cut(c.callee(call), ".")
+	pkg, fn, _ := strings.Cut(typeinfo.CalleeName(c.TypesInfo, call), ".")
 	if pkg != "strings" && pkg != "bytes" || !oneOf(fn, "Index IndexAny IndexRune") || c.declares(call) {
 		return
 	}

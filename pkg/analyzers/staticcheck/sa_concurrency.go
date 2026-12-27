@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The SA checks of locks, tests, deferred calls and loops that cannot do what
@@ -280,7 +282,7 @@ func earlyClose(pass *analysis.Pass, n ast.Node) {
 
 		if !ok || value == nil || failure == nil || value.Name == "_" || failure.Name == "_" ||
 			!types.Identical(pass.TypesInfo.TypeOf(failure), types.Universe.Lookup("error").Type()) ||
-			strings.Contains(callee(pass, call), "net/http.") {
+			strings.Contains(typeinfo.CalleeName(pass.TypesInfo, call), "net/http.") {
 			continue
 		}
 
@@ -331,8 +333,8 @@ func exitsLoop(pass *analysis.Pass, body *ast.BlockStmt) bool {
 			// A break may belong to a switch inside the loop; that is not told apart.
 			found = found || n.Tok == token.BREAK || n.Tok == token.GOTO || n.Label != nil
 		case *ast.CallExpr:
-			name := callee(pass, n)
-			found = found || isBuiltin(pass, n, "panic") || name == "runtime.Goexit" ||
+			name := typeinfo.CalleeName(pass.TypesInfo, n)
+			found = found || typeinfo.IsBuiltin(pass.TypesInfo, n, "panic") || name == "runtime.Goexit" ||
 				strings.HasPrefix(name, "(*testing.common).") || strings.HasPrefix(name, "(testing.TB).")
 		}
 
@@ -496,7 +498,7 @@ func firstEffect(pass *analysis.Pass, e ast.Expr) ast.Node {
 				}
 			}
 
-			if first == nil && !pass.TypesInfo.Types[n.Fun].IsType() && !isBuiltin(pass, n, "len") && !isBuiltin(pass, n, "cap") {
+			if first == nil && !pass.TypesInfo.Types[n.Fun].IsType() && !typeinfo.IsBuiltin(pass.TypesInfo, n, "len") && !typeinfo.IsBuiltin(pass.TypesInfo, n, "cap") {
 				first = n
 			}
 

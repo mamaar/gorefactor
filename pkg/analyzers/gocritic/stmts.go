@@ -6,6 +6,8 @@ import (
 	"go/types"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 func (c checker) assignment(a *ast.AssignStmt) {
@@ -46,7 +48,7 @@ func (c checker) appendAssign(a *ast.AssignStmt) {
 
 	for i, rhs := range a.Rhs {
 		call, ok := rhs.(*ast.CallExpr)
-		if !ok || c.callee(call) != "append" || c.text(a.Lhs[i]) == "_" {
+		if !ok || typeinfo.CalleeName(c.TypesInfo, call) != "append" || c.text(a.Lhs[i]) == "_" {
 			continue
 		}
 
@@ -285,7 +287,8 @@ func (c checker) caseOrder(body *ast.BlockStmt) {
 				}
 			}
 
-			if types.IsInterface(t) {
+			// What a type parameter covers is not known.
+			if _, param := types.Unalias(t).(*types.TypeParam); !param && types.IsInterface(t) {
 				declared = append(declared, t)
 			}
 		}
@@ -427,7 +430,7 @@ func (c checker) exitAfterDefer(fn *ast.FuncDecl) {
 			deferred = n
 			return false
 		case *ast.CallExpr:
-			name := c.callee(n)
+			name := typeinfo.CalleeName(c.TypesInfo, n)
 			if !done && deferred != nil && oneOf(name, "os.Exit log.Fatal log.Fatalf log.Fatalln") {
 				done = true
 

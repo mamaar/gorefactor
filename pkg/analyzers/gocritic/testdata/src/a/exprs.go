@@ -191,3 +191,9 @@ func slicing(s []int, str string, arr [3]int, pa *[3]int, ps *[]int, n named) {
 	_ = s[0:]
 	_ = n[:]
 }
+
+func selfComparisons[F ~float64 | ~int, I ~int, A any, C comparable](f F, i I, c C) {
+	_ = f != f
+	_ = c == c
+	_ = i != i // want `dupSubExpr`
+}

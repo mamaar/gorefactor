@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // Analyzer reports os.MkdirTemp, os.CreateTemp in the default directory,
@@ -33,7 +35,7 @@ type scope struct {
 func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
 		for _, decl := range file.Decls {
-			c := checker{pass: pass, chdir: hasChdir(pass, file)}
+			c := checker{pass: pass, chdir: hasChdir(pass, file), parallel: callsParallel(pass.TypesInfo, decl)}
 
 			if fn, ok := decl.(*ast.FuncDecl); ok {
 				if s, found := enter(pass.TypesInfo, fn.Type, fn.Name.Name); found && fn.Body != nil {
@@ -74,9 +76,26 @@ func enter(info *types.Info, typ *ast.FuncType, fn string) (scope, bool) {
 	return scope{}, false
 }
 
+// callsParallel reports whether a test in decl runs in parallel, which rules
+// out t.Setenv and t.Chdir in it and in its subtests.
+func callsParallel(info *types.Info, decl ast.Decl) bool {
+	found := false
+
+	ast.Inspect(decl, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && typeinfo.CalleeName(info, call) == "(*testing.T).Parallel" {
+			found = true
+		}
+
+		return !found
+	})
+
+	return found
+}
+
 type checker struct {
-	pass  *analysis.Pass
-	chdir bool
+	pass     *analysis.Pass
+	chdir    bool
+	parallel bool
 }
 
 // inspect reports the calls in n; s is empty outside functions with a testing
@@ -131,9 +150,13 @@ func (c checker) use(sel *ast.SelectorExpr, s scope) {
 	case "os.MkdirTemp":
 		method = "TempDir"
 	case "os.Setenv":
+		if c.parallel {
+			return
+		}
+
 		method = "Setenv"
 	case "os.Chdir":
-		if !c.chdir {
+		if !c.chdir || c.parallel {
 			return
 		}
 

@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The QF checks, which point at rewrites that keep the meaning.
@@ -92,14 +94,19 @@ func taggedSwitch(pass *analysis.Pass, n ast.Node) {
 		conditions = append(conditions, clause.(*ast.CaseClause).List...)
 	}
 
-	if value, ok := sharedValue(conditions); ok {
+	if value, ok := sharedValue(pass.TypesInfo, conditions); ok {
 		pass.Reportf(s.Pos(), "could use tagged switch on %s", value)
 	}
 }
 
-// sharedValue returns the value that every one of the conditions compares.
-func sharedValue(conditions []ast.Expr) (string, bool) {
+// sharedValue returns the value that every one of the conditions compares, if
+// a switch can name what they compare it with.
+func sharedValue(info *types.Info, conditions []ast.Expr) (string, bool) {
 	shared := ""
+
+	if repeatsConstant(info, conditions) {
+		return "", false
+	}
 
 	for _, c := range conditions {
 		value, ok := comparedWith(c)
@@ -111,6 +118,28 @@ func sharedValue(conditions []ast.Expr) (string, bool) {
 	}
 
 	return shared, shared != ""
+}
+
+// repeatsConstant reports whether the comparisons of conditions name a constant
+// twice, which the cases of a switch may not.
+func repeatsConstant(info *types.Info, conditions []ast.Expr) bool {
+	seen := make(map[string]bool)
+	repeated := false
+
+	for _, c := range conditions {
+		ast.Inspect(c, func(n ast.Node) bool {
+			if b, ok := n.(*ast.BinaryExpr); ok && b.Op == token.EQL {
+				if v := info.Types[b.Y].Value; v != nil {
+					repeated = repeated || seen[v.ExactString()]
+					seen[v.ExactString()] = true
+				}
+			}
+
+			return true
+		})
+	}
+
+	return repeated
 }
 
 // taggedChain reports the if-else chains of a statement list. The ifs that
@@ -159,7 +188,7 @@ func checkChain(pass *analysis.Pass, first *ast.IfStmt) {
 		return
 	}
 
-	if value, ok := sharedValue(conditions); ok {
+	if value, ok := sharedValue(pass.TypesInfo, conditions); ok {
 		pass.Reportf(first.Pos(), "could use tagged switch on %s", value)
 	}
 }
@@ -221,7 +250,7 @@ func unlimited(pass *analysis.Pass, n ast.Node) {
 }
 
 func unlimitedCall(pass *analysis.Pass, call *ast.CallExpr, within string) {
-	f, ok := unlimitedCalls[callee(pass, call)]
+	f, ok := unlimitedCalls[typeinfo.CalleeName(pass.TypesInfo, call)]
 	if !ok || f.instead == within || len(call.Args) <= f.limit {
 		return
 	}
@@ -387,7 +416,7 @@ func writtenSprintf(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	suffix, ok := map[string]string{"fmt.Sprint": "", "fmt.Sprintf": "f", "fmt.Sprintln": "ln"}[callee(pass, sprint)]
+	suffix, ok := map[string]string{"fmt.Sprint": "", "fmt.Sprintf": "f", "fmt.Sprintln": "ln"}[typeinfo.CalleeName(pass.TypesInfo, sprint)]
 	if !ok {
 		return
 	}

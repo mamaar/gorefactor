@@ -7,7 +7,8 @@ import (
 	"go/types"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // Analyzer reports appends to a variable that was given a slice of nonzero
@@ -65,7 +66,7 @@ func check(pass *analysis.Pass, file *ast.File) {
 				}
 			}
 		case *ast.CallExpr:
-			if !isBuiltin(info, n, "append") {
+			if !typeinfo.IsBuiltin(info, n, "append") {
 				return true
 			}
 
@@ -78,16 +79,10 @@ func check(pass *analysis.Pass, file *ast.File) {
 	})
 }
 
-func isBuiltin(info *types.Info, call *ast.CallExpr, name string) bool {
-	b, ok := typeutil.Callee(info, call).(*types.Builtin)
-
-	return ok && b.Name() == name
-}
-
 // makesLength reports whether call makes a slice that may not be empty. With a
 // capacity as well, the length is taken to be meant.
 func makesLength(info *types.Info, call *ast.CallExpr) bool {
-	if !isBuiltin(info, call, "make") || len(call.Args) != 2 {
+	if !typeinfo.IsBuiltin(info, call, "make") || len(call.Args) != 2 {
 		return false
 	}
 

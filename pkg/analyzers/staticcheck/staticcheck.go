@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 // Analyzers holds every check, each to run on its own.
@@ -65,17 +64,6 @@ func inFunctions(visit func(*analysis.Pass, ast.Node)) func(*analysis.Pass, ast.
 			return true
 		})
 	}
-}
-
-// callee returns the full name of the function that call names, such as
-// "strings.Index" or "(*log.Logger).Fatal", else "".
-func callee(pass *analysis.Pass, call *ast.CallExpr) string {
-	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
-	if !ok {
-		return ""
-	}
-
-	return fn.FullName()
 }
 
 func inTest(pass *analysis.Pass, pos token.Pos) bool {

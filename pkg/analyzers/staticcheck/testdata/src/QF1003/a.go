@@ -74,3 +74,10 @@ func f(x, z int, l []int) {
 	}
 end:
 }
+
+// A tagged switch cannot name one constant twice.
+func twice(x int) {
+	if x == 4 {
+	} else if x == 4 {
+	}
+}

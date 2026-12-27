@@ -38,3 +38,18 @@ func inner(t *testing.T) {
 
 func plain()                { os.Setenv("a", "b") }
 func TestMain(m *testing.M) { os.Setenv("a", "b") }
+
+// A parallel test and its subtests may not change the process.
+func TestParallel(t *testing.T) {
+	t.Parallel()
+	os.Setenv("a", "b")
+	os.Chdir("x")
+	os.MkdirTemp("", "x") // want `t\.TempDir`
+}
+
+func TestParallelSubtests(t *testing.T) {
+	t.Run("", func(t *testing.T) {
+		t.Parallel()
+	})
+	os.Setenv("a", "b")
+}

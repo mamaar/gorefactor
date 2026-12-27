@@ -10,9 +10,9 @@ import (
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/types/typeutil"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/loopvar"
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // Analyzer reports loops that count from 0 to a bound the body cannot change,
@@ -338,7 +338,7 @@ func checkLength(pass *analysis.Pass, loop *ast.RangeStmt) {
 		return
 	}
 
-	if b, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Builtin); !ok || b.Name() != "len" {
+	if !typeinfo.IsBuiltin(pass.TypesInfo, call, "len") {
 		return
 	}
 

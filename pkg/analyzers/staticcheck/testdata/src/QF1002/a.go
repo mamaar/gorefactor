@@ -48,3 +48,18 @@ func f(x, z int, l []int, w s) {
 	case 1:
 	}
 }
+
+// A tagged switch cannot name one constant twice.
+func twice(x int) {
+	const one = 1
+
+	switch {
+	case x == 1:
+	case x == one:
+	}
+
+	switch {
+	case x == 2 || x == 3:
+	case x == 3:
+	}
+}

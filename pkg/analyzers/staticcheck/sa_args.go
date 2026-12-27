@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The SA checks of constant arguments that the standard library rejects, or
@@ -72,7 +74,7 @@ func templateText(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 		return
 	}
 
-	if name := callee(pass, made); name != "text/template.New" && name != htmlTemplate+".New" {
+	if name := typeinfo.CalleeName(pass.TypesInfo, made); name != "text/template.New" && name != htmlTemplate+".New" {
 		return
 	}
 

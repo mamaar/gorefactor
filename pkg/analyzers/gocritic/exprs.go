@@ -22,7 +22,7 @@ func (c checker) duplicateOperands(b *ast.BinaryExpr) {
 	switch b.Op {
 	case token.EQL, token.NEQ, token.SUB, token.QUO:
 		// x != x finds NaN.
-		if c.isFloat(b.X) {
+		if typeinfo.MayBeNaN(c.TypesInfo.TypeOf(b.X)) {
 			return
 		}
 	case token.OR, token.AND, token.XOR, token.AND_NOT, token.REM,
@@ -34,12 +34,6 @@ func (c checker) duplicateOperands(b *ast.BinaryExpr) {
 	if c.pure(b.X) && c.same(b.X, b.Y) {
 		c.report(b.Pos(), "dupSubExpr", "suspicious identical LHS and RHS for `%s` operator", b.Op)
 	}
-}
-
-func (c checker) isFloat(e ast.Expr) bool {
-	basic, ok := c.TypesInfo.TypeOf(e).Underlying().(*types.Basic)
-
-	return ok && basic.Info()&types.IsFloat != 0
 }
 
 // condition reports x < a && x > b for constants a < b, and x == a && x == b.
@@ -68,7 +62,7 @@ func (c checker) condition(b *ast.BinaryExpr) {
 // lengthComparison reports comparisons that the sign of a length settles.
 func (c checker) lengthComparison(b *ast.BinaryExpr) {
 	call, ok := b.X.(*ast.CallExpr)
-	if !ok || c.callee(call) != "len" || !c.isConstInt(b.Y, "0") {
+	if !ok || typeinfo.CalleeName(c.TypesInfo, call) != "len" || !c.isConstInt(b.Y, "0") {
 		return
 	}
 
@@ -88,7 +82,7 @@ func (c checker) star(star *ast.StarExpr) {
 		return
 	}
 
-	switch name := c.callee(call); {
+	switch name := typeinfo.CalleeName(c.TypesInfo, call); {
 	case name == "new":
 		c.newDeref(star, call)
 	case strings.HasPrefix(name, "flag.") && oneOf(name[len("flag."):], "Bool Duration Float64 Int Int64 String Uint Uint64"):
@@ -415,7 +409,7 @@ func (c checker) mapKeys(lit *ast.CompositeLit) {
 
 		v := c.TypesInfo.Types[key].Value
 		// Two NaN keys are two entries.
-		if v == nil && c.pure(key) && !c.isFloat(key) {
+		if v == nil && c.pure(key) && !typeinfo.MayBeNaN(c.TypesInfo.TypeOf(key)) {
 			if seen[c.text(key)] {
 				c.report(key.Pos(), "mapKey", "suspicious duplicate %s key", c.text(key))
 			}

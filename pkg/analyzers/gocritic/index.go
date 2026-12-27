@@ -5,12 +5,14 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // lengthIndex reports x[len(x)], and a slice bound that may be -1.
 func (c checker) lengthIndex(index *ast.IndexExpr) {
 	call, ok := index.Index.(*ast.CallExpr)
-	if !ok || c.callee(call) != "len" || !c.same(call.Args[0], index.X) {
+	if !ok || typeinfo.CalleeName(c.TypesInfo, call) != "len" || !c.same(call.Args[0], index.X) {
 		return
 	}
 
@@ -24,7 +26,7 @@ func (c checker) lengthIndex(index *ast.IndexExpr) {
 // indexOf returns the call if e is strings.Index or bytes.Index, else nil.
 func (c checker) indexOf(e ast.Expr) *ast.CallExpr {
 	call, ok := e.(*ast.CallExpr)
-	if !ok || c.spreads(call) || !oneOf(c.callee(call), "strings.Index bytes.Index") {
+	if !ok || c.spreads(call) || !oneOf(typeinfo.CalleeName(c.TypesInfo, call), "strings.Index bytes.Index") {
 		return nil
 	}
 
@@ -130,7 +132,7 @@ func (c checker) cut(list []ast.Stmt) {
 // the two assignments apart.
 func (c checker) halves(list []ast.Stmt, i *ast.Ident, call *ast.CallExpr) (string, string, bool) {
 	sep := c.TypesInfo.Types[call.Args[1]].Value
-	if c.callee(call) != "strings.Index" || sep == nil || len(constant.StringVal(sep)) != 1 {
+	if typeinfo.CalleeName(c.TypesInfo, call) != "strings.Index" || sep == nil || len(constant.StringVal(sep)) != 1 {
 		return "", "", false
 	}
 

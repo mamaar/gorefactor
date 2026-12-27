@@ -19,3 +19,10 @@ func f(b bool, m flag, i any) {
 }
 
 func (f flag) self() bool { return bool(f) }
+
+func comparisons(a, b int, c bool) {
+	_ = a == b == false // want `simplified to !\(a == b\)`
+	_ = (a == b) == false // want `simplified to !\(a == b\)`
+	_ = false != (a < b)  // want `simplified to a < b`
+	_ = !c == false       // want `simplified to c`
+}

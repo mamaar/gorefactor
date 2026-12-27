@@ -9,6 +9,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The SA checks of code that has no effect, as far as the order of the
@@ -54,7 +56,7 @@ func unchangedCondition(pass *analysis.Pass, n ast.Node) {
 	ast.Inspect(cond, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			changes = changes || !isBuiltin(pass, n, "len") && !isBuiltin(pass, n, "cap")
+			changes = changes || !typeinfo.IsBuiltin(pass.TypesInfo, n, "len") && !typeinfo.IsBuiltin(pass.TypesInfo, n, "cap")
 		case *ast.UnaryExpr:
 			changes = changes || n.Op == token.ARROW
 		case *ast.StarExpr, *ast.SelectorExpr, *ast.IndexExpr:
@@ -133,7 +135,7 @@ func emptySlice(pass *analysis.Pass, e ast.Expr) bool {
 	case *ast.CompositeLit:
 		return true
 	case *ast.CallExpr:
-		return isBuiltin(pass, e, "make") || pass.TypesInfo.Types[e.Fun].IsType() && isNil(pass, e.Args[0])
+		return typeinfo.IsBuiltin(pass.TypesInfo, e, "make") || pass.TypesInfo.Types[e.Fun].IsType() && isNil(pass, e.Args[0])
 	}
 
 	return isNil(pass, e)
@@ -209,7 +211,7 @@ func onlyAppended(pass *analysis.Pass, body *ast.BlockStmt, v types.Object) []*a
 			lhs, ok := n.Lhs[0].(*ast.Ident)
 			call, also := n.Rhs[0].(*ast.CallExpr)
 
-			if !ok || !also || pass.TypesInfo.Uses[lhs] != v || !isBuiltin(pass, call, "append") {
+			if !ok || !also || pass.TypesInfo.Uses[lhs] != v || !typeinfo.IsBuiltin(pass.TypesInfo, call, "append") {
 				return true
 			}
 
@@ -352,7 +354,7 @@ func discardedResult(pass *analysis.Pass, n ast.Node) {
 			call = n.Call
 		}
 
-		if call != nil && pureFunctions[callee(pass, call)] {
+		if call != nil && pureFunctions[typeinfo.CalleeName(pass.TypesInfo, call)] {
 			pass.Reportf(call.Pos(), "%s doesn't have side effects and its return value is ignored",
 				typeutil.Callee(pass.TypesInfo, call).Name())
 		}

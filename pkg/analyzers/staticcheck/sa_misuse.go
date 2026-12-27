@@ -155,7 +155,7 @@ func changedBuffer(pass *analysis.Pass, n ast.Node) {
 		case *ast.IncDecStmt:
 			element(n.X)
 		case *ast.CallExpr:
-			if isBuiltin(pass, n, "append") && isBuffer(n.Args[0]) {
+			if typeinfo.IsBuiltin(pass.TypesInfo, n, "append") && isBuffer(n.Args[0]) {
 				report(n)
 			}
 		}
@@ -172,7 +172,7 @@ func drainedReset(pass *analysis.Pass, n ast.Node) {
 
 	ast.Inspect(stmt.Cond, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok || callee(pass, call) != "(*time.Timer).Reset" {
+		if !ok || typeinfo.CalleeName(pass.TypesInfo, call) != "(*time.Timer).Reset" {
 			return true
 		}
 
@@ -411,7 +411,7 @@ func changedQuery(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	switch callee(pass, call) {
+	switch typeinfo.CalleeName(pass.TypesInfo, call) {
 	case "(net/url.Values).Set", "(net/url.Values).Add", "(net/url.Values).Del":
 	default:
 		return
@@ -422,7 +422,7 @@ func changedQuery(pass *analysis.Pass, n ast.Node) {
 		return
 	}
 
-	if of, ok := ast.Unparen(sel.X).(*ast.CallExpr); ok && callee(pass, of) == "(*net/url.URL).Query" {
+	if of, ok := ast.Unparen(sel.X).(*ast.CallExpr); ok && typeinfo.CalleeName(pass.TypesInfo, of) == "(*net/url.URL).Query" {
 		pass.Reportf(call.Pos(), "(*net/url.URL).Query returns a copy of the query, modifying it doesn't change the URL")
 	}
 }
@@ -510,7 +510,7 @@ func removedDirectory(pass *analysis.Pass, call *ast.CallExpr, fn string) {
 		return
 	}
 
-	switch dir := callee(pass, named); dir {
+	switch dir := typeinfo.CalleeName(pass.TypesInfo, named); dir {
 	case "os.TempDir", "os.UserCacheDir", "os.UserConfigDir", "os.UserHomeDir":
 		pass.Reportf(call.Pos(), "trying to delete the directory %s returns", dir)
 	}
