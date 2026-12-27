@@ -249,17 +249,27 @@ func (b *ifaceSurveyor) addImportedInterfaces(checked *gotypes.Package) {
 			continue
 		}
 
-		for _, named := range scopeTypes(imp) {
-			if !named.Obj().Exported() {
-				continue
-			}
-
-			iface, ok := asInterfaceType(named)
-			if ok {
-				b.add(ifaceCandidate{named: named, iface: iface})
+		for _, t := range exportedTypes(imp) {
+			if gotypes.IsInterface(t) {
+				collectIfaceTypes(t, b.seenType, b.add)
 			}
 		}
 	}
+}
+
+// exportedTypes returns what the exported type names of checked stand for,
+// aliases resolved.
+func exportedTypes(checked *gotypes.Package) []gotypes.Type {
+	var out []gotypes.Type
+
+	for _, name := range checked.Scope().Names() {
+		tn, ok := checked.Scope().Lookup(name).(*gotypes.TypeName)
+		if ok && tn.Exported() {
+			out = append(out, gotypes.Unalias(tn.Type()))
+		}
+	}
+
+	return out
 }
 
 // addMentionedInterfaces adds the interfaces reachable from the types info
@@ -335,6 +345,8 @@ func collectIfaceTypes(t gotypes.Type, seen map[gotypes.Type]bool, add func(ifac
 	seen[t] = true
 
 	switch t := t.(type) {
+	case *gotypes.Alias:
+		collectIfaceTypes(gotypes.Unalias(t), seen, add)
 	case *gotypes.Named:
 		iface, ok := t.Underlying().(*gotypes.Interface)
 		if ok {

@@ -125,9 +125,10 @@ func externalTypes(ws *types.Workspace) []*gotypes.Named {
 
 			seen[imp] = true
 
-			for _, t := range scopeTypes(imp) {
-				if t.Obj().Exported() && !gotypes.IsInterface(t) {
-					out = append(out, t)
+			for _, t := range exportedTypes(imp) {
+				named, ok := t.(*gotypes.Named)
+				if ok && !gotypes.IsInterface(named) {
+					out = append(out, named)
 				}
 			}
 		}
