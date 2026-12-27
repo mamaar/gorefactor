@@ -61,8 +61,8 @@ below, and the [bundled linters](#bundled-linters), outside the MCP server. `-ni
 suggested fixes. The `lint` tool reports the same findings inside the server, with two exceptions. In cgo files `nilnil`,
 `nilreceiver` and those listed below report only there. And it leaves out the analyzers that need facts about
 dependencies, whose code the server does not load: `inline`, `lostcancel`, `nilness`, `printf`, `unusedwrite`,
-`newexpr` and `nolintlint`. It does not read assembly or files that build tags exclude either, so
-`asmdecl` and `framepointer` find nothing there, and `buildtag` and `directive` see only the files that are built.
+`newexpr` and `nolintlint`. `cgocall` finds nothing there either. In the command, the other bundled passes say nothing
+in cgo files, where `go vet` does.
 
 `//nolint` or `//nolint:errorwrap,nilnil` keeps findings out, by the rules of golangci-lint: on the line of the finding,
 or above a statement, declaration or package clause for everything in it. `//nolint:gorefactor` names all of

@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -176,8 +178,9 @@ func newFactKey(a *analysis.Analyzer, obj types.Object, fact analysis.Fact, exte
 	key := factKey{analyzer: a, typ: reflect.TypeOf(fact)}
 
 	// Nothing imports an external test package, and its objects would share
-	// paths with the package under test.
-	if obj.Pkg() != nil && obj.Pkg() != external {
+	// paths with the package under test. Without a go.mod import paths are empty
+	// and packages do not import each other.
+	if obj.Pkg() != nil && obj.Pkg() != external && obj.Pkg().Path() != "" {
 		path, err := objectpath.For(obj)
 		if err == nil {
 			key.pkg, key.path = obj.Pkg().Path(), path
@@ -208,6 +211,10 @@ type unit struct {
 	pkg      *types.Package
 	info     *types.Info
 	external bool
+	// ignored and other are what pass.IgnoredFiles and pass.OtherFiles list. As
+	// in the go tool, the external test unit has none.
+	ignored []string
+	other   []string
 }
 
 // unitsOf splits pkg into its units. Test files that were dropped from
@@ -337,6 +344,11 @@ func (rs *runState) runPackage(a *analysis.Analyzer, pkg *wstypes.Package) (*Run
 		return &RunResult{Skipped: []string{pkg.ImportPath}}, nil
 	}
 
+	err := rs.listLeftOut(units[0])
+	if err != nil {
+		return nil, err
+	}
+
 	combined := &RunResult{}
 	if externalFailed {
 		combined.Skipped = []string{pkg.ImportPath + "_test"}
@@ -359,6 +371,27 @@ func (rs *runState) runPackage(a *analysis.Analyzer, pkg *wstypes.Package) (*Run
 	}
 
 	return combined, nil
+}
+
+// listLeftOut fills in the files of u's directory that type-checking leaves out.
+func (rs *runState) listLeftOut(u *unit) error {
+	for _, name := range slices.Sorted(maps.Keys(u.of.IgnoredFiles)) {
+		u.ignored = append(u.ignored, u.of.IgnoredFiles[name].Path)
+	}
+
+	if rs.ws.OtherFiles == nil {
+		return nil
+	}
+
+	built, ignored, err := rs.ws.OtherFiles(u.of.Dir)
+	if err != nil {
+		return fmt.Errorf("package %s: %w", u.name, err)
+	}
+
+	u.other = built
+	u.ignored = append(u.ignored, ignored...)
+
+	return nil
 }
 
 // runUnit runs a on u, returning a panic inside an analyzer as an error.
@@ -406,16 +439,10 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 		Report:    report,
 		ResultOf:  make(map[*analysis.Analyzer]any),
 
-		TypesSizes: types.SizesFor("gc", runtime.GOARCH),
-		ReadFile: func(filename string) ([]byte, error) {
-			for _, f := range u.files {
-				if f.Path == filename {
-					return f.OriginalContent, nil
-				}
-			}
-
-			return nil, fmt.Errorf("%s is not a file of package %s", filename, u.name)
-		},
+		TypesSizes:   types.SizesFor("gc", runtime.GOARCH),
+		IgnoredFiles: u.ignored,
+		OtherFiles:   u.other,
+		ReadFile:     u.readFile,
 		ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
 			rs.facts[newFactKey(a, obj, fact, external)] = fact
 		},
@@ -429,6 +456,10 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 
 			return true
 		},
+	}
+
+	if rs.ws.Module != nil {
+		pass.Module = &analysis.Module{Path: rs.ws.Module.Path}
 	}
 
 	// Pre-compute results for required analyzers.
@@ -474,6 +505,26 @@ func (rs *runState) buildPass(u *unit, a *analysis.Analyzer, report func(analysi
 	}
 
 	return pass, nil
+}
+
+// readFile returns a Go file of u as loaded, and another of its files from disk.
+func (u *unit) readFile(filename string) ([]byte, error) {
+	for _, f := range u.files {
+		if f.Path == filename {
+			return f.OriginalContent, nil
+		}
+	}
+
+	if slices.Contains(u.ignored, filename) || slices.Contains(u.other, filename) {
+		f := u.of.IgnoredFiles[filepath.Base(filename)]
+		if f != nil {
+			return f.OriginalContent, nil
+		}
+
+		return os.ReadFile(filename)
+	}
+
+	return nil, fmt.Errorf("%s is not a file of package %s", filename, u.name)
 }
 
 // EditRange returns where edit starts and ends in its file's own bytes,
