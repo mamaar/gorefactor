@@ -161,22 +161,31 @@ var Literal = func() (*T, error) { return &T{}, nil }
 	}
 }
 
-// A nil slice or map reads as an empty result, not as a missing value.
-func TestSliceAndMapOnlyResultsAreNotReported(t *testing.T) {
+// A nil slice reads as an empty result, not as a missing value.
+func TestSliceOnlyResultsAreNotReported(t *testing.T) {
 	results := run(t, `package testpkg
 
 type IDs []int
 
 func Slice() ([]int, error) { return nil, nil }
 
-func Map() (map[string]int, error) { return nil, nil }
-
 func Named() (IDs, error) { return nil, nil }
 
-func Both() ([]int, map[int]bool, error) { return nil, nil, nil }
+func Both() ([]int, []string, error) { return nil, nil, nil }
 `)
 	if len(results) != 0 {
 		t.Fatalf("got %+v, want none", results[0])
+	}
+}
+
+// Unlike a nil slice, a nil map panics when the caller writes to it.
+func TestMapResultIsReported(t *testing.T) {
+	results := run(t, `package testpkg
+
+func Map() (map[string]int, error) { return nil, nil }
+`)
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
 	}
 }
 

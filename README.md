@@ -159,7 +159,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 | `detect_if_init_assignments` | Find if/switch/type-switch init assignments (`:=` or `=`) that should be split into a separate assignment and check |
 | `fix_if_init_assignments` | Split if/switch/type-switch init assignments into separate assignment and check statements |
 | `detect_nil_receiver_checks` | Find methods that compare their own receiver to nil |
-| `detect_nil_nil_returns` | Find `return nil, nil` (all-nil values with a nil error), except where every value is a slice or map |
+| `detect_nil_nil_returns` | Find `return nil, nil` (all-nil values with a nil error), except where every value is a slice |
 | `detect_boolean_branching` | Find boolean parameters that control branching |
 | `fix_boolean_branching` | Auto-fix boolean branching issues |
 | `detect_deep_if_else_chains` | Find deeply nested if-else chains |
