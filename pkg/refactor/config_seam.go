@@ -333,6 +333,11 @@ func (e *DefaultEngine) planAcrossConfigs(p indexedPlanner) (*types.RefactoringP
 	}
 	defer e.endRun(p)
 
+	return e.planViews(views, p)
+}
+
+// planViews is planAcrossConfigs within a run the caller has begun.
+func (e *DefaultEngine) planViews(views []*analysis.View, p configPlanner) (*types.RefactoringPlan, error) {
 	plan, rounds, err := planAcrossViews(views, p, maxConfigRounds)
 	if err != nil {
 		return nil, err

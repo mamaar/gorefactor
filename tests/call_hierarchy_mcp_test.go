@@ -182,3 +182,77 @@ func TestCallHierarchy_AnInterfaceMethodIsASymbol(t *testing.T) {
 		t.Errorf("incoming = %q", got)
 	}
 }
+
+func TestCallHierarchy_ANameOfSeveralFunctionsIsRefusedWithTheirPlaces(t *testing.T) {
+	files := func() map[string]string {
+		return map[string]string{
+			"a/a.go":      "package a\n\ntype S struct{}\n\nfunc (S) M() {}\n\nfunc F() {}\n\nfunc init() { F() }\n\nfunc init() { S{}.M() }\n",
+			"b/b.go":      "package b\n\ntype S struct{}\n\nfunc (S) M() {}\n\nfunc F() {}\n",
+			"cmd/x/x.go":  "package main\n\nfunc main() {}\n",
+			"cmd/y/y.go":  "package main\n\nfunc main() {}\n",
+			"c/c_unix.go": "//go:build !windows\n\npackage c\n\nfunc Once() {}\n",
+			"c/c_win.go":  "//go:build windows\n\npackage c\n\nfunc Once() {}\n",
+		}
+	}
+
+	for symbol, places := range map[string][]string{
+		"F":    {"a/a.go:7", "b/b.go:7"},
+		"S.M":  {"a/a.go:5", "b/b.go:5"},
+		"M":    {"a/a.go:5", "b/b.go:5"},
+		"main": {"cmd/x/x.go:3", "cmd/y/y.go:3"},
+		"init": {"a/a.go:9", "a/a.go:11"},
+	} {
+		_, errMsg := callHierarchy(t, files(), map[string]any{"symbol": symbol, "direction": "outgoing"})
+		for _, place := range places {
+			if !strings.Contains(errMsg, place) {
+				t.Errorf("%s: want a refusal listing %s, got %q", symbol, place, errMsg)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		args map[string]any
+		want []string
+	}{
+		{map[string]any{"symbol": "init", "file": "a/a.go", "line": 11}, []string{"example.com/ch/a S.M at 11"}},
+		{map[string]any{"symbol": "init", "file": "a/a.go", "line": 9}, []string{"example.com/ch/a F at 9"}},
+		{map[string]any{"symbol": "F", "package": "b"}, nil},
+		// One function of two build configurations.
+		{map[string]any{"symbol": "Once"}, nil},
+	} {
+		tc.args["direction"] = "outgoing"
+
+		got, errMsg := callHierarchy(t, files(), tc.args)
+		if errMsg != "" || !slices.Equal(got, tc.want) {
+			t.Errorf("%v: %q %s, want %q", tc.args, got, errMsg, tc.want)
+		}
+	}
+}
+
+func TestCallHierarchy_SaysWhereCallsThroughOutsideInterfacesCount(t *testing.T) {
+	files := map[string]string{
+		"p/p.go": "package p\n\nimport \"io\"\n\ntype W struct{}\n\nfunc (W) Write([]byte) (int, error) { return 0, nil }\n\nfunc Here(w io.Writer) { w.Write(nil) }\n",
+		"q/q.go": "package q\n\nimport \"io\"\n\nfunc There(w io.Writer) { w.Write(nil) }\n",
+	}
+
+	got, errMsg := callHierarchy(t, files, map[string]any{"symbol": "W.Write", "direction": "incoming"})
+	if errMsg != "" || !slices.Equal(got, []string{"example.com/ch/p Here at 9"}) {
+		t.Errorf("incoming = %q %s, want Here only", got, errMsg)
+	}
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), writeInlineWorkspace(t, files))
+	defer sess.Close()
+
+	tools, err := sess.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const limit = "outside the workspace, such as io.Writer or error, count only in the method's own package"
+
+	for _, tool := range tools.Tools {
+		if tool.Name == "call_hierarchy" && !strings.Contains(tool.Description, limit) {
+			t.Errorf("the description does not say that calls through interfaces %s", limit)
+		}
+	}
+}

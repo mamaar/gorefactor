@@ -177,28 +177,42 @@ func (r *implementationsRun) lookup(ws *types.Workspace) (*gotypes.Named, string
 		path := types.ResolvePackagePath(ws, r.pkg)
 		return namedIn(ws.Packages[path], r.typeName), path, nil
 	}
-	var found []string
+	// By declared type, as a type and its aliases are one. The package that
+	// declares it is preferred.
+	found := make(map[analysis.ObjectID]string)
 
 	for _, path := range slices.Sorted(maps.Keys(ws.Packages)) {
 		if r.pkgPath != "" && path != r.pkgPath {
 			continue
 		}
 
-		if namedIn(ws.Packages[path], r.typeName) != nil {
-			found = append(found, path)
+		named := namedIn(ws.Packages[path], r.typeName)
+		if named == nil {
+			continue
+		}
+
+		id := analysis.ObjectIDOf(named.Obj())
+		declares := named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == ws.Packages[path].ImportPath
+
+		if found[id] == "" || declares {
+			found[id] = path
 		}
 	}
 
-	switch len(found) {
+	paths := slices.Sorted(maps.Values(found))
+
+	switch len(paths) {
 	case 0:
 		return nil, "", nil
 	case 1:
-		return namedIn(ws.Packages[found[0]], r.typeName), found[0], nil
+		return namedIn(ws.Packages[paths[0]], r.typeName), paths[0], nil
 	}
 
-	return nil, "", fmt.Errorf("type %s is declared in several packages, pass package: %s", r.typeName, strings.Join(found, ", "))
+	return nil, "", fmt.Errorf("type %s is declared in several packages, pass package: %s", r.typeName, strings.Join(paths, ", "))
 }
 
+// namedIn returns the named type that name stands for in pkg, the generic one
+// of an alias of an instance.
 func namedIn(pkg *types.Package, name string) *gotypes.Named {
 	if pkg == nil || pkg.TypesPkg == nil {
 		return nil
@@ -209,9 +223,12 @@ func namedIn(pkg *types.Package, name string) *gotypes.Named {
 		return nil
 	}
 
-	named, _ := tn.Type().(*gotypes.Named)
+	named, ok := gotypes.Unalias(tn.Type()).(*gotypes.Named)
+	if !ok {
+		return nil
+	}
 
-	return named
+	return named.Origin()
 }
 
 // Related is a type that satisfies a queried interface, or an interface the
@@ -253,7 +270,7 @@ func (s *ifaceSurvey) subtypes(named *gotypes.Named, method string) []Related {
 
 		collect := func(cand *gotypes.Named) {
 			id := analysis.ObjectIDOf(cand.Obj())
-			if id == self || seen[id] || !typeImplements(cand, iface) {
+			if id == self || seen[id] || !TypeImplements(cand, iface) {
 				return
 			}
 
@@ -264,7 +281,7 @@ func (s *ifaceSurvey) subtypes(named *gotypes.Named, method string) []Related {
 
 			seen[id] = true
 
-			out = append(out, Related{Type: cand.Obj(), Member: member, PointerReceiver: !gotypes.Implements(cand, iface)})
+			out = append(out, Related{Type: cand.Obj(), Member: member, PointerReceiver: !implements(cand, iface)})
 		}
 		for _, impl := range s.impls {
 			collect(impl)
@@ -306,7 +323,7 @@ func (s *ifaceSurvey) supertypes(named *gotypes.Named, method string) []Related 
 	collect := func(view gotypes.Type, cands []ifaceCandidate, external bool) {
 		for _, cand := range cands {
 			id := analysis.ObjectIDOf(cand.named.Obj())
-			if id == self || seen[id] || cand.iface.NumMethods() == 0 || !typeImplements(view, cand.iface) {
+			if id == self || seen[id] || cand.iface.NumMethods() == 0 || !TypeImplements(view, cand.iface) {
 				continue
 			}
 
@@ -323,7 +340,7 @@ func (s *ifaceSurvey) supertypes(named *gotypes.Named, method string) []Related 
 
 			seen[id] = true
 
-			out = append(out, Related{Type: cand.named.Obj(), Member: member, PointerReceiver: !gotypes.Implements(view, cand.iface), External: external})
+			out = append(out, Related{Type: cand.named.Obj(), Member: member, PointerReceiver: !implements(view, cand.iface), External: external})
 		}
 	}
 	for _, view := range s.viewsOf(named) {

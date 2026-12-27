@@ -66,11 +66,6 @@ func registerDiagnosticTools(s *mcpsdk.Server, state *MCPServer) {
 // diagnostics returns the diagnostics of the package pkg names, or of all, in
 // file order.
 func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg string) ([]DiagnosticFinding, error) {
-	views, err := state.set.Views()
-	if err != nil {
-		return nil, fmt.Errorf("build configurations: %w", err)
-	}
-
 	dirs := slices.DeleteFunc(state.set.Sources().Dirs(), func(dir string) bool { return !navigation.InModule(ws.RootPath, dir) })
 
 	if pkg != "" {
@@ -104,7 +99,7 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 
 	compiles := true
 
-	for _, v := range views {
+	_, _, err := state.GetEngine().EachView(func(v *analysis.View) ([]string, error) {
 		err := v.Parser.EnsureAllTypeCheckedContext(ctx, v.Workspace)
 		if err != nil {
 			return nil, err
@@ -120,6 +115,11 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 
 			add(errs)
 		}
+
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	list := navigation.PackageAnalyzers
@@ -132,7 +132,7 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 	opts := []analyzers.Option{analyzers.WithModule(module.Of(state.GetEngine())), analyzers.WithShared(analyzers.NewShared())}
 
 	for _, dir := range dirs {
-		findings, err := navigation.Findings(ctx, views[0], dir, list, opts...)
+		findings, err := navigation.Findings(ctx, state.set.Primary(), dir, list, opts...)
 		if err != nil {
 			return nil, err
 		}
