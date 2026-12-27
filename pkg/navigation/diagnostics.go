@@ -346,7 +346,7 @@ func (s *Snapshot) Affected(changed []string) map[string]bool {
 
 		paths := []string{importPath(dir)}
 
-		for _, r := range replaced {
+		for r := range replaced {
 			if within(r.dir, dir) {
 				paths = append(paths, path.Join(r.path, strings.TrimPrefix(filepath.ToSlash(dir[len(r.dir):]), "/")))
 			}
@@ -428,8 +428,8 @@ type replacement struct{ path, dir string }
 
 // replacements returns the folders the modules' go.mod and go.work files put in
 // the place of other modules, whose own go.mod may call them something else.
-func (n *Navigator) replacements() []replacement {
-	var out []replacement
+func (n *Navigator) replacements() map[replacement]bool {
+	out := make(map[replacement]bool)
 
 	add := func(file string, replaces []*modfile.Replace) {
 		for _, r := range replaces {
@@ -442,7 +442,7 @@ func (n *Navigator) replacements() []replacement {
 				dir = filepath.Join(filepath.Dir(file), dir)
 			}
 
-			out = append(out, replacement{r.Old.Path, filepath.Clean(dir)})
+			out[replacement{r.Old.Path, filepath.Clean(dir)}] = true
 		}
 	}
 

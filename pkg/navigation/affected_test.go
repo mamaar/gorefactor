@@ -1,6 +1,7 @@
 package navigation
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -56,5 +57,33 @@ func TestSnapshot_AffectedFollowsTheImportsOfTestFilesOneStep(t *testing.T) {
 	want := []string{"a", "both", "bothuser", "direct", "inner", "outer", "testofdirect"}
 	if got := p.affectedBy(t, "a"); !slices.Equal(got, want) {
 		t.Errorf("affected = %q, want %q", got, want)
+	}
+}
+
+// Allocations stand for the time, which is too noisy to bound.
+func TestSnapshot_AffectedLooksAtARepeatedReplaceOnce(t *testing.T) {
+	const modules = 100
+
+	files := map[string]string{"t/go.mod": "module example.com/t\n\ngo 1.21\n", "t/t.go": "package t\n"}
+	for i := range modules {
+		files[fmt.Sprintf("m%d/go.mod", i)] = fmt.Sprintf(
+			"module example.com/m%d\n\ngo 1.21\n\nreplace example.com/t => ../t\n", i)
+		files[fmt.Sprintf("m%d/a.go", i)] = "package a\n"
+	}
+
+	p := load(t, files)
+
+	s, err := p.nav.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+
+	allocations := func(changed ...string) float64 {
+		return testing.AllocsPerRun(10, func() { s.Affected(changed) })
+	}
+
+	if more := allocations(filepath.Join(p.root, "t")) - allocations(); more >= modules {
+		t.Errorf("following one directory takes %.0f allocations with %d go.mod files that replace it", more, modules)
 	}
 }
