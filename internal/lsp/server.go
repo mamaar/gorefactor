@@ -30,12 +30,24 @@ const queued = 1024
 
 // Serve answers the client on in and out until it sends exit or closes in.
 // Requests are answered concurrently, each for the text as it was when sent.
+// Work under way when it returns is told to stop and not waited for.
 func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
+	_, err := answerClient(in, out, logger)
+	return err
+}
+
+// answerClient is Serve, and returns what waits for the goroutines it started to end.
+func answerClient(in io.Reader, out io.Writer, logger *slog.Logger) (wait func(), err error) {
 	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}}
 	s.diagnosis = newDiagnosis(s.ctx)
 	queue := make(chan message, queued)
 
-	defer s.close()
+	defer s.stop(nil)
+
+	wait = func() {
+		s.requests.Wait()
+		s.background.Wait()
+	}
 
 	var readErr error
 
@@ -48,16 +60,16 @@ func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
 	for {
 		select {
 		case <-s.ctx.Done():
-			return context.Cause(s.ctx)
+			return wait, context.Cause(s.ctx)
 		case m, ok := <-queue:
 			switch {
 			case !ok:
 				s.requests.Wait()
-				return readErr
+				return wait, readErr
 			case m.Method == "exit" && !s.shutdown:
-				return errors.New("exit without shutdown")
+				return wait, errors.New("exit without shutdown")
 			case m.Method == "exit":
-				return nil
+				return wait, nil
 			}
 
 			s.handle(m)
@@ -95,12 +107,6 @@ type server struct {
 	loads  int           // loads under way
 	shown  int           // progress reports started, which names them
 	loaded chan struct{} // closed when there are none left
-}
-
-func (s *server) close() {
-	s.stop(nil)
-	s.requests.Wait()
-	s.background.Wait()
 }
 
 // method answers a request from snap, stopping early once ctx ends.

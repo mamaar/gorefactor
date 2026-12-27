@@ -202,10 +202,15 @@ func (c *conn) respond(id json.RawMessage, result any, err error) {
 	c.write(failure{Version: "2.0", ID: id, Error: reply})
 }
 
-// write sends m, and ends the connection if it cannot.
+// write sends m, and ends the connection if it cannot. Nothing is sent once it
+// has ended: work outlives it.
 func (c *conn) write(m any) {
 	c.writing.Lock()
 	defer c.writing.Unlock()
+
+	if c.ctx.Err() != nil {
+		return
+	}
 
 	err := writeMessage(c.out, m)
 	if err != nil {

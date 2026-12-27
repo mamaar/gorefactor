@@ -32,7 +32,10 @@ func connect(tb testing.TB) *client {
 	go func() {
 		defer close(ended)
 
-		c.served <- Serve(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		wait, err := answerClient(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		c.served <- err
+
+		wait()
 	}()
 
 	// A server left running keeps watching, and there is a limit to watchers.
