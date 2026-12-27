@@ -56,11 +56,12 @@ type rpcError struct {
 func (e rpcError) Error() string { return e.Message }
 
 const (
-	codeMethodNotFound = -32601
-	codeInvalidParams  = -32602
-	codeInternal       = -32603
-	codeNotInitialized = -32002
-	codeCancelled      = -32800
+	codeMethodNotFound  = -32601
+	codeInvalidParams   = -32602
+	codeInternal        = -32603
+	codeNotInitialized  = -32002
+	codeCancelled       = -32800
+	codeServerCancelled = -32802
 )
 
 // request is one from the client that has not been answered.

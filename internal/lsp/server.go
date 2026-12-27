@@ -1,7 +1,8 @@
 // Package lsp serves go to definition, type definition and implementations,
-// find references, hover, call and type hierarchies and symbols over the
-// Language Server Protocol. It answers for the text of open documents. Edits to
-// other files it learns from the client, or else by watching the folders.
+// find references, hover, call and type hierarchies, symbols and diagnostics
+// over the Language Server Protocol. It answers for the text of open documents.
+// Edits to other files it learns from the client, or else by watching the
+// folders.
 package lsp
 
 import (
@@ -31,6 +32,7 @@ const queued = 1024
 // Requests are answered concurrently, each for the text as it was when sent.
 func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
 	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}}
+	s.diagnosis = newDiagnosis(s.ctx)
 	queue := make(chan message, queued)
 
 	defer s.close()
@@ -79,6 +81,8 @@ type server struct {
 	nestedSymbols bool                  // and symbols within symbols
 	nav           *navigation.Navigator // set by initialize
 	shutdown      bool
+	diagnosis     *diagnosis
+	publishes     bool // the client takes diagnostics unasked
 
 	folders          []string
 	clientWatches    bool // the client tells of changed files
@@ -106,6 +110,7 @@ var methods = map[string]method{
 	"callHierarchy/incomingCalls":       (*server).incomingCalls,
 	"callHierarchy/outgoingCalls":       (*server).outgoingCalls,
 	"textDocument/definition":           (*server).definition,
+	"textDocument/diagnostic":           (*server).diagnostic,
 	"textDocument/documentSymbol":       (*server).documentSymbol,
 	"textDocument/hover":                (*server).hover,
 	"textDocument/implementation":       (*server).implementation,
@@ -190,20 +195,43 @@ func (s *server) start(m message) error {
 		return err
 	}
 
+	ctx, done := r.ctx, func() {}
+	if m.Method == "textDocument/diagnostic" {
+		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+	}
+
 	s.requests.Go(func() {
+		defer done()
+
 		var result any
 
 		err := s.recovered(func() (err error) {
 			defer snap.Release()
 
-			result, err = answer(s, r.ctx, snap, m.Params)
+			result, err = answer(s, ctx, snap, m.Params)
 
 			return err
 		})
+		if err != nil && ctx.Err() != nil && r.ctx.Err() == nil {
+			err = rpcError{Code: codeServerCancelled, Message: "the text changed"}
+		}
+
 		s.finish(r, result, err)
 	})
 
 	return nil
+}
+
+// whileUnchanged returns ctx, ended with epoch as well. Analyzing takes long
+// enough that a change must not wait for it.
+func whileUnchanged(ctx, epoch context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(epoch, cancel)
+
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 func (s *server) notified(m message) error {
@@ -219,7 +247,7 @@ func (s *server) notified(m message) error {
 		return s.filesChanged(m.Params)
 	case "workspace/didChangeWorkspaceFolders":
 		return s.foldersChanged(m.Params)
-	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose":
+	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didSave", "textDocument/didClose":
 		return s.documentChanged(m)
 	}
 
@@ -242,6 +270,11 @@ func (s *server) initialized() {
 	}
 
 	s.follow()
+
+	if s.publishes {
+		s.background.Go(s.diagnoseChanges)
+		s.background.Go(s.checkModules)
+	}
 
 	if len(s.folders) > 0 {
 		s.prepare()
@@ -384,7 +417,7 @@ func (s *server) apply(batches <-chan []watch.ChangeEvent) {
 			paths[i] = ev.Path
 		}
 
-		err := s.recovered(func() error { return s.nav.Changed(paths) })
+		err := s.recovered(func() error { return s.changed(paths) })
 		if err != nil {
 			s.logger.Error("taking in changed files failed", "err", err)
 		}
@@ -473,6 +506,14 @@ func (s *server) filesChanged(params json.RawMessage) error {
 		}
 	}
 
+	return s.changed(paths)
+}
+
+// changed takes in what changed on disk.
+func (s *server) changed(paths []string) error {
+	s.diagnosis.change(s.ctx, paths...)
+	defer s.diagnosis.change(s.ctx, paths...)
+
 	return s.nav.Changed(paths)
 }
 
@@ -517,7 +558,9 @@ func (s *server) foldersChanged(params json.RawMessage) error {
 // useFolders serves folders from now on.
 func (s *server) useFolders(folders []string) {
 	s.folders = folders
+	s.diagnosis.change(s.ctx, folders...)
 	s.nav.SetFolders(folders...)
+	s.diagnosis.change(s.ctx, folders...)
 	s.follow()
 
 	s.prepare()
@@ -528,8 +571,9 @@ func (s *server) useFolders(folders []string) {
 func (s *server) documentChanged(m message) error {
 	var p struct {
 		TextDocument struct {
-			URI  string `json:"uri"`
-			Text string `json:"text"` // set by didOpen
+			URI     string `json:"uri"`
+			Text    string `json:"text"` // set by didOpen
+			Version int    `json:"version"`
 		} `json:"textDocument"`
 		ContentChanges []struct {
 			Text string `json:"text"`
@@ -546,11 +590,21 @@ func (s *server) documentChanged(m message) error {
 		return nil //nolint:nilerr // a document that is no file is in no package
 	}
 
+	d := s.diagnosis
+
 	switch {
+	case m.Method == "textDocument/didSave":
+		d.mu.Lock()
+		d.toCheck[moduleRoot(path)] = true
+		d.mu.Unlock()
+		signal(d.saves)
 	case m.Method == "textDocument/didClose":
+		d.change(s.ctx, path)
 		s.nav.Close(path)
+		s.closed(path)
+		d.change(s.ctx, path)
 	case m.Method == "textDocument/didOpen":
-		s.nav.Edit(path, []byte(p.TextDocument.Text))
+		s.edit(path, []byte(p.TextDocument.Text), p.TextDocument.Version)
 
 		// Without a folder, the first file opened says what to serve.
 		if len(s.folders) == 0 {
@@ -558,10 +612,33 @@ func (s *server) documentChanged(m message) error {
 			s.useFolders([]string{moduleRoot(path)})
 		}
 	case len(p.ContentChanges) > 0:
-		s.nav.Edit(path, []byte(p.ContentChanges[len(p.ContentChanges)-1].Text))
+		s.edit(path, []byte(p.ContentChanges[len(p.ContentChanges)-1].Text), p.TextDocument.Version)
 	}
 
 	return nil
+}
+
+// edit takes in the text of the open document at path.
+func (s *server) edit(path string, text []byte, version int) {
+	s.diagnosis.change(s.ctx, path)
+	s.nav.Edit(path, text)
+	// Only now, so that no work on the text before passes for this version's.
+	s.diagnosis.opened(path, version)
+	s.diagnosis.change(s.ctx, path)
+}
+
+// closed takes back the diagnostics of the document at path.
+func (s *server) closed(path string) {
+	d := s.diagnosis
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	delete(d.open, path)
+
+	if s.publishes {
+		s.notify("textDocument/publishDiagnostics", map[string]any{"uri": uriOf(path), "diagnostics": []diagnostic{}})
+	}
 }
 
 // moduleRoot returns the folder of the module around the file at path, or else
@@ -581,7 +658,8 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		WorkspaceFolders []workspaceFolder `json:"workspaceFolders"`
 		Capabilities     struct {
 			TextDocument struct {
-				Hover struct {
+				PublishDiagnostics *struct{} `json:"publishDiagnostics"`
+				Hover              struct {
 					ContentFormat []string `json:"contentFormat"`
 				} `json:"hover"`
 				DocumentSymbol struct {
@@ -615,6 +693,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 
 	s.markdown = slices.Contains(p.Capabilities.TextDocument.Hover.ContentFormat, "markdown")
 	s.nestedSymbols = p.Capabilities.TextDocument.DocumentSymbol.Hierarchical
+	s.publishes = p.Capabilities.TextDocument.PublishDiagnostics != nil
 	s.folders = folderPaths(folders)
 	s.nav = navigation.New(s.logger, s.folders...)
 	// The client's patterns are relative to its folders, so without any it watches nothing.
@@ -634,7 +713,8 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"serverInfo": map[string]any{"name": "gorefactor-lsp"},
 		"capabilities": map[string]any{
 			"positionEncoding":        s.encoding,
-			"textDocumentSync":        map[string]any{"openClose": true, "change": fullSync},
+			"textDocumentSync":        map[string]any{"openClose": true, "change": fullSync, "save": true},
+			"diagnosticProvider":      map[string]any{"interFileDependencies": true, "workspaceDiagnostics": false},
 			"definitionProvider":      true,
 			"typeDefinitionProvider":  true,
 			"hoverProvider":           true,

@@ -199,17 +199,17 @@ func TestServe_APanicFailsItsRequestOnly(t *testing.T) {
 	}
 }
 
-func (c *client) change(t *testing.T, path, text string) {
-	t.Helper()
-	c.send(t, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+func (c *client) change(tb testing.TB, path, text string) {
+	tb.Helper()
+	c.send(tb, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
 		"textDocument":   map[string]any{"uri": uriOf(path), "version": 2},
 		"contentChanges": []map[string]any{{"text": text}},
 	}})
 }
 
-func (c *client) didOpen(t *testing.T, path, text string) {
-	t.Helper()
-	c.send(t, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+func (c *client) didOpen(tb testing.TB, path, text string) {
+	tb.Helper()
+	c.send(tb, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
 		"textDocument": map[string]any{"uri": uriOf(path), "languageId": "go", "version": 1, "text": text},
 	}})
 }
@@ -394,15 +394,15 @@ func TestServe_ConcurrentLookupsAndEdits(t *testing.T) {
 	c.end(t)
 }
 
-func (c *client) initialize(t *testing.T, params map[string]any) reply {
-	t.Helper()
+func (c *client) initialize(tb testing.TB, params map[string]any) reply {
+	tb.Helper()
 
-	r := c.ask(t, "initialize", params)
+	r := c.ask(tb, "initialize", params)
 	if r.Error != nil {
-		t.Fatal(r.Error)
+		tb.Fatal(r.Error)
 	}
 
-	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
+	c.send(tb, map[string]any{"method": "initialized", "params": map[string]any{}})
 
 	return r
 }

@@ -39,8 +39,8 @@ The types of dependencies come from the Go build cache. The first load after a G
 ## Language server
 
 `gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
-hierarchy, type hierarchy, document symbols and workspace symbols over the Language Server Protocol on stdio, for
-editors and viewers.
+hierarchy, type hierarchy, document symbols, workspace symbols and diagnostics over the Language Server Protocol on
+stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
@@ -64,6 +64,7 @@ editors and viewers.
   word starts (`rs` for `ReadStream`), then the rest, at most 100. A field or method is named `Type.Name` and matched by
   its own name unless the query has a dot. Files that build constraints leave out are searched; dependencies are not.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
+- [Diagnostics](#diagnostics) are compiler errors, `go vet` findings and gorefactor's own findings.
 
 It serves every workspace folder, and follows `workspace/didChangeWorkspaceFolders`. Without a folder it serves the
 module around the first file opened. Requests are answered concurrently, each for the text as it was when sent, and can
@@ -75,6 +76,26 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 `go.work` closest above a folder are followed too. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
+
+### Diagnostics
+
+Open documents get compiler errors (errors), the findings of the `go vet` passes (warnings) and those of
+gorefactor's analyzers (hints), pushed to a client that takes `publishDiagnostics` and answered to
+`textDocument/diagnostic`. Unused imports and variables are tagged as unnecessary, and `//nolint` is honoured.
+
+- They are worked out 200 ms after the last change: compile errors of the changed packages first, then of the open
+  files of packages that import them, then the analyzers. A further change cuts this short.
+- A package with syntax errors gets those only, and a package that imports it gets none, as the compiler checks
+  neither.
+- `unusedexport`, `unusedparam`, `singleimpliface` and `singleuserfunc` run when a file is saved, on what is on disk,
+  and only if the whole module compiles. Their findings in a file go once its text differs, or when a save leaves the
+  module not compiling.
+- The passes that need facts about dependencies are left out, as in the `lint` tool: `inline`, `lostcancel`,
+  `nilness`, `printf`, `unusedwrite` and `newexpr`, and `nolintlint` with them.
+- A pull that a change overtakes is answered with `ServerCancelled`.
+
+The `diagnostics` MCP tool lists the same for the workspace or one package, with compiler errors under every build
+configuration and the findings under the default one.
 
 ## Linter
 
@@ -186,6 +207,7 @@ They are listed in `pkg/analyzers/all/standard.go`.
 
 | Tool | Description |
 |------|-------------|
+| `diagnostics` | Compiler errors under every build configuration, and `go vet` and gorefactor findings, as [the language server shows them](#diagnostics), of the workspace or one `package` |
 | `analyze_symbol` | Analyze a symbol's doc comment, usage, references, and dependencies |
 | `find_implementations` | For an interface, the workspace types that implement it; for any other type, the interfaces it satisfies, from the workspace and from packages the workspace imports directly or whose interfaces its code mentions. Without `package` the type name must be declared in one package. Matched by go/types, with `pointer_receiver` set when only `*T` satisfies the interface; `method` reports the matching methods instead. Runs under every build configuration |
 | `call_hierarchy` | Who calls a function or method (`direction` `incoming`), or what it calls (`outgoing`), following the calls `depth` levels deep (default 1), under every build configuration. `symbol` is a name or `Type.Method`, interface methods included. Calls through interfaces are counted as in the language server, uses that are no calls are not listed, and a function listed before is marked `repeated` |

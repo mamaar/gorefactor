@@ -508,6 +508,12 @@ func (p *GoParser) EnsureAllTypeChecked(ws *types.Workspace) {
 // EnsureAllTypeCheckedContext is EnsureAllTypeChecked, but checks no further
 // package once ctx ends, and returns its error.
 func (p *GoParser) EnsureAllTypeCheckedContext(ctx context.Context, ws *types.Workspace) error {
+	return p.EnsureTypeCheckedInOrder(ctx, ws, slices.Sorted(maps.Keys(ws.Packages)))
+}
+
+// EnsureTypeCheckedInOrder is EnsureAllTypeCheckedContext for the packages at
+// dirs and those they import.
+func (p *GoParser) EnsureTypeCheckedInOrder(ctx context.Context, ws *types.Workspace, dirs []string) error {
 	imports := ImportGraph(ws).Union()
 	seen := make(map[string]bool, len(ws.Packages))
 
@@ -524,12 +530,12 @@ func (p *GoParser) EnsureAllTypeCheckedContext(ctx context.Context, ws *types.Wo
 			visit(dep)
 		}
 
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && ws.Packages[dir] != nil {
 			p.EnsureTypeChecked(ws, ws.Packages[dir])
 		}
 	}
 
-	for _, dir := range slices.Sorted(maps.Keys(ws.Packages)) {
+	for _, dir := range dirs {
 		visit(dir)
 	}
 
@@ -560,6 +566,7 @@ func (p *GoParser) InvalidateTypeCheck(pkg *types.Package) {
 	pkg.ExcludedTestFiles = nil
 	pkg.ProductionErrs = nil
 	pkg.UnattributedTestErr = nil
+	pkg.Errors = nil
 	pkg.TypesChecked = false
 }
 
@@ -717,6 +724,7 @@ func (p *GoParser) typeCheckLocked(ws *types.Workspace, pkg *types.Package) {
 	pkg.ExcludedTestFiles = res.excluded
 	pkg.ProductionErrs = res.production
 	pkg.UnattributedTestErr = res.unattributed
+	pkg.Errors = res.all
 	pkg.TypesChecked = true
 
 	if len(external) > 0 {
@@ -832,6 +840,8 @@ type testCheck struct {
 	unattributed error
 	// production holds the first error of the last pass in each non-test file.
 	production map[string]error
+	// all holds the errors of the first pass.
+	all []gotypes.Error
 }
 
 // checkSheddingTests checks base together with tests, drops the test files
@@ -855,6 +865,9 @@ func (p *GoParser) checkSheddingTests(ws *types.Workspace, pkg *types.Package, b
 
 		errs := &typeErrors{}
 		res.pkg, res.info, res.err = p.checkFiles(ws, pkg, files, errs)
+		if pass == 0 {
+			res.all = errs.errs
+		}
 
 		bad := errs.firstPerFile(ws.FileSet, tests)
 		if len(bad) == 0 || p.partial {
@@ -994,6 +1007,8 @@ func (p *GoParser) checkExternalTestPackage(ws *types.Workspace, pkg *types.Pack
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	pkg.Errors = append(slices.Clip(pkg.Errors), res.all...)
 
 	if len(res.excluded) > 0 {
 		// A fresh map: readers may already hold the one published above.

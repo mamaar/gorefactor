@@ -20,8 +20,8 @@ type client struct {
 	lastID int
 }
 
-func connect(t *testing.T) *client {
-	t.Helper()
+func connect(tb testing.TB) *client {
+	tb.Helper()
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -36,7 +36,7 @@ func connect(t *testing.T) *client {
 	}()
 
 	// A server left running keeps watching, and there is a limit to watchers.
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		_ = inW.Close()
 		_ = outR.Close()
 
@@ -46,12 +46,12 @@ func connect(t *testing.T) *client {
 	return c
 }
 
-func (c *client) send(t *testing.T, m map[string]any) {
-	t.Helper()
+func (c *client) send(tb testing.TB, m map[string]any) {
+	tb.Helper()
 
 	err := writeMessage(c.in, m)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 }
 
@@ -64,47 +64,51 @@ type reply struct {
 	Error  *rpcError       `json:"error"`
 }
 
-func (c *client) receive(t *testing.T) reply {
-	t.Helper()
+func (c *client) receive(tb testing.TB) reply {
+	tb.Helper()
 
 	header, err := c.out.ReadString('\n')
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	var length int
 
 	err = json.Unmarshal([]byte(header[len("Content-Length: "):len(header)-2]), &length)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	body := make([]byte, length+2)
 
 	_, err = io.ReadFull(c.out, body)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	var r reply
 
 	err = json.Unmarshal(body, &r)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 
 	return r
 }
 
-func (c *client) ask(t *testing.T, method string, params any) reply {
-	t.Helper()
+func (c *client) ask(tb testing.TB, method string, params any) reply {
+	tb.Helper()
 
 	c.lastID++
-	c.send(t, map[string]any{"id": c.lastID, "method": method, "params": params})
+	c.send(tb, map[string]any{"id": c.lastID, "method": method, "params": params})
 
-	r := c.receive(t)
+	r := c.receive(tb)
+	for r.Method == "textDocument/publishDiagnostics" { // comes when it will
+		r = c.receive(tb)
+	}
+
 	if r.ID != c.lastID {
-		t.Fatalf("reply to %d, want %d", r.ID, c.lastID)
+		tb.Fatalf("reply to %d, want %d", r.ID, c.lastID)
 	}
 
 	return r

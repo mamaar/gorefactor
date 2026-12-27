@@ -1,0 +1,358 @@
+package navigation
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"go/scanner"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	goanalysis "golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/analyzers"
+	"github.com/mamaar/gorefactor/pkg/analyzers/all"
+	modulerules "github.com/mamaar/gorefactor/pkg/analyzers/module"
+	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
+	"github.com/mamaar/gorefactor/pkg/types"
+)
+
+// Severity is how much a diagnostic matters, numbered as in the protocol.
+type Severity int
+
+const (
+	SeverityError   Severity = 1
+	SeverityWarning Severity = 2
+	SeverityHint    Severity = 4
+)
+
+// The sources of compiler errors. A finding's source is its analyzer's name.
+const (
+	SourceSyntax   = "syntax"
+	SourceCompiler = "compiler"
+)
+
+// Diagnostic is what is wrong at a place.
+type Diagnostic struct {
+	Location
+	Severity    Severity
+	Source      string
+	Message     string
+	Unnecessary bool // the code there can go
+}
+
+// PackageAnalyzers and ModuleAnalyzers are go vet's passes and gorefactor's own,
+// those that judge by a package and those that judge by the module. Passes that
+// use facts are left out: without those of dependencies they report what is not
+// there.
+var PackageAnalyzers, ModuleAnalyzers = func() (perPackage, moduleWide []*goanalysis.Analyzer) {
+	for _, a := range slices.Concat(all.Standard, all.Analyzers) {
+		switch {
+		case analyzers.UsesFacts(a):
+		case slices.Contains(a.Requires, modulerules.Analyzer):
+			moduleWide = append(moduleWide, a)
+		default:
+			perPackage = append(perPackage, a)
+		}
+	}
+
+	return perPackage, moduleWide
+}()
+
+// InModule reports whether dir belongs to the module at root, rather than to one
+// nested below it, whose requirements a workspace at root does not have.
+func InModule(root, dir string) bool {
+	return analysis.GoModFile(dir) == filepath.Join(root, "go.mod")
+}
+
+// CompileErrors returns why the package at dir of v does not compile: its
+// syntax errors, or else its type errors. A package that imports one with syntax
+// errors is not checked, as the compiler does not.
+func CompileErrors(ctx context.Context, v *analysis.View, dir string) ([]Diagnostic, error) {
+	found := syntaxErrors(v, dir, true)
+	if len(found) > 0 || importsBroken(v, dir) {
+		return found, nil
+	}
+
+	pkg := v.Workspace.Packages[dir]
+	if pkg == nil {
+		return nil, ctx.Err()
+	}
+
+	err := v.Parser.EnsureTypeCheckedInOrder(ctx, v.Workspace, []string{dir})
+	if err != nil {
+		return nil, err
+	}
+
+	fset := v.Workspace.FileSet
+
+	for _, e := range pkg.Errors {
+		if !e.Pos.IsValid() || strings.HasPrefix(e.Msg, "\t") {
+			continue // the latter continues the one before
+		}
+
+		at := fset.PositionFor(e.Pos, false)
+		d := Diagnostic{
+			Path: at.Filename, Offset: at.Offset, End: endAt(fset, fileOf(pkg, at.Filename), e.Pos),
+			Severity: SeverityError,
+			Source:   SourceCompiler,
+			Message:  e.Msg,
+		}
+		// go/types keeps its error codes to itself.
+		d.Unnecessary = strings.HasPrefix(e.Msg, "declared and not used") ||
+			strings.HasSuffix(e.Msg, " and not used") && strings.Contains(e.Msg, " imported ")
+		found = append(found, d)
+	}
+
+	sortDiagnostics(found)
+
+	return found, nil
+}
+
+// syntaxErrors returns those of the files of dir that v builds, test files
+// included only with tests.
+func syntaxErrors(v *analysis.View, dir string, tests bool) []Diagnostic {
+	var found []Diagnostic
+
+	for _, f := range v.Sources().Dir(dir) {
+		if f.Err == nil || !tests && strings.HasSuffix(f.Name, "_test.go") || !v.Config.MatchesFile(f) {
+			continue
+		}
+
+		list, ok := errors.AsType[scanner.ErrorList](f.Err)
+		if !ok {
+			continue // the file could not be read
+		}
+
+		// One per line, as the compiler has it: the rest mostly follow from the first.
+		list = slices.Clone(list)
+		list.RemoveMultiples()
+
+		for _, e := range list {
+			offset := min(e.Pos.Offset, len(f.Content))
+			found = append(found, Diagnostic{
+				Path: f.Path, Offset: offset, End: min(offset+1, len(f.Content)),
+				Severity: SeverityError,
+				Source:   SourceSyntax,
+				Message:  e.Msg,
+			})
+		}
+	}
+
+	return found
+}
+
+// importsBroken reports whether the package at dir imports, directly or not,
+// one with syntax errors.
+func importsBroken(v *analysis.View, dir string) bool {
+	imports := analysis.ImportGraph(v.Workspace).Production
+	seen := map[string]bool{dir: true}
+
+	var broken func(dir string) bool
+
+	broken = func(dir string) bool {
+		return slices.ContainsFunc(imports[dir], func(dep string) bool {
+			if seen[dep] {
+				return false
+			}
+
+			seen[dep] = true
+
+			return len(syntaxErrors(v, dep, false)) > 0 || broken(dep)
+		})
+	}
+
+	return broken(dir)
+}
+
+func fileOf(pkg *types.Package, path string) *ast.File {
+	name := filepath.Base(path)
+
+	for _, files := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
+		f := files[name]
+		if f != nil {
+			return f.AST
+		}
+	}
+
+	return nil
+}
+
+// endAt returns the offset at which what starts at pos in file ends: the
+// largest expression there, or else one byte on.
+func endAt(fset *token.FileSet, file *ast.File, pos token.Pos) int {
+	offset := fset.PositionFor(pos, false).Offset
+	if file == nil {
+		return offset
+	}
+
+	end := token.NoPos
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		e, ok := n.(ast.Expr)
+		if ok && e.Pos() == pos {
+			end = max(end, e.End())
+		}
+
+		return true
+	})
+
+	if !end.IsValid() {
+		return min(offset+1, fset.File(pos).Size())
+	}
+
+	return fset.PositionFor(end, false).Offset
+}
+
+// Findings returns what the analyzers of list report in the package at dir of
+// v. A package with syntax errors, or that imports one, is left alone. ctx is
+// looked at before each analyzer.
+func Findings(
+	ctx context.Context, v *analysis.View, dir string, list []*goanalysis.Analyzer, opts ...analyzers.Option,
+) ([]Diagnostic, error) {
+	pkg := v.Workspace.Packages[dir]
+	if pkg == nil || len(syntaxErrors(v, dir, true)) > 0 || importsBroken(v, dir) {
+		return nil, ctx.Err()
+	}
+
+	err := v.Parser.EnsureTypeCheckedInOrder(ctx, v.Workspace, []string{dir})
+	if err != nil {
+		return nil, err
+	}
+
+	var found []Diagnostic
+
+	fset := v.Workspace.FileSet
+
+	opts = append([]analyzers.Option{analyzers.WithShared(analyzers.NewShared())}, opts...)
+
+	for _, a := range list {
+		err := ctx.Err()
+		if err != nil {
+			return nil, err
+		}
+
+		result, err := analyzers.Run(v.Workspace, a, dir, opts...)
+		if err != nil {
+			return nil, err
+		}
+
+		severity := SeverityHint
+		if suppress.GroupOf(a) != "" {
+			severity = SeverityWarning
+		}
+
+		for _, finding := range result.Diagnostics {
+			at := fset.PositionFor(finding.Pos, false)
+
+			var end int
+			if finding.End.IsValid() {
+				end = fset.PositionFor(finding.End, false).Offset
+			} else {
+				end = endAt(fset, fileOf(pkg, at.Filename), finding.Pos)
+			}
+
+			found = append(found, Diagnostic{
+				Path: at.Filename, Offset: at.Offset, End: end,
+				Severity: severity,
+				Source:   a.Name,
+				Message:  finding.Message,
+			})
+		}
+	}
+
+	sortDiagnostics(found)
+
+	return found, nil
+}
+
+func sortDiagnostics(found []Diagnostic) {
+	slices.SortStableFunc(found, func(a, b Diagnostic) int {
+		if a.Path != b.Path {
+			return strings.Compare(a.Path, b.Path)
+		}
+
+		return a.Offset - b.Offset
+	})
+}
+
+// Package is the package of a file, as the build configuration that includes
+// the file sees it. It holds until the next change.
+type Package struct {
+	View *analysis.View
+	Dir  string
+}
+
+// PackageOf returns the package of the .go file at path, or false if no module
+// builds it.
+func (s *Snapshot) PackageOf(path string) (Package, bool, error) {
+	m := s.n.moduleOf(path)
+	if m == nil {
+		return Package{}, false, nil
+	}
+
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	holds := func(v *analysis.View) bool {
+		pkg := v.Workspace.Packages[dir]
+		return pkg != nil && (pkg.Files[name] != nil || pkg.TestFiles[name] != nil)
+	}
+
+	primary := m.set.Primary()
+	if holds(primary) {
+		return Package{primary, dir}, true, nil
+	}
+
+	views, err := m.set.Views()
+	if err != nil {
+		return Package{}, false, err
+	}
+
+	i := slices.IndexFunc(views, holds)
+	if i >= 0 {
+		return Package{views[i], dir}, true, nil
+	}
+
+	// A file whose package clause does not parse is in no package.
+	f := m.set.Sources().File(path)
+	if f != nil && f.Err != nil && primary.Config.MatchesFile(f) {
+		return Package{primary, dir}, true, nil
+	}
+
+	return Package{}, false, nil
+}
+
+// Reaches reports whether a change of the files in the directories of changed
+// can change what is found in p.
+func (s *Snapshot) Reaches(p Package, changed []string) bool {
+	imports := analysis.ImportGraph(p.View.Workspace).Union()
+	seen := make(map[string]bool)
+
+	var reaches func(dir string) bool
+
+	reaches = func(dir string) bool {
+		if seen[dir] {
+			return false
+		}
+
+		seen[dir] = true
+
+		return slices.Contains(changed, dir) || slices.ContainsFunc(imports[dir], reaches)
+	}
+
+	if reaches(p.Dir) {
+		return true
+	}
+
+	// Packages of other modules are not in the graph.
+	m := s.n.moduleOf(filepath.Join(p.Dir, "x.go"))
+	files := make([]string, len(changed))
+
+	for i, dir := range changed {
+		files[i] = filepath.Join(dir, "x.go")
+	}
+
+	return m != nil && s.n.dependsOn(m, files)
+}
