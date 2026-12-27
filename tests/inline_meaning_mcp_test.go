@@ -61,6 +61,7 @@ func TestInline_KeepsWhatTheProgramPrints(t *testing.T) {
 		{"value a generic call infers from", "type list []int\n\nfunc id[E any](x E) E { return x }\n\nfunc f(x list) list { return id(x) }", "s := []int{}\nfmt.Printf(\"%T\\n\", f(s))", "id(list(s))", "main.list"},
 		{"constant in a method of a generic type", "type T[E any] struct{}\n\nfunc id[E any](x E) E { return x }\n\nfunc (T[E]) m(x E) E { return id(x) }", "var l T[int64]\nfmt.Printf(\"%T\\n\", l.m(5))", "id(int64(5))", "int64"},
 		{"type argument given at the generic call", "func id[E any](x E) E { return x }\n\nfunc f(x int64) int64 { return id[int64](x) }", "fmt.Printf(\"%T\\n\", f(5))", "id[int64](5)", "int64"},
+		{"constant result a generic call infers from", "func id[E any](x E) E { return x }\n\nfunc f() int64 { return 1 }", "fmt.Printf(\"%T\\n\", id(f()))", "id(int64(1))", "int64"},
 		{"call inside another", "func f(x int) int { return x * 2 }", "a := 1\nfmt.Println(f(f(a) + 1))", "f(a*2 + 1)", "6"},
 		{"import the caller lacks", "func f(s string) string { return strings.ToUpper(s) }", "fmt.Println(f(\"x\"))", "strings.ToUpper(\"x\")", "X"},
 
