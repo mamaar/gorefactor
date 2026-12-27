@@ -28,7 +28,7 @@ func loops(n int, s []int, st state, p *int, m map[int]int, c count, length func
 	for i := count(0); i < c; i++ { // want `range over an integer`
 		use(i)
 	}
-	for i := 0; i < length(); i++ { // want `range over an integer`
+	for i := 0; i < length(); i++ {
 	}
 	for i := 0; i < st.n+*p; i++ { // want `range over an integer`
 		st.items = nil
@@ -193,5 +193,90 @@ func overwritten(n int) {
 	}
 	for j = 1; j < n; j++ {
 		use(j)
+	}
+}
+
+type queue struct {
+	n     int
+	items []int
+	byKey map[int]int
+}
+
+func (q *queue) Len() int { return len(q.items) }
+
+func (q *queue) Push(v int) { q.items = append(q.items, v); q.n++ }
+
+var width int
+
+// The body may change what the bound reads where no assignment shows it.
+func elsewhere(q *queue, v queue, m map[int]int, ch chan int, n int, s []int) {
+	for i := 0; i < q.Len(); i++ {
+		q.Push(i)
+	}
+	for i := 0; i < len(q.items); i++ {
+		q.Push(i)
+	}
+	for i := 0; i < q.n; i++ {
+		q.Push(i)
+	}
+	for i := 0; i < v.n; i++ {
+		v.Push(i)
+	}
+	p := &n
+	for i := 0; i < n; i++ {
+		*p = 0
+	}
+	for i := 0; i < len(m); i++ {
+		grow(&i)
+	}
+	for i := 0; i < len(m); i++ {
+		delete(m, i)
+	}
+	for i := 0; i < len(ch); i++ {
+	}
+	for i := 0; i < <-ch; i++ {
+	}
+	for i := 0; i < q.n; i++ {
+		use(<-ch)
+	}
+	for i := 0; i < width; i++ {
+		use(i)
+	}
+
+	k := 3
+	shrink := func() { k-- }
+	for i := 0; i < k; i++ {
+		shrink()
+	}
+
+	other := q
+	for i := 0; i < q.n; i++ {
+		other.n = 0
+	}
+
+	l := 3
+	func() {
+		for i := 0; i < l; i++ {
+			shrink()
+		}
+	}()
+}
+
+// Here nothing in the body can.
+func steady(q *queue, v queue, m map[int]int, n int, s []int) {
+	for i := 0; i < q.n; i++ { // want `range over an integer`
+		x := i
+		x++
+	}
+	for i := 0; i < len(m); i++ { // want `range over an integer`
+		_ = len(s) + i
+	}
+	for i := 0; i < v.n; i++ { // want `range over an integer`
+		use(i)
+	}
+	for i := 0; i < len(s)-int(int8(n)); i++ { // want `range over an integer`
+		use(i)
+	}
+	for i := 0; i < width; i++ { // want `range over an integer`
 	}
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/loopvar"
 )
 
-// Analyzer reports loops that count from 0 to a bound the body leaves alone,
+// Analyzer reports loops that count from 0 to a bound the body cannot change,
 // and loops over the length of a slice or array.
 var Analyzer = &analysis.Analyzer{
 	Name: "intrange",
@@ -33,7 +33,7 @@ func run(pass *analysis.Pass) (any, error) {
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch loop := n.(type) {
 				case *ast.ForStmt:
-					if counts(pass, loop) && !leavesValue(pass, decl, loop) {
+					if counts(pass, decl, loop) && !leavesValue(pass, decl, loop) {
 						pass.Reportf(loop.Pos(), "loop can range over an integer")
 					}
 				case *ast.RangeStmt:
@@ -49,7 +49,7 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 // counts reports whether loop visits 0 to bound-1 for a bound that stays the same.
-func counts(pass *analysis.Pass, loop *ast.ForStmt) bool {
+func counts(pass *analysis.Pass, decl ast.Decl, loop *ast.ForStmt) bool {
 	info := pass.TypesInfo
 
 	init, ok := loop.Init.(*ast.AssignStmt)
@@ -102,7 +102,7 @@ func counts(pass *analysis.Pass, loop *ast.ForStmt) bool {
 	read := places(info, bound)
 	read[place(info, i)] = true
 
-	return !writes(info, loop.Body, read)
+	return !writes(info, loop.Body, read) && steady(info, decl, loop, bound)
 }
 
 // belowMax reports whether v is a constant that kind can still add one to.
