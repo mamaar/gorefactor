@@ -81,8 +81,9 @@ configuration, or that of the file asked from if the host's leaves it out.
 ### Diagnostics
 
 Open documents get compiler errors (errors), the findings of the `go vet` passes (warnings) and those of
-gorefactor's analyzers (hints), pushed to a client that takes `publishDiagnostics` and answered to
-`textDocument/diagnostic`. Unused imports and variables are tagged as unnecessary, and `//nolint` is honoured.
+gorefactor's analyzers (hints), pushed to a client that takes `publishDiagnostics`. Only other clients are offered
+`textDocument/diagnostic`, as one that does both shows each twice. Unused imports and variables are tagged as
+unnecessary, and `//nolint` is honoured.
 
 - They are worked out 200 ms after the last change: compile errors of the changed packages first, then of the open
   files of packages that import them, then the analyzers. A further change cuts this short.

@@ -721,26 +721,29 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		s.encoding = utf8Encoding
 	}
 
-	return map[string]any{
-		"serverInfo": map[string]any{"name": "gorefactor-lsp"},
-		"capabilities": map[string]any{
-			"positionEncoding":        s.encoding,
-			"textDocumentSync":        map[string]any{"openClose": true, "change": fullSync, "save": true},
-			"diagnosticProvider":      map[string]any{"interFileDependencies": true, "workspaceDiagnostics": false},
-			"definitionProvider":      true,
-			"typeDefinitionProvider":  true,
-			"hoverProvider":           true,
-			"referencesProvider":      true,
-			"documentSymbolProvider":  true,
-			"implementationProvider":  true,
-			"callHierarchyProvider":   true,
-			"typeHierarchyProvider":   true,
-			"workspaceSymbolProvider": true,
-			"workspace": map[string]any{
-				"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
-			},
+	capabilities := map[string]any{
+		"positionEncoding":        s.encoding,
+		"textDocumentSync":        map[string]any{"openClose": true, "change": fullSync, "save": true},
+		"definitionProvider":      true,
+		"typeDefinitionProvider":  true,
+		"hoverProvider":           true,
+		"referencesProvider":      true,
+		"documentSymbolProvider":  true,
+		"implementationProvider":  true,
+		"callHierarchyProvider":   true,
+		"typeHierarchyProvider":   true,
+		"workspaceSymbolProvider": true,
+		"workspace": map[string]any{
+			"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
 		},
-	}, nil
+	}
+
+	// A client that takes pushes and pulls too shows each diagnostic twice.
+	if !s.publishes {
+		capabilities["diagnosticProvider"] = map[string]any{"interFileDependencies": true, "workspaceDiagnostics": false}
+	}
+
+	return map[string]any{"serverInfo": map[string]any{"name": "gorefactor-lsp"}, "capabilities": capabilities}, nil
 }
 
 // place is where a request points: a file and a byte offset into it.

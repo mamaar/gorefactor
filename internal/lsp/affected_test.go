@@ -173,3 +173,21 @@ func TestServe_ANewFileThatIsNotGoDoesNotEndAPull(t *testing.T) {
 		t.Errorf("reply %d: %v", r.ID, r.Error)
 	}
 }
+
+func TestServe_OffersPullsOnlyToAClientThatTakesNoPushes(t *testing.T) {
+	for name, pushes := range map[string]bool{"takes pushes": true, "takes none": false} {
+		textDocument := map[string]any{}
+		if pushes {
+			textDocument["publishDiagnostics"] = map[string]any{}
+		}
+
+		r := connect(t).ask(t, "initialize", map[string]any{"capabilities": map[string]any{"textDocument": textDocument}})
+
+		_, offered := result[struct {
+			Capabilities map[string]any `json:"capabilities"`
+		}](t, r).Capabilities["diagnosticProvider"]
+		if offered == pushes {
+			t.Errorf("%s: diagnosticProvider offered: %v", name, offered)
+		}
+	}
+}
