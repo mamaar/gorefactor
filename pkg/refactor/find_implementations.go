@@ -270,7 +270,7 @@ func (s *ifaceSurvey) subtypes(named *gotypes.Named, method string) []Related {
 
 		collect := func(cand *gotypes.Named) {
 			id := analysis.ObjectIDOf(cand.Obj())
-			if id == self || seen[id] || !typeImplements(cand, iface) {
+			if id == self || seen[id] || !TypeImplements(cand, iface) {
 				return
 			}
 
@@ -281,7 +281,7 @@ func (s *ifaceSurvey) subtypes(named *gotypes.Named, method string) []Related {
 
 			seen[id] = true
 
-			out = append(out, Related{Type: cand.Obj(), Member: member, PointerReceiver: !gotypes.Implements(cand, iface)})
+			out = append(out, Related{Type: cand.Obj(), Member: member, PointerReceiver: !implements(cand, iface)})
 		}
 		for _, impl := range s.impls {
 			collect(impl)
@@ -323,7 +323,7 @@ func (s *ifaceSurvey) supertypes(named *gotypes.Named, method string) []Related 
 	collect := func(view gotypes.Type, cands []ifaceCandidate, external bool) {
 		for _, cand := range cands {
 			id := analysis.ObjectIDOf(cand.named.Obj())
-			if id == self || seen[id] || cand.iface.NumMethods() == 0 || !typeImplements(view, cand.iface) {
+			if id == self || seen[id] || cand.iface.NumMethods() == 0 || !TypeImplements(view, cand.iface) {
 				continue
 			}
 
@@ -340,7 +340,7 @@ func (s *ifaceSurvey) supertypes(named *gotypes.Named, method string) []Related 
 
 			seen[id] = true
 
-			out = append(out, Related{Type: cand.named.Obj(), Member: member, PointerReceiver: !gotypes.Implements(view, cand.iface), External: external})
+			out = append(out, Related{Type: cand.named.Obj(), Member: member, PointerReceiver: !implements(view, cand.iface), External: external})
 		}
 	}
 	for _, view := range s.viewsOf(named) {

@@ -93,7 +93,7 @@ func (r *soleImplementationsRun) visit(v *analysis.View) {
 		}
 
 		use.addImplementations(c.iface, survey.impls)
-		use.external = use.external || slices.ContainsFunc(external, func(t *gotypes.Named) bool { return typeImplements(t, c.iface) })
+		use.external = use.external || slices.ContainsFunc(external, func(t *gotypes.Named) bool { return TypeImplements(t, c.iface) })
 		use.addMentions(idx, c.named.Obj())
 	}
 
@@ -153,9 +153,9 @@ func (u *interfaceUse) addImplementations(iface *gotypes.Interface, impls []*got
 			if hasMethodNames(t, iface) {
 				u.impls[key] = t.Obj().Name()
 			}
-		case gotypes.Implements(t, iface):
+		case implements(t, iface):
 			u.impls[key] = t.Obj().Name()
-		case typeImplements(t, iface):
+		case TypeImplements(t, iface):
 			u.impls[key] = "*" + t.Obj().Name()
 		}
 	}

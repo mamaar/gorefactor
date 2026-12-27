@@ -72,7 +72,7 @@ func stdMethodOf(name string, f *gotypes.Func) *stdMethod {
 		}
 
 		if slices.Contains([]string{"As", "Is", "Unwrap"}, name) &&
-			!typeImplements(sig.Recv().Type(), errorType.Underlying().(*gotypes.Interface)) {
+			!TypeImplements(sig.Recv().Type(), errorType.Underlying().(*gotypes.Interface)) {
 			return nil
 		}
 

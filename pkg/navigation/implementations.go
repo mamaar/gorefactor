@@ -317,7 +317,7 @@ func supertypes(v *analysis.View, named *gotypes.Named, method string) []refacto
 	builtin := gotypes.Universe.Lookup("error").Type()
 
 	iface := builtin.Underlying().(*gotypes.Interface)
-	if named != builtin && (gotypes.Implements(named, iface) || !gotypes.IsInterface(named) && gotypes.Implements(gotypes.NewPointer(named), iface)) {
+	if named != builtin && refactor.TypeImplements(named, iface) {
 		out = append(out, errorRelated(method))
 	}
 
