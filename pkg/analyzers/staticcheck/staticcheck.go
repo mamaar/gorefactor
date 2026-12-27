@@ -1,0 +1,119 @@
+// Package staticcheck holds checks that staticcheck numbers, written from their
+// documented behaviour, one analyzer for each number.
+package staticcheck
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/types/typeutil"
+)
+
+// Analyzers holds every check, each to run on its own.
+var Analyzers = []*analysis.Analyzer{
+	QF1001, QF1002, QF1003, QF1004, QF1006, QF1008, QF1011, QF1012,
+	S1002, S1017, S1029, S1034, S1038, S1039, S1040,
+	SA1019, SA4004, SA4006, SA6003, SA9003, SA9008,
+	ST1005, ST1012, ST1019, ST1023,
+}
+
+// newCheck returns an analyzer that shows visit every node of the package.
+func newCheck(name, doc string, visit func(*analysis.Pass, ast.Node)) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name: name,
+		Doc:  doc,
+		Run: func(pass *analysis.Pass) (any, error) {
+			for _, file := range pass.Files {
+				ast.Inspect(file, func(n ast.Node) bool {
+					if n != nil {
+						visit(pass, n)
+					}
+
+					return true
+				})
+			}
+
+			return nil, nil //nolint:nilnil // an analyzer without a result
+		},
+	}
+}
+
+// inFunctions shows visit the nodes inside the declared functions.
+func inFunctions(visit func(*analysis.Pass, ast.Node)) func(*analysis.Pass, ast.Node) {
+	return func(pass *analysis.Pass, n ast.Node) {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			return
+		}
+
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if n != nil {
+				visit(pass, n)
+			}
+
+			return true
+		})
+	}
+}
+
+// callee returns the full name of the function that call names, such as
+// "strings.Index" or "(*log.Logger).Fatal", else "".
+func callee(pass *analysis.Pass, call *ast.CallExpr) string {
+	fn, ok := typeutil.Callee(pass.TypesInfo, call).(*types.Func)
+	if !ok {
+		return ""
+	}
+
+	return fn.FullName()
+}
+
+func inTest(pass *analysis.Pass, pos token.Pos) bool {
+	return strings.HasSuffix(pass.Fset.PositionFor(pos, false).Filename, "_test.go")
+}
+
+// comparedWith returns the source of what e compares with ==, alone or in
+// alternatives joined by ||, if it is one expression that calls nothing.
+func comparedWith(e ast.Expr) (string, bool) {
+	b, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	if !ok {
+		return "", false
+	}
+
+	switch b.Op {
+	case token.LOR:
+		left, ok := comparedWith(b.X)
+		right, also := comparedWith(b.Y)
+
+		return left, ok && also && left == right
+	case token.EQL:
+		x := ast.Unparen(b.X)
+		if _, constant := x.(*ast.BasicLit); constant || !inert(x) || !inert(b.Y) {
+			return "", false
+		}
+
+		return types.ExprString(x), true
+	}
+
+	return "", false
+}
+
+// inert reports whether evaluating e calls and receives nothing.
+func inert(e ast.Expr) bool {
+	inert := true
+
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			inert = false
+		case *ast.UnaryExpr:
+			inert = inert && n.Op != token.ARROW
+		}
+
+		return inert
+	})
+
+	return inert
+}

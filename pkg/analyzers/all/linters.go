@@ -14,6 +14,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/mirror"
 	"github.com/mamaar/gorefactor/pkg/analyzers/misspell"
 	"github.com/mamaar/gorefactor/pkg/analyzers/predeclared"
+	"github.com/mamaar/gorefactor/pkg/analyzers/staticcheck"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 	"github.com/mamaar/gorefactor/pkg/analyzers/thelper"
 	"github.com/mamaar/gorefactor/pkg/analyzers/unconvert"
@@ -37,6 +38,7 @@ var Linters = slices.Concat(
 	suppress.Group("mirror", mirror.Analyzer),
 	suppress.Group("misspell", misspell.Analyzer),
 	suppress.Group("predeclared", predeclared.Analyzer),
+	suppress.Group("staticcheck", staticcheck.Analyzers...),
 	suppress.Group("thelper", thelper.Analyzer),
 	suppress.Group("unconvert", unconvert.Analyzer),
 	suppress.Group("unused", unused.Analyzer),
