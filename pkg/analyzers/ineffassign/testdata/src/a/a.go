@@ -1,5 +1,7 @@
 package a
 
+import "unsafe"
+
 import "os"
 
 func use(...any) {}
@@ -302,3 +304,16 @@ func closes(c bool) (r int) {
 	}
 	return 2
 }
+
+// Without its declaration x is not there to measure.
+func measured() (uintptr, int) {
+	x := compute()
+	var y [3]int = triple()
+	z := compute()
+	z = 2 // want `ineffectual assignment to z`
+	return unsafe.Sizeof(x) + unsafe.Sizeof(z), len(y)
+}
+
+func compute() int { return 1 }
+
+func triple() [3]int { return [3]int{} }

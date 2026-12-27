@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"reflect"
 
 	"golang.org/x/tools/go/analysis"
@@ -118,6 +119,8 @@ type function struct {
 	// later holds the expressions that the graph lists where they are not
 	// assigned: range keys and values, and what a select case receives into.
 	later map[ast.Expr]bool
+	// measured holds what constant expressions, unsafe.Sizeof for one, mention.
+	measured map[*types.Var]bool
 }
 
 func newFunction(pass *analysis.Pass, recv *ast.FieldList, typ *ast.FuncType, body *ast.BlockStmt,
@@ -129,6 +132,7 @@ func newFunction(pass *analysis.Pass, recv *ast.FieldList, typ *ast.FuncType, bo
 		events: make(map[*cfg.Block][]event),
 		later:  make(map[ast.Expr]bool),
 	}
+	f.measured = make(map[*types.Var]bool)
 
 	for _, fields := range []*ast.FieldList{recv, typ.Params, typ.Results} {
 		if fields == nil {
@@ -370,6 +374,8 @@ func (f *function) use(block *cfg.Block, n ast.Node) {
 	ast.Inspect(n, func(n ast.Node) bool {
 		// A constant expression, len of an array for one, reads nothing.
 		if e, ok := n.(ast.Expr); ok && f.info.Types[e].Value != nil {
+			f.measure(e)
+
 			return false
 		}
 
@@ -406,6 +412,35 @@ func (f *function) use(block *cfg.Block, n ast.Node) {
 	})
 }
 
+// measure notes the variables that the constant expression e mentions.
+func (f *function) measure(e ast.Expr) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if v, ok := f.info.Uses[id].(*types.Var); ok {
+				f.measured[v] = true
+			}
+		}
+
+		return true
+	})
+}
+
+// needed returns the measured variables that nothing reads, whose declarations
+// therefore cannot go.
+func (f *function) needed() map[*types.Var]bool {
+	needed := maps.Clone(f.measured)
+
+	for _, events := range f.events {
+		for _, e := range events {
+			if e.kind != write {
+				delete(needed, e.v)
+			}
+		}
+	}
+
+	return needed
+}
+
 func isArray(t types.Type) bool {
 	_, ok := t.Underlying().(*types.Array)
 
@@ -420,6 +455,7 @@ type position struct {
 // deadStores returns the writes that nothing reads.
 func (f *function) deadStores() []Store {
 	escaped := f.afterEscapes()
+	needed := f.needed()
 
 	var stores []Store
 
@@ -429,7 +465,7 @@ func (f *function) deadStores() []Store {
 		}
 
 		for i, e := range f.events[block] {
-			if e.name == nil || escaped[position{block, i}] {
+			if e.name == nil || escaped[position{block, i}] || needed[e.v] && f.info.Defs[e.name] != nil {
 				continue
 			}
 
