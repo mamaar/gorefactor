@@ -45,3 +45,11 @@ type x struct {
 
 // The other package's tags are tried in its own tests.
 var _ = json.Valid
+
+type omitted struct {
+	XMLName xml.Name `xml:"foo,omitempty"`
+}
+
+type anyName struct {
+	XMLName xml.Name `xml:",any"` // want `invalid XML tag`
+}

@@ -159,8 +159,8 @@ func xmlTag(field *ast.Field, tag string) string {
 	element := len(modes) == 0 || len(modes) == 1 && modes["any"]
 
 	switch {
-	case xmlName && options != "":
-		return "cannot use options on the XMLName field"
+	case xmlName && len(modes) > 0:
+		return "the XMLName field takes no such option"
 	case len(modes) > 1 && !anyAttr:
 		return "options that exclude each other"
 	case !element && !modes["attr"] && name != "":
