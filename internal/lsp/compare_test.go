@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ type comparison struct {
 var comparisons = []comparison{
 	{"textDocument/definition", locationAnswer},
 	{"textDocument/references", locationAnswer},
+	{"textDocument/hover", signatureAnswer},
+	{"textDocument/typeDefinition", locationAnswer},
 }
 
 // intended lists the differences from gopls that are on purpose.
@@ -43,10 +46,6 @@ var intended = []struct {
 			return d.method == "textDocument/definition" && strings.HasPrefix(d.identifier, `"`) &&
 				slices.EqualFunc(d.ours, d.theirs, func(a, b string) bool { return startLine(a) == startLine(b) })
 		},
-	},
-	{
-		"the name in a package clause is not answered for",
-		func(d disagreement) bool { return d.clause && len(d.ours) == 0 },
 	},
 	{
 		"uses in the standard library and dependencies are not listed",
@@ -66,6 +65,70 @@ var intended = []struct {
 				subset(extra, d.theirs) && subset(inModule(d.theirs), d.ours)
 		},
 	},
+	{
+		"gopls notes the size, size class and offset of types and fields",
+		rewritten(layout, ""),
+	},
+	{
+		"gopls notes the embedded type a promoted member is reached through",
+		rewritten(through, ""),
+	},
+	{
+		"gopls repeats the comment builtin.go has after iota and nil",
+		func(d disagreement) bool {
+			return (d.identifier == "iota" || d.identifier == "nil") && rewritten(trailing, "")(d)
+		},
+	},
+	{
+		"gopls shows the whole const group of true and false",
+		func(d disagreement) bool {
+			return d.method == "textDocument/hover" && (d.identifier == "true" || d.identifier == "false") &&
+				len(d.theirs) > 0 && d.theirs[0] == "const ("
+		},
+	},
+	{
+		"gopls writes int for the IntegerType that builtin.go declares",
+		func(d disagreement) bool {
+			return d.identifier == "make" && rewritten(variadicInt, "...IntegerType")(d)
+		},
+	},
+	{
+		"gopls writes the method of error as no Go declaration does",
+		rewritten(errorMethod, "(error) Error"),
+	},
+	{
+		"gopls adds the declaration of what an alias stands for",
+		func(d disagreement) bool {
+			return d.method == "textDocument/hover" && len(d.ours) == 1 && strings.Contains(d.ours[0], " = ") &&
+				len(d.theirs) > 1 && d.theirs[0] == d.ours[0]
+		},
+	},
+	{
+		"gopls drops the comments in a type of another module that belong to no field",
+		func(d disagreement) bool {
+			return d.method == "textDocument/hover" && subset(d.theirs, d.ours) &&
+				!slices.ContainsFunc(d.ours, func(l string) bool {
+					return !slices.Contains(d.theirs, l) && l != "" && !strings.HasPrefix(strings.TrimSpace(l), "//")
+				})
+		},
+	},
+}
+
+var (
+	layout      = regexp.MustCompile(` // size=[^\n]*`)
+	through     = regexp.MustCompile(` // through [^\n]*`)
+	trailing    = regexp.MustCompile(`\t// [^\n]*`)
+	variadicInt = regexp.MustCompile(`\.\.\.int\b`)
+	errorMethod = regexp.MustCompile(`\(error\)\.Error`)
+)
+
+// rewritten matches hovers that agree once what old matches in gopls's is
+// replaced by with.
+func rewritten(old *regexp.Regexp, with string) func(disagreement) bool {
+	return func(d disagreement) bool {
+		theirs := old.ReplaceAllString(strings.Join(d.theirs, "\n"), with)
+		return d.method == "textDocument/hover" && strings.Join(d.ours, "\n") == theirs
+	}
 }
 
 // startLine cuts a location down to its file and first line.
@@ -146,7 +209,7 @@ func TestCompareWithGopls(t *testing.T) {
 				}
 
 				failed++
-				if failed <= 40 {
+				if failed <= 40 || os.Getenv("COMPARE_ALL") != "" {
 					t.Errorf("%s %s\n  ours:  %v\n  gopls: %v", d.place, d.identifier, d.ours, d.theirs)
 				}
 			}
@@ -214,6 +277,23 @@ func locationAnswer(t *testing.T, root string, result json.RawMessage) []string 
 	slices.Sort(out)
 
 	return out
+}
+
+// signatureAnswer is the code a hover starts with, without the doc and links.
+func signatureAnswer(t *testing.T, _ string, result json.RawMessage) []string {
+	t.Helper()
+
+	var h hover
+
+	err := json.Unmarshal(result, &h)
+	if err != nil {
+		t.Fatalf("%v: %s", err, result)
+	}
+
+	_, code, _ := strings.Cut(h.Contents.Value, "```go\n")
+	code, _, _ = strings.Cut(code, "\n```")
+
+	return strings.Split(code, "\n")
 }
 
 type comparedPlace struct {
@@ -452,7 +532,9 @@ func (p *peer) initialize(t *testing.T, root string) {
 	r, ok := <-p.send("initialize", map[string]any{
 		"rootUri":          uriOf(root),
 		"workspaceFolders": []map[string]any{{"uri": uriOf(root), "name": "root"}},
-		"capabilities":     map[string]any{},
+		"capabilities": map[string]any{"textDocument": map[string]any{
+			"hover": map[string]any{"contentFormat": []string{"markdown"}},
+		}},
 	})
 	if !ok || r.Error != nil {
 		t.Fatalf("initialize: %+v", r.Error)

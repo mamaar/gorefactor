@@ -38,14 +38,18 @@ The types of dependencies come from the Go build cache. The first load after a G
 
 ## Language server
 
-`gorefactor-lsp` answers go to definition and find references over the Language Server Protocol on stdio, for editors
-and viewers.
+`gorefactor-lsp` answers go to definition, go to type definition, find references and hover over the Language Server
+Protocol on stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
   include its implementations. An interface declared outside the modules counts only in the method's own package.
 - Every module at and below the folder is loaded, each with its own dependencies, or else the one around it. A nested
   module is searched with the rest. Without a `go.mod` in any of these places little can be resolved.
+- Hover shows the declaration, a constant's value, the doc comment and, for exported symbols outside the modules, a
+  pkg.go.dev link; as Markdown if the client shows it, else as plain text.
+- The name in a package clause stands for the package: its definition is the clause that documents it, and its
+  references are all its clauses and the imports of it.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 
 It serves every workspace folder, and follows `workspace/didChangeWorkspaceFolders`. Without a folder it serves the
@@ -148,7 +152,7 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 
 | Tool | Description |
 |------|-------------|
-| `analyze_symbol` | Analyze a symbol's usage, references, and dependencies |
+| `analyze_symbol` | Analyze a symbol's doc comment, usage, references, and dependencies |
 | `find_implementations` | For an interface, the workspace types that implement it; for any other type, the interfaces it satisfies, from the workspace and from packages the workspace imports directly or whose interfaces its code mentions. Without `package` the type name must be declared in one package. Matched by go/types, with `pointer_receiver` set when only `*T` satisfies the interface; `method` reports the matching methods instead. Runs under every build configuration |
 | `analyze_dependencies` | Analyze package dependency structure |
 | `dependency_usage` | Count references to each go.mod module (with package and symbol breakdown, tests counted separately), to find dependencies with few call sites; `max_references` keeps the modules at or below N, and `0` lists unused direct requirements; `other_majors` / `multiple_majors` find modules used at several major versions. Merged across build configurations |

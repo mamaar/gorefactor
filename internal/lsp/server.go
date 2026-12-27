@@ -1,6 +1,7 @@
-// Package lsp serves go to definition and find references over the Language
-// Server Protocol. It answers for the text of open documents. Edits to other
-// files it learns from the client, or else by watching the folders.
+// Package lsp serves go to definition, type definition, find references and
+// hover over the Language Server Protocol. It answers for the text of open
+// documents. Edits to other files it learns from the client, or else by
+// watching the folders.
 package lsp
 
 import (
@@ -74,6 +75,7 @@ type server struct {
 	background sync.WaitGroup // watching, loading and asking the client
 
 	encoding encoding
+	markdown bool                  // the client shows Markdown in a hover
 	nav      *navigation.Navigator // set by initialize
 	shutdown bool
 
@@ -100,8 +102,10 @@ func (s *server) close() {
 type method func(s *server, ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error)
 
 var methods = map[string]method{
-	"textDocument/definition": (*server).definition,
-	"textDocument/references": (*server).references,
+	"textDocument/definition":     (*server).definition,
+	"textDocument/hover":          (*server).hover,
+	"textDocument/references":     (*server).references,
+	"textDocument/typeDefinition": (*server).typeDefinition,
 }
 
 // recovered runs f, and returns a panic in it as an error.
@@ -566,6 +570,11 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		RootURI          string            `json:"rootUri"`
 		WorkspaceFolders []workspaceFolder `json:"workspaceFolders"`
 		Capabilities     struct {
+			TextDocument struct {
+				Hover struct {
+					ContentFormat []string `json:"contentFormat"`
+				} `json:"hover"`
+			} `json:"textDocument"`
 			General struct {
 				PositionEncodings []encoding `json:"positionEncodings"`
 			} `json:"general"`
@@ -591,6 +600,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		folders = []workspaceFolder{{URI: p.RootURI}}
 	}
 
+	s.markdown = slices.Contains(p.Capabilities.TextDocument.Hover.ContentFormat, "markdown")
 	s.folders = folderPaths(folders)
 	s.nav = navigation.New(s.logger, s.folders...)
 	// The client's patterns are relative to its folders, so without any it watches nothing.
@@ -609,10 +619,12 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	return map[string]any{
 		"serverInfo": map[string]any{"name": "gorefactor-lsp"},
 		"capabilities": map[string]any{
-			"positionEncoding":   s.encoding,
-			"textDocumentSync":   map[string]any{"openClose": true, "change": fullSync},
-			"definitionProvider": true,
-			"referencesProvider": true,
+			"positionEncoding":       s.encoding,
+			"textDocumentSync":       map[string]any{"openClose": true, "change": fullSync},
+			"definitionProvider":     true,
+			"typeDefinitionProvider": true,
+			"hoverProvider":          true,
+			"referencesProvider":     true,
 			"workspace": map[string]any{
 				"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
 			},
@@ -648,6 +660,17 @@ type positionParams struct {
 }
 
 func (s *server) definition(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	return s.declarations(ctx, snap, params, (*navigation.Snapshot).Definition)
+}
+
+func (s *server) typeDefinition(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	return s.declarations(ctx, snap, params, (*navigation.Snapshot).TypeDefinition)
+}
+
+// lookup finds declarations from a place in a file.
+type lookup func(snap *navigation.Snapshot, ctx context.Context, path string, offset int) ([]navigation.Location, error)
+
+func (s *server) declarations(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage, find lookup) (any, error) {
 	var p positionParams
 
 	err := json.Unmarshal(params, &p)
@@ -660,7 +683,7 @@ func (s *server) definition(ctx context.Context, snap *navigation.Snapshot, para
 		return nil, err
 	}
 
-	found, err := snap.Definition(ctx, path, offset)
+	found, err := find(snap, ctx, path, offset)
 	if errors.Is(err, navigation.ErrNoIdentifier) {
 		return []location{}, nil
 	}
@@ -696,7 +719,7 @@ func (s *server) references(ctx context.Context, snap *navigation.Snapshot, para
 
 	found := refs.Uses
 	if p.Context.IncludeDeclaration {
-		found = slices.Concat([]navigation.Location{refs.Declaration}, refs.Uses)
+		found = slices.Concat(refs.Declarations, refs.Uses)
 	}
 
 	return s.locations(snap, found)

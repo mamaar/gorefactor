@@ -2,8 +2,11 @@ package mcp
 
 import (
 	"context"
+	"go/token"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mamaar/gorefactor/pkg/navigation"
 )
 
 type AnalyzeSymbolInput struct {
@@ -37,6 +40,7 @@ type SymbolInfo struct {
 	Column    int             `json:"column"`
 	Exported  bool            `json:"exported"`
 	Signature string          `json:"signature,omitempty"`
+	Doc       string          `json:"doc,omitempty"`
 	RefCount  int             `json:"reference_count"`
 	Refs      []ReferenceInfo `json:"references,omitempty"`
 	// UnverifiedRefs are places that name the symbol where a type error, such as
@@ -68,7 +72,7 @@ type ReferenceInfo struct {
 func registerAnalyzeSymbol(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "analyze_symbol",
-		Description: "Analyze a symbol: find its definition, properties, and all references across the workspace under every build configuration, so declarations and callers in files excluded by build constraints are found. When configurations declare it in more than one place, `declarations` lists each with the configurations that declare it; `build_configs` and `uncovered_files` appear as for the planning tools. Only package-level symbols are addressable; function-local constants, types and variables are not. The name of methods of several types is refused: use Type.Method. Places that name the symbol but that a type error, such as an import cycle, leaves unresolved are listed in `unverified_references` and not counted.",
+		Description: "Analyze a symbol: find its definition, doc comment (`doc`), properties, and all references across the workspace under every build configuration, so declarations and callers in files excluded by build constraints are found. When configurations declare it in more than one place, `declarations` lists each with the configurations that declare it; `build_configs` and `uncovered_files` appear as for the planning tools. Only package-level symbols are addressable; function-local constants, types and variables are not. The name of methods of several types is refused: use Type.Method. Places that name the symbol but that a type error, such as an import cycle, leaves unresolved are listed in `unverified_references` and not counted.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in AnalyzeSymbolInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -85,6 +89,10 @@ func registerAnalyzeSymbol(s *mcpsdk.Server, state *MCPServer) {
 
 		symbol := report.Symbol
 
+		// Any view reads the declaring file, also one its configuration leaves out.
+		at := token.Position{Filename: symbol.File, Line: symbol.Line, Column: symbol.Column}
+		declared, _ := navigation.DeclarationAt(state.GetEngine().WorkspaceSet().Primary(), at, symbol.Name)
+
 		info := SymbolInfo{
 			Name:      symbol.Name,
 			Kind:      symbol.Kind.String(),
@@ -94,6 +102,7 @@ func registerAnalyzeSymbol(s *mcpsdk.Server, state *MCPServer) {
 			Column:    symbol.Column,
 			Exported:  symbol.Exported,
 			Signature: symbol.Signature,
+			Doc:       declared.Doc,
 			RefCount:  len(report.References),
 		}
 		if len(report.Declarations) > 1 {

@@ -121,7 +121,7 @@ func (p *project) references(t *testing.T, name string) []string {
 		t.Fatal(err)
 	}
 
-	out := []string{p.show(t, refs.Declaration)}
+	out := []string{p.show(t, refs.Declarations[0])}
 	for _, l := range refs.Uses {
 		out = append(out, p.show(t, l))
 	}

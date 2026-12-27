@@ -37,12 +37,13 @@ type Location struct {
 	End    int
 }
 
-// References is where an object is declared and where it is used. Uses of a
+// References is where an object is declared and where it is used. Only a
+// package has more than one declaration: its clauses. Uses of a
 // method include those of the methods it stands for through an interface, for an
 // interface no module declares only in the method's own package.
 type References struct {
-	Declaration Location
-	Uses        []Location // by path and offset, only in the workspace
+	Declarations []Location
+	Uses         []Location // by path and offset, only in the workspace
 }
 
 // Navigator looks up identifiers in the modules at and below its folders. It
@@ -578,6 +579,10 @@ func (s *Snapshot) Definition(ctx context.Context, path string, offset int) ([]L
 	}
 	defer done()
 
+	if src.clauseAt(offset) {
+		return []Location{n.packageDefinition(src)}, nil
+	}
+
 	spec := src.importAt(offset)
 	if spec != nil {
 		return n.packageFiles(src, strings.Trim(spec.Path.Value, "`\""))
@@ -655,6 +660,10 @@ func (s *Snapshot) References(ctx context.Context, path string, offset int) (*Re
 	}
 	defer done()
 
+	if src.clauseAt(offset) {
+		return n.packageReferences(ctx, src)
+	}
+
 	obj, name, declared, err := src.declared(offset)
 	if err != nil {
 		return nil, err
@@ -665,7 +674,7 @@ func (s *Snapshot) References(ctx context.Context, path string, offset int) (*Re
 		target = obj.Pkg().Path()
 	}
 
-	refs := &References{Declaration: declared}
+	refs := &References{Declarations: []Location{declared}}
 	home := n.moduleOf(declared.Path)
 
 	views := make([]*analysis.View, len(n.modules))
@@ -727,12 +736,16 @@ func (s *Snapshot) References(ctx context.Context, path string, offset int) (*Re
 		}
 	}
 
-	slices.SortFunc(refs.Uses, func(a, b Location) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Offset, b.Offset))
-	})
+	sortLocations(refs.Uses)
 	refs.Uses = slices.Compact(refs.Uses)
 
 	return refs, nil
+}
+
+func sortLocations(locations []Location) {
+	slices.SortFunc(locations, func(a, b Location) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Offset, b.Offset))
+	})
 }
 
 // declared returns what References searches for at offset, its name and where

@@ -964,6 +964,8 @@ func (p *GoParser) checkExternalTestPackage(ws *types.Workspace, pkg *types.Pack
 	maps.Copy(pkg.TypesInfo.Defs, res.info.Defs)
 	maps.Copy(pkg.TypesInfo.Uses, res.info.Uses)
 	maps.Copy(pkg.TypesInfo.Types, res.info.Types)
+	maps.Copy(pkg.TypesInfo.Implicits, res.info.Implicits)
+	maps.Copy(pkg.TypesInfo.Instances, res.info.Instances)
 }
 
 // BindWorkspace attaches p to ws as ws's workspace importer, without going
