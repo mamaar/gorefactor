@@ -69,3 +69,19 @@ func TestRunnerAndStandardDriverAgreeOnFilesTheBuildLeavesOut(t *testing.T) {
 		}
 	}
 }
+
+// Run drops a test file with a type error, and with it what only that file uses.
+func TestRunnerKeepsUnusedSilentWhenATestFileIsDropped(t *testing.T) {
+	dir := writeModule(t, map[string]string{
+		"go.mod":         "module example.com/m\n\ngo 1.24\n",
+		"a/a.go":         "package a\n\nfunc helper() {}\n",
+		"a/fine_test.go": "package a\n",
+		"a/bad_test.go":  "package a\n\nfunc use() {\n\thelper()\n\tmissing()\n}\n",
+	})
+
+	for f := range runnerFindings(t, dir) {
+		if strings.Contains(f, "helper is unused") {
+			t.Error(f)
+		}
+	}
+}

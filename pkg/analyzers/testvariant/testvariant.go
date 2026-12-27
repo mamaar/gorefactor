@@ -8,33 +8,27 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"golang.org/x/tools/go/analysis"
 )
 
-// Pending reports whether pass covers a package without its in-package test
-// files. The standard driver analyzes it again with them, and only then is
-// everything that uses the package's declarations seen. It assumes tests are
+// Pending reports whether pass covers a package without all of its in-package
+// test files. The standard driver analyzes it again with them, and only then is
+// everything that uses the package's declarations seen; analyzers.Run drops
+// those with type errors for good. It assumes tests are
 // loaded, so analyzers that ask report nothing for such a package under
 // gorefactor-lint -test=false.
 func Pending(pass *analysis.Pass) bool {
-	dir := ""
-
-	for _, file := range pass.Files {
-		name := pass.Fset.File(file.FileStart).Name()
-		if strings.HasSuffix(name, "_test.go") {
-			return false
-		}
-
-		if dir == "" {
-			dir = filepath.Dir(name)
-		}
-	}
-
-	if dir == "" {
+	if len(pass.Files) == 0 {
 		return false
 	}
+
+	covered := make(map[string]bool, len(pass.Files))
+	for _, file := range pass.Files {
+		covered[pass.Fset.File(file.FileStart).Name()] = true
+	}
+
+	dir := filepath.Dir(pass.Fset.File(pass.Files[0].FileStart).Name())
 
 	tests, err := filepath.Glob(filepath.Join(dir, "[^_.]*_test.go"))
 	if err != nil {
@@ -44,7 +38,7 @@ func Pending(pass *analysis.Pass) bool {
 	return slices.ContainsFunc(tests, func(name string) bool {
 		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.PackageClauseOnly)
 
-		return err == nil && file.Name.Name == pass.Pkg.Name() && built(pass, name)
+		return err == nil && !covered[name] && file.Name.Name == pass.Pkg.Name() && built(pass, name)
 	})
 }
 
