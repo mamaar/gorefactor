@@ -3,6 +3,7 @@ package navigation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/scanner"
 	"go/token"
@@ -212,7 +213,8 @@ func endAt(fset *token.FileSet, file *ast.File, pos token.Pos) int {
 
 // Findings returns what the analyzers of list report in the package at dir of
 // v. A package with syntax errors, or that imports one, is left alone. ctx is
-// looked at before each analyzer.
+// looked at before each analyzer. What the others find is returned with the
+// joined errors of those that fail.
 func Findings(
 	ctx context.Context, v *analysis.View, dir string, list []*goanalysis.Analyzer, opts ...analyzers.Option,
 ) ([]Diagnostic, error) {
@@ -226,7 +228,10 @@ func Findings(
 		return nil, err
 	}
 
-	var found []Diagnostic
+	var (
+		found    []Diagnostic
+		failures []error
+	)
 
 	fset := v.Workspace.FileSet
 
@@ -240,7 +245,8 @@ func Findings(
 
 		result, err := analyzers.Run(v.Workspace, a, dir, opts...)
 		if err != nil {
-			return nil, err
+			failures = append(failures, fmt.Errorf("%s: %w", a.Name, err))
+			continue
 		}
 
 		severity := SeverityHint
@@ -269,7 +275,7 @@ func Findings(
 
 	sortDiagnostics(found)
 
-	return found, nil
+	return found, errors.Join(failures...)
 }
 
 func sortDiagnostics(found []Diagnostic) {

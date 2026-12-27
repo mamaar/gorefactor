@@ -44,7 +44,7 @@ func registerDiagnosticTools(s *mcpsdk.Server, state *MCPServer) {
 		Name: "diagnostics",
 		Description: "List what is wrong in the workspace or one `package`, by file and line: compiler errors under every build configuration, and under the default one the findings of the go vet passes (warning) and of gorefactor's analyzers (hint), as the language server shows them. " +
 			"A package with syntax errors gets those only, and what imports it nothing. unusedexport, unusedparam, singleimpliface and singleuserfunc are left out while anything does not compile. Modules nested below the root are not reported on: load one to check it. " +
-			"Passes that need facts about dependencies are left out: inline, lostcancel, nilness, printf, unusedwrite, newexpr. `//nolint` is honoured.",
+			"Passes that need facts about dependencies are left out: inline, lostcancel, nilness, printf, unusedwrite, newexpr. `//nolint` is honoured. An analyzer that fails is listed in failures, beside the findings of the rest.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in DiagnosticsInput) (*mcpsdk.CallToolResult, any, error) {
 		state.RLock()
 		defer state.RUnlock()
@@ -54,18 +54,23 @@ func registerDiagnosticTools(s *mcpsdk.Server, state *MCPServer) {
 			return errResult(err), nil, nil
 		}
 
-		found, err := diagnostics(ctx, state, ws, in.Package)
+		found, failures, err := diagnostics(ctx, state, ws, in.Package)
 		if err != nil {
 			return errResult(err), nil, nil
 		}
 
-		return textResult(map[string]any{"diagnostics": found, "total_count": len(found)}), nil, nil
+		out := map[string]any{"diagnostics": found, "total_count": len(found)}
+		if len(failures) > 0 {
+			out["failures"] = failures
+		}
+
+		return textResult(out), nil, nil
 	})
 }
 
 // diagnostics returns the diagnostics of the package pkg names, or of all, in
-// file order.
-func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg string) ([]DiagnosticFinding, error) {
+// file order, and the analyzers that failed.
+func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg string) ([]DiagnosticFinding, []string, error) {
 	dirs := slices.DeleteFunc(state.set.Sources().Dirs(), func(dir string) bool { return !navigation.InModule(ws.RootPath, dir) })
 
 	if pkg != "" {
@@ -75,7 +80,7 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 		}
 
 		if !slices.Contains(dirs, dir) {
-			return nil, fmt.Errorf("package %q is not in the workspace", pkg)
+			return nil, nil, fmt.Errorf("package %q is not in the workspace", pkg)
 		}
 
 		dirs = []string{dir}
@@ -119,7 +124,7 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 		return nil, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	list := navigation.PackageAnalyzers
@@ -131,10 +136,16 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 	// The module answers each question once, and the runs share what they can.
 	opts := []analyzers.Option{analyzers.WithModule(module.Of(state.GetEngine())), analyzers.WithShared(analyzers.NewShared())}
 
+	var failures []string
+
 	for _, dir := range dirs {
 		findings, err := navigation.Findings(ctx, state.set.Primary(), dir, list, opts...)
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+
 		if err != nil {
-			return nil, err
+			failures = append(failures, err.Error())
 		}
 
 		add(findings)
@@ -144,7 +155,7 @@ func diagnostics(ctx context.Context, state *MCPServer, ws *types.Workspace, pkg
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 	})
 
-	return found, nil
+	return found, failures, nil
 }
 
 // contentOf returns the text of the file at path as analyzed, or nil. Passes

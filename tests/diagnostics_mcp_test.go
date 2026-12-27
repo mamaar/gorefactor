@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/navigation"
 	"github.com/mamaar/gorefactor/tests/mcptest"
 )
 
@@ -93,4 +96,27 @@ func TestDiagnostics_ReportsFindingsAsTheFilesChange(t *testing.T) {
 	}
 
 	wantDiagnostics(t, diagnosticsOf(t, sess, dir, nil), "a/a.go:3 error compiler: \"os\" imported and not used")
+}
+
+func TestDiagnostics_ListsAFailingAnalyzerBesideWhatOthersFind(t *testing.T) {
+	list := navigation.PackageAnalyzers
+	panics := &analysis.Analyzer{Name: "panics", Doc: "panics", Run: func(*analysis.Pass) (any, error) { panic("boom") }}
+	navigation.PackageAnalyzers = slices.Concat([]*analysis.Analyzer{panics}, list)
+
+	t.Cleanup(func() { navigation.PackageAnalyzers = list })
+
+	dir := writeInlineWorkspace(t, map[string]string{
+		"go.mod": "module example.com/d\n\ngo 1.24\n",
+		"a/a.go": "package a\n\nfunc F() {\n\treturn\n\tprintln()\n}\n",
+	})
+
+	sess := mcptest.Dial(t.Context(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	out := callJSON(t, sess, "diagnostics", map[string]any{"package": "a"})
+
+	failures, _ := out["failures"].([]any)
+	if out["total_count"] == 0.0 || len(failures) != 1 || !strings.Contains(failures[0].(string), "boom") {
+		t.Errorf("diagnostics %v, failures %v", out["diagnostics"], failures)
+	}
 }

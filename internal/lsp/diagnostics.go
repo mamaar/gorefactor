@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -341,10 +342,12 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 	// One for the whole round, which ends with the text it is of.
 	shared := analyzers.WithShared(analyzers.NewShared())
 
-	return s.eachPackage(ctx, docs, func(pkg navigation.Package, of []*opened) error {
+	var failures []error
+
+	err = s.eachPackage(ctx, docs, func(pkg navigation.Package, of []*opened) error {
 		found, err := navigation.Findings(ctx, pkg.View, pkg.Dir, navigation.PackageAnalyzers, shared)
 		if err != nil {
-			return err
+			failures = append(failures, err)
 		}
 
 		for _, doc := range of {
@@ -356,6 +359,8 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 
 		return nil
 	})
+
+	return errors.Join(append(failures, err)...)
 }
 
 // eachPackage calls f with each package of docs and its documents, in the order
@@ -418,8 +423,12 @@ func (s *server) diagnostic(ctx context.Context, snap *navigation.Snapshot, para
 	}
 
 	findings, err := navigation.Findings(ctx, pkg.View, pkg.Dir, navigation.PackageAnalyzers)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	if err != nil {
-		return nil, err
+		s.logger.Error("the answer lacks the findings of failed analyzers", "file", path, "err", err)
 	}
 
 	found := slices.Concat(in(errs, path), in(findings, path), s.diagnosis.findingsOfModule(path, content))
@@ -473,10 +482,7 @@ func (s *server) checkModule(ctx context.Context, root string) error {
 
 	dirs := slices.DeleteFunc(engine.WorkspaceSet().Sources().Dirs(), func(dir string) bool { return !navigation.InModule(ws.RootPath, dir) })
 
-	found, err := moduleFindings(ctx, engine, dirs)
-	if err != nil {
-		return err
-	}
+	found, failures := moduleFindings(ctx, engine, dirs)
 
 	files := make(map[string]saved)
 
@@ -504,11 +510,12 @@ func (s *server) checkModule(ctx context.Context, root string) error {
 
 	signal(d.wake)
 
-	return nil
+	return failures
 }
 
 // moduleFindings returns what the module analyzers find in dirs, nothing if one
-// of them does not compile: uses go unseen there.
+// of them does not compile: uses go unseen there. The error joins those of the
+// analyzers that failed.
 func moduleFindings(ctx context.Context, engine *refactor.DefaultEngine, dirs []string) ([]navigation.Diagnostic, error) {
 	view := engine.WorkspaceSet().Primary()
 
@@ -521,16 +528,19 @@ func moduleFindings(ctx context.Context, engine *refactor.DefaultEngine, dirs []
 
 	opts := []analyzers.Option{analyzers.WithModule(module.Of(engine)), analyzers.WithShared(analyzers.NewShared())}
 
-	var found []navigation.Diagnostic
+	var (
+		found    []navigation.Diagnostic
+		failures []error
+	)
 
 	for _, dir := range dirs {
 		of, err := navigation.Findings(ctx, view, dir, navigation.ModuleAnalyzers, opts...)
 		if err != nil {
-			return nil, err
+			failures = append(failures, err)
 		}
 
 		found = append(found, of...)
 	}
 
-	return found, nil
+	return found, errors.Join(failures...)
 }
