@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -74,6 +75,10 @@ type GoParser struct {
 	// with them. It is only ever held for those short field accesses; a session
 	// may acquire mu while holding checkMu, never the reverse.
 	mu sync.Mutex
+
+	// merging holds the checked packages whose external tests the running
+	// session has yet to merge into their TypesInfo. Guarded by mu.
+	merging map[*types.Package]bool
 
 	// typeCheckHook, if set, is invoked once per package each time
 	// TypeCheckPackage actually performs a check (i.e. passes both the
@@ -420,10 +425,10 @@ func contains(slice []string, item string) bool {
 // the check on every single call.
 func (p *GoParser) EnsureTypeChecked(ws *types.Workspace, pkg *types.Package) {
 	p.mu.Lock()
-	checked := pkg.TypesChecked
+	ready := pkg.TypesChecked && !p.merging[pkg]
 	p.mu.Unlock()
 
-	if checked {
+	if ready {
 		return
 	}
 
@@ -437,6 +442,12 @@ func (p *GoParser) EnsureTypeChecked(ws *types.Workspace, pkg *types.Package) {
 // the packages in a cycle through test files. The order is fixed: ties go by
 // directory.
 func (p *GoParser) EnsureAllTypeChecked(ws *types.Workspace) {
+	_ = p.EnsureAllTypeCheckedContext(context.Background(), ws) // never ends
+}
+
+// EnsureAllTypeCheckedContext is EnsureAllTypeChecked, but checks no further
+// package once ctx ends, and returns its error.
+func (p *GoParser) EnsureAllTypeCheckedContext(ctx context.Context, ws *types.Workspace) error {
 	imports := ImportGraph(ws).Union()
 	seen := make(map[string]bool, len(ws.Packages))
 
@@ -453,12 +464,16 @@ func (p *GoParser) EnsureAllTypeChecked(ws *types.Workspace) {
 			visit(dep)
 		}
 
-		p.EnsureTypeChecked(ws, ws.Packages[dir])
+		if ctx.Err() == nil {
+			p.EnsureTypeChecked(ws, ws.Packages[dir])
+		}
 	}
 
 	for _, dir := range slices.Sorted(maps.Keys(ws.Packages)) {
 		visit(dir)
 	}
+
+	return ctx.Err()
 }
 
 // InvalidateTypeCheck drops semantic data keyed by a package's current AST.
@@ -643,6 +658,14 @@ func (p *GoParser) typeCheckLocked(ws *types.Workspace, pkg *types.Package) {
 	pkg.ProductionErrs = res.production
 	pkg.UnattributedTestErr = res.unattributed
 	pkg.TypesChecked = true
+
+	if len(external) > 0 {
+		if p.merging == nil {
+			p.merging = make(map[*types.Package]bool)
+		}
+
+		p.merging[pkg] = true
+	}
 	p.mu.Unlock()
 
 	// pkg's own combined (production + in-package test) check is complete.
@@ -681,6 +704,10 @@ func (p *GoParser) checkDeferredExternal(ws *types.Workspace) {
 		p.deferredExternal = p.deferredExternal[1:]
 
 		p.checkExternalTestPackage(ws, next.pkg, next.tests)
+
+		p.mu.Lock()
+		delete(p.merging, next.pkg)
+		p.mu.Unlock()
 	}
 }
 

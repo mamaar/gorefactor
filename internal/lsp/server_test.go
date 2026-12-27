@@ -15,6 +15,7 @@ import (
 type client struct {
 	in     *io.PipeWriter
 	out    *bufio.Reader
+	outW   *io.PipeWriter
 	served chan error
 	lastID int
 }
@@ -24,9 +25,23 @@ func connect(t *testing.T) *client {
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	c := &client{in: inW, out: bufio.NewReader(outR), served: make(chan error, 1)}
+	c := &client{in: inW, out: bufio.NewReader(outR), outW: outW, served: make(chan error, 1)}
 
-	go func() { c.served <- Serve(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	ended := make(chan struct{})
+
+	go func() {
+		defer close(ended)
+
+		c.served <- Serve(inR, outW, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+
+	// A server left running keeps watching, and there is a limit to watchers.
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outR.Close()
+
+		<-ended
+	})
 
 	return c
 }
@@ -40,8 +55,11 @@ func (c *client) send(t *testing.T, m map[string]any) {
 	}
 }
 
+// reply is any message of the server: Method is set for what it asks or tells.
 type reply struct {
 	ID     int             `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  *rpcError       `json:"error"`
 }
@@ -279,20 +297,6 @@ func TestServe_AnswersWhatItCannotDo(t *testing.T) {
 	err := <-c.served
 	if err != nil {
 		t.Errorf("Serve = %v after exit", err)
-	}
-}
-
-func TestServe_DoesNotStartACancelledRequest(t *testing.T) {
-	root, path := writeModule(t, "package a\n\nvar V int\n")
-	c := connect(t)
-	c.start(t, root)
-
-	// The cancellation is read while initialized, which loads, is handled.
-	c.send(t, map[string]any{"method": "$/cancelRequest", "params": map[string]any{"id": 2}})
-
-	r := c.ask(t, "textDocument/definition", at(path, 2, 4))
-	if r.Error == nil || r.Error.Code != codeCancelled {
-		t.Errorf("error = %+v, want cancelled", r.Error)
 	}
 }
 

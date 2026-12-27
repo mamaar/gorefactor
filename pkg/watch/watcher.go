@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,13 +15,13 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analysis"
 )
 
-// ChangeEvent represents a single filesystem change to a .go file.
+// ChangeEvent represents a single filesystem change to a .go or module file.
 type ChangeEvent struct {
 	Path string
 	Op   fsnotify.Op
 }
 
-// Watcher watches a workspace for .go file changes and emits debounced batches.
+// Watcher watches a workspace for .go and module file changes and emits debounced batches.
 type Watcher struct {
 	rootPath string
 	debounce time.Duration
@@ -28,8 +29,8 @@ type Watcher struct {
 	fsw      *fsnotify.Watcher
 }
 
-// NewWatcher creates a Watcher that recursively watches rootPath for .go file
-// changes. Hidden directories and vendor are skipped.
+// NewWatcher creates a Watcher that recursively watches rootPath for .go and
+// module file changes. Hidden directories and vendor are skipped.
 func NewWatcher(rootPath string, debounce time.Duration, logger *slog.Logger) (*Watcher, error) {
 	fsw, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -43,7 +44,7 @@ func NewWatcher(rootPath string, debounce time.Duration, logger *slog.Logger) (*
 		fsw:      fsw,
 	}
 
-	err = w.addDirs()
+	err = w.addTree(rootPath, func(string) {})
 	if err != nil {
 		_ = fsw.Close()
 		return nil, err
@@ -52,14 +53,16 @@ func NewWatcher(rootPath string, debounce time.Duration, logger *slog.Logger) (*
 	return w, nil
 }
 
-// addDirs walks rootPath and adds every directory the go tool does not ignore.
-func (w *Watcher) addDirs() error {
-	return filepath.WalkDir(w.rootPath, func(path string, d fs.DirEntry, err error) error {
+// addTree watches dir and every directory below it that the go tool does not
+// ignore, and calls found with each file in them.
+func (w *Watcher) addTree(dir string, found func(path string)) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("add dirs: %w", err)
 		}
 
 		if !d.IsDir() {
+			found(path)
 			return nil
 		}
 
@@ -71,7 +74,7 @@ func (w *Watcher) addDirs() error {
 	})
 }
 
-// Run is the main event loop. It reads fsnotify events, filters for .go files,
+// Run is the main event loop. It reads fsnotify events, filters them,
 // debounces rapid edits, and sends batched ChangeEvents to out.
 // It blocks until ctx is cancelled or an unrecoverable fsnotify error occurs.
 func (w *Watcher) Run(ctx context.Context, out chan<- []ChangeEvent) error {
@@ -95,9 +98,15 @@ func (w *Watcher) Run(ctx context.Context, out chan<- []ChangeEvent) error {
 
 				timer.Reset(w.debounce)
 			}
-			// When a new directory is created, start watching it.
+			// A new directory may hold files before it is watched.
 			if ev.Op&fsnotify.Create != 0 {
-				w.maybeAddDir(ev.Name)
+				w.addCreated(ev.Name, func(path string) {
+					if watched(path) {
+						pending[path] = fsnotify.Create
+
+						timer.Reset(w.debounce)
+					}
+				})
 			}
 
 		case err, ok := <-w.fsw.Errors:
@@ -133,23 +142,24 @@ func (w *Watcher) Close() error {
 	return w.fsw.Close()
 }
 
-// accept returns true if the event is for a .go file and carries a relevant op.
+// accept returns true if the event is for a watched file and carries a relevant op.
 func (w *Watcher) accept(ev fsnotify.Event) bool {
-	if !strings.HasSuffix(ev.Name, ".go") {
-		return false
-	}
-
-	return ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0
+	return watched(ev.Name) && ev.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0
 }
 
-// maybeAddDir adds path to the watch set if it is a directory.
-func (w *Watcher) maybeAddDir(path string) {
-	if analysis.InSkippedDir(w.rootPath, path) {
+func watched(path string) bool {
+	return strings.HasSuffix(path, ".go") || analysis.IsModuleFile(path)
+}
+
+// addCreated watches path if it is a new directory.
+func (w *Watcher) addCreated(path string, found func(path string)) {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() || analysis.InSkippedDir(w.rootPath, path) {
 		return
 	}
-	// Best effort — ignore errors for non-dirs, symlinks, etc.
-	err := w.fsw.Add(path)
+
+	err = w.addTree(path, found)
 	if err != nil {
-		w.logger.Debug("could not add to watch", "path", path, "err", err)
+		w.logger.Warn("could not add to watch", "path", path, "err", err)
 	}
 }

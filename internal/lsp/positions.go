@@ -93,7 +93,7 @@ func (e encoding) step(text []byte) (size, width int) {
 }
 
 // locations converts ranges of bytes to the client's terms, reading each file once.
-func (s *server) locations(ranges []navigation.Location) ([]location, error) {
+func (s *server) locations(snap *navigation.Snapshot, ranges []navigation.Location) ([]location, error) {
 	contents := make(map[string][]byte)
 	out := make([]location, 0, len(ranges))
 
@@ -102,7 +102,7 @@ func (s *server) locations(ranges []navigation.Location) ([]location, error) {
 		if !ok {
 			var err error
 
-			content, err = s.nav.ReadFile(r.Path)
+			content, err = snap.ReadFile(r.Path)
 			if err != nil {
 				return nil, fmt.Errorf("read a result: %w", err)
 			}

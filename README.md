@@ -48,9 +48,13 @@ and viewers.
   module is searched with the rest. Without a `go.mod` in any of these places little can be resolved.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 
-It answers for the text of open documents, saved or not. Edits to other files it sees only through
-`workspace/didChangeWatchedFiles`, which must name every file, also those of a folder that was removed: it does not ask
-the client to watch. Files that no package includes,
+It serves every workspace folder, and follows `workspace/didChangeWorkspaceFolders`. Without a folder it serves the
+module around the first file opened. Requests are answered concurrently, each for the text as it was when sent, and can
+be cancelled. A request sent after an edit waits for those still running to finish.
+
+It answers for the text of open documents, saved or not. For edits to other files it asks the client to watch `.go`,
+`go.mod`, `go.sum` and `go.work` files, or else watches the folders itself. A removed folder has to be reported file by
+file, and a folder moved out of the workspace goes unnoticed. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
 

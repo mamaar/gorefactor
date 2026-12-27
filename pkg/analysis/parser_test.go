@@ -1898,3 +1898,46 @@ func TestTypeCheck_ExternalTestsOfADependencyWaitForTheCheckThatReachedIt(t *tes
 		}
 	}
 }
+
+// A package's external tests are merged into its type information after its
+// own check, so it is not ready before they are.
+func TestEnsureTypeChecked_WaitsForTheExternalTestsOfAPackageBeingChecked(t *testing.T) {
+	root := writeWorkspace(t, map[string]string{
+		"p/p.go":      "package p\n\nfunc F() {}\n",
+		"p/x_test.go": "package p_test\n\nimport \"testmod/p\"\n\nvar _ = p.F\n",
+	})
+
+	p, ws := loadWithConfig(t, root, NewBuildConfig("linux", "amd64", false))
+	pkg := ws.Packages[filepath.Join(root, "p")]
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	passes := 0
+	p.checkPassHook = func(*types.Package) {
+		passes++
+		if passes == 2 { // the external test package
+			close(reached)
+			<-release
+		}
+	}
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() { p.EnsureTypeChecked(ws, pkg) })
+	<-reached
+
+	second := make(chan struct{})
+
+	wg.Go(func() {
+		p.EnsureTypeChecked(ws, pkg)
+		close(second)
+	})
+
+	select {
+	case <-second:
+		t.Error("returned before the external tests were merged")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+	wg.Wait()
+}

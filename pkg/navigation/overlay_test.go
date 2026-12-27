@@ -80,14 +80,14 @@ func TestEdit_ReachesTheModulesThatDependOnTheFile(t *testing.T) {
 func TestClose_OfUnchangedTextReloadsNothing(t *testing.T) {
 	p := load(t, map[string]string{"go.mod": mod, "a/a.go": "package a\n\nimport \"errors\"\n\nvar _ = errors.‸New\n"})
 
-	found, err := p.nav.Definition(filepath.Join(p.root, "a/a.go"), p.cursors["a/a.go"])
+	found, err := p.definitionAt(filepath.Join(p.root, "a/a.go"), p.cursors["a/a.go"])
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	loaded := p.nav.modules[0]
 
-	content, err := p.nav.ReadFile(found[0].Path)
+	content, err := p.readFile(found[0].Path)
 	if err != nil {
 		t.Fatal(err)
 	}

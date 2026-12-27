@@ -6,6 +6,7 @@ package navigation
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -41,17 +43,31 @@ type References struct {
 	Uses        []Location // by path and offset, only in the workspace
 }
 
-// Navigator looks up identifiers in the modules at and below a folder. It is
-// not safe for concurrent use.
+// Navigator looks up identifiers in the modules at and below its folders. It
+// is safe for concurrent use.
 type Navigator struct {
-	root    string
-	logger  *slog.Logger
+	// Loading, if set before first use, is called before modules are loaded
+	// again, and what it returns once they are.
+	Loading func() (done func())
+
+	logger *slog.Logger
+
+	// mu guards what follows. Snapshots hold it for reading, what changes the
+	// text or the modules for writing.
+	mu      sync.RWMutex
+	folders []string
 	stale   bool      // modules must be loaded again before they are used
 	modules []*module // a nested module before the one around it
-	goroot  string    // set on first use
 
 	open   analysis.Overlay // unsaved text of files
 	edited []string         // files whose text in open the modules lack
+
+	// depMu is held by a lookup from a file outside the workspace: only one such
+	// package has its function bodies checked at a time.
+	depMu sync.Mutex
+
+	gorootMu sync.Mutex
+	goroot   string // set on first use
 }
 
 type module struct {
@@ -60,11 +76,27 @@ type module struct {
 	updater *watch.WorkspaceUpdater
 }
 
-// New returns a navigator of the modules at and below root, an absolute path,
-// or of the module around it when there are none. They are loaded by the first
-// call that needs them, and by the next one if that fails.
-func New(root string, logger *slog.Logger) *Navigator {
-	return &Navigator{root: filepath.Clean(root), logger: logger, stale: true, open: make(analysis.Overlay)}
+// New returns a navigator of the modules at and below folders, absolute paths,
+// or of the module around one when there are none in it. They are loaded by the
+// first lookup, and by the next one if that fails.
+func New(logger *slog.Logger, folders ...string) *Navigator {
+	n := &Navigator{logger: logger, open: make(analysis.Overlay)}
+	n.SetFolders(folders...)
+
+	return n
+}
+
+// SetFolders replaces the folders whose modules are searched.
+func (n *Navigator) SetFolders(folders ...string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.folders = nil
+	for _, f := range folders {
+		n.folders = append(n.folders, filepath.Clean(f))
+	}
+
+	n.stale = true
 }
 
 // Edit makes content, which may not be saved, the text of the .go file at path
@@ -74,7 +106,10 @@ func (n *Navigator) Edit(path string, content []byte) {
 		return
 	}
 
-	before, err := n.ReadFile(path)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	before, err := n.open.ReadFile(path)
 	n.open[path] = content
 
 	if err != nil || !bytes.Equal(before, content) {
@@ -84,6 +119,9 @@ func (n *Navigator) Edit(path string, content []byte) {
 
 // Close makes the text of the file at path what is on disk again.
 func (n *Navigator) Close(path string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
 	text, ok := n.open[path]
 	if !ok {
 		return
@@ -91,17 +129,50 @@ func (n *Navigator) Close(path string) {
 
 	delete(n.open, path)
 
-	saved, err := n.ReadFile(path)
+	saved, err := n.open.ReadFile(path)
 	if err != nil || !bytes.Equal(saved, text) {
 		n.edited = append(n.edited, path)
 	}
 }
 
+// Snapshot is a navigator held up to date and unchanged: whatever would change
+// it waits until Release.
+type Snapshot struct{ n *Navigator }
+
+// Snapshot returns n with every change made so far taken in. A goroutine must
+// not take a second one before releasing the first.
+func (n *Navigator) Snapshot() (*Snapshot, error) {
+	for {
+		n.mu.RLock()
+
+		if !n.stale && len(n.edited) == 0 {
+			return &Snapshot{n}, nil
+		}
+
+		n.mu.RUnlock()
+
+		err := n.update()
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// Release ends the use of s, from any goroutine.
+func (s *Snapshot) Release() { s.n.mu.RUnlock() }
+
 // ReadFile returns the text of the file at path that lookups answer for.
-func (n *Navigator) ReadFile(path string) ([]byte, error) { return n.open.ReadFile(path) }
+func (s *Snapshot) ReadFile(path string) ([]byte, error) { return s.n.open.ReadFile(path) }
+
+func (n *Navigator) update() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.refresh()
+}
 
 // refresh brings the modules up to date with disk, if they are stale, and with
-// the edited files.
+// the edited files. n.mu must be held for writing.
 func (n *Navigator) refresh() error {
 	edited := slices.Compact(slices.Sorted(slices.Values(n.edited)))
 	n.edited = nil
@@ -111,10 +182,12 @@ func (n *Navigator) refresh() error {
 	}
 
 	if !n.stale {
-		return n.Changed(edited)
+		return n.changed(edited)
 	}
 
-	dirs, err := moduleDirs(n.root)
+	defer n.loading()()
+
+	dirs, err := moduleDirs(n.folders)
 	if err != nil {
 		return err
 	}
@@ -135,6 +208,14 @@ func (n *Navigator) refresh() error {
 	return nil
 }
 
+func (n *Navigator) loading() (done func()) {
+	if n.Loading == nil {
+		return func() {}
+	}
+
+	return n.Loading()
+}
+
 func (n *Navigator) load(dir string) (*module, error) {
 	set, err := analysis.LoadNavigationSet(dir, analysis.DefaultBuildConfig(), n.open, n.logger)
 	if err != nil {
@@ -144,34 +225,43 @@ func (n *Navigator) load(dir string) (*module, error) {
 	return &module{dir: dir, set: set, updater: watch.NewUpdater(set, n.logger)}, nil
 }
 
-// moduleDirs returns the folders at and below root that hold a go.mod,
-// longest path first. When none does it is the closest one above, or else root.
-func moduleDirs(root string) ([]string, error) {
-	dirs, err := analysis.ModuleDirs(root)
-	if err != nil {
-		return nil, fmt.Errorf("module dirs: %w", err)
+// moduleDirs returns the folders at and below each of folders that hold a
+// go.mod, longest path first. For one without any it is the closest one above,
+// or else the folder itself.
+func moduleDirs(folders []string) ([]string, error) {
+	var out []string
+
+	for _, folder := range folders {
+		dirs, err := analysis.ModuleDirs(folder)
+		if err != nil {
+			return nil, fmt.Errorf("module dirs: %w", err)
+		}
+
+		if len(dirs) == 0 {
+			dirs = []string{folder}
+
+			above := analysis.GoModFile(folder)
+			if above != "" {
+				dirs = []string{filepath.Dir(above)}
+			}
+		}
+
+		out = append(out, dirs...)
 	}
 
-	if len(dirs) > 0 {
-		slices.SortFunc(dirs, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
-		return dirs, nil
-	}
+	slices.SortFunc(out, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b)) })
 
-	above := analysis.GoModFile(root)
-	if above != "" {
-		return []string{filepath.Dir(above)}, nil
-	}
-
-	return []string{root}, nil
+	return slices.Compact(out), nil
 }
 
 // Prepare loads the modules and checks the packages they depend on, which the
 // first lookup otherwise waits for.
 func (n *Navigator) Prepare() error {
-	err := n.refresh()
+	s, err := n.Snapshot()
 	if err != nil {
 		return err
 	}
+	defer s.Release()
 
 	for _, m := range n.modules {
 		m.set.Primary().WarmExternals()
@@ -182,14 +272,25 @@ func (n *Navigator) Prepare() error {
 
 // Changed takes in files that were created, edited or removed on disk.
 func (n *Navigator) Changed(paths []string) error {
-	if n.stale || slices.ContainsFunc(paths, isModuleFile) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.changed(paths)
+}
+
+func (n *Navigator) changed(paths []string) error {
+	if n.stale || slices.ContainsFunc(paths, analysis.IsModuleFile) {
 		n.stale = true
 		return n.refresh()
 	}
 
 	for i, m := range n.modules {
 		if n.dependsOn(m, paths) {
+			done := n.loading()
 			fresh, err := n.load(m.dir)
+
+			done()
+
 			if err != nil {
 				n.stale = true
 				return err
@@ -238,15 +339,6 @@ func (n *Navigator) dependsOn(m *module, paths []string) bool {
 	return false
 }
 
-func isModuleFile(path string) bool {
-	switch filepath.Base(path) {
-	case "go.mod", "go.sum", "go.work", "go.work.sum":
-		return true
-	}
-
-	return false
-}
-
 // moduleOf returns the innermost module path lies in, or nil.
 func (n *Navigator) moduleOf(path string) *module {
 	for _, m := range n.modules {
@@ -269,13 +361,42 @@ type source struct {
 }
 
 // source returns the file at path as the host's build configuration sees it,
-// or the first other one that includes it.
-func (n *Navigator) source(path string) (*source, error) {
-	err := n.refresh()
+// or the first other one that includes it. The caller calls done once it no
+// longer reads the file.
+func (n *Navigator) source(ctx context.Context, path string) (src *source, done func(), err error) {
+	err = ctx.Err()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	src, err = n.ownSource(ctx, path)
+	if err != nil || src != nil {
+		return src, func() {}, err
+	}
+
+	n.depMu.Lock()
+
+	defer func() {
+		if done == nil {
+			n.depMu.Unlock()
+		}
+	}()
+
+	err = ctx.Err()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	src = n.dependencySource(path)
+	if src == nil {
+		return nil, nil, fmt.Errorf("no package includes %s", path)
+	}
+
+	return src, n.depMu.Unlock, nil
+}
+
+// ownSource returns the file at path in a workspace, or nil.
+func (n *Navigator) ownSource(ctx context.Context, path string) (*source, error) {
 	m := n.moduleOf(path)
 	if m != nil {
 		src := workspaceSource(m.set.Primary(), path)
@@ -289,6 +410,11 @@ func (n *Navigator) source(path string) (*source, error) {
 		}
 
 		for _, v := range views {
+			err := ctx.Err()
+			if err != nil {
+				return nil, err
+			}
+
 			src := workspaceSource(v, path)
 			if src != nil {
 				return src, nil
@@ -296,6 +422,12 @@ func (n *Navigator) source(path string) (*source, error) {
 		}
 	}
 
+	return nil, nil //nolint:nilnil // not a workspace file
+}
+
+// dependencySource returns the file at path in a package outside the
+// workspaces, or nil. n.depMu must be held.
+func (n *Navigator) dependencySource(path string) *source {
 	for _, m := range n.modules {
 		v := m.set.Primary()
 
@@ -306,11 +438,11 @@ func (n *Navigator) source(path string) (*source, error) {
 
 		files, info := dep.Inspect()
 		if files[path] != nil {
-			return &source{view: v, dep: dep, fset: v.Workspace.FileSet, file: files[path], info: info, pkg: dep.Path()}, nil
+			return &source{view: v, dep: dep, fset: v.Workspace.FileSet, file: files[path], info: info, pkg: dep.Path()}
 		}
 	}
 
-	return nil, fmt.Errorf("no package includes %s", path)
+	return nil
 }
 
 func workspaceSource(v *analysis.View, path string) *source {
@@ -360,11 +492,14 @@ func (s *source) identAt(offset int) (*ast.Ident, error) {
 // Definition returns where the identifier at offset of the file at path is
 // declared, or the files of the package whose import path is there. It is
 // ErrNoIdentifier when neither is there or the identifier was not resolved.
-func (n *Navigator) Definition(path string, offset int) ([]Location, error) {
-	src, err := n.source(path)
+func (s *Snapshot) Definition(ctx context.Context, path string, offset int) ([]Location, error) {
+	n := s.n
+
+	src, done, err := n.source(ctx, path)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 
 	spec := src.importAt(offset)
 	if spec != nil {
@@ -434,11 +569,14 @@ func (s *source) typeSwitchVar(id *ast.Ident) (Location, error) {
 // offset of the file at path denotes, a field rather than its type where it
 // is both. At an import path that is the package's name in the file. It is
 // ErrNoIdentifier when there is none or it was not resolved.
-func (n *Navigator) References(path string, offset int) (*References, error) {
-	src, err := n.source(path)
+func (s *Snapshot) References(ctx context.Context, path string, offset int) (*References, error) {
+	n := s.n
+
+	src, done, err := n.source(ctx, path)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 
 	obj, name, declared, err := src.declared(offset)
 	if err != nil {
@@ -468,7 +606,11 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 	viaError := false // the method also stands for the Error of the language's error
 
 	for _, v := range views {
-		found, isError := corresponding(v, src, obj, target)
+		found, isError, err := corresponding(ctx, v, src, obj, target)
+		if err != nil {
+			return nil, err
+		}
+
 		viaError = viaError || isError
 
 		for _, d := range found {
@@ -481,7 +623,7 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 	}
 
 	for i, m := range n.modules {
-		uses, err := usesIn(views[i], searched)
+		uses, err := usesIn(ctx, views[i], searched)
 		if err != nil {
 			return nil, err
 		}
@@ -496,7 +638,7 @@ func (n *Navigator) References(path string, offset int) (*References, error) {
 			refs.Uses = append(refs.Uses, errorCallsIn(views[i], filepath.Dir(declared.Path))...)
 		}
 
-		uses, err = usesIn(views[i], outside)
+		uses, err = usesIn(ctx, views[i], outside)
 		if err != nil {
 			return nil, err
 		}
@@ -569,15 +711,15 @@ func (n *Navigator) declares(pkgPath string) bool {
 // corresponding returns the methods v knows that obj, found in src and
 // declared in pkgPath, stands for if it is a method. isError reports that one is
 // the language's error.Error, which has no declaration to search for.
-func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath string) (out []analysis.Declaration, isError bool) {
+func corresponding(ctx context.Context, v *analysis.View, src *source, obj gotypes.Object, pkgPath string) (out []analysis.Declaration, isError bool, err error) {
 	method, ok := obj.(*gotypes.Func)
 	if !ok || method.Signature().Recv() == nil {
-		return nil, false
+		return nil, false, nil
 	}
 
 	pkg := v.TypesPackage(pkgPath)
 	if pkg == nil {
-		return nil, false
+		return nil, false, nil
 	}
 
 	if src.view != v || src.dep != nil {
@@ -585,10 +727,13 @@ func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath st
 	}
 
 	if method == nil {
-		return nil, false
+		return nil, false, nil
 	}
 
-	checkAll(v)
+	err = checkAll(ctx, v)
+	if err != nil {
+		return nil, false, err
+	}
 
 	for _, m := range refactor.CorrespondingMethods(v.Workspace, method) {
 		if m.Pkg() == nil {
@@ -600,7 +745,7 @@ func corresponding(v *analysis.View, src *source, obj gotypes.Object, pkgPath st
 		out = append(out, analysis.Declaration{Name: m.Name(), Path: f.Name(), Offset: f.Offset(m.Pos()), PkgPath: m.Pkg().Path()})
 	}
 
-	return out, isError
+	return out, isError, nil
 }
 
 // errorCallsIn returns the uses of the language's error.Error in the package at dir.
@@ -626,18 +771,21 @@ func errorCallsIn(v *analysis.View, dir string) []Location {
 	return out
 }
 
-func checkAll(v *analysis.View) {
-	v.Parser.EnsureAllTypeChecked(v.Workspace)
+func checkAll(ctx context.Context, v *analysis.View) error {
+	return v.Parser.EnsureAllTypeCheckedContext(ctx, v.Workspace)
 }
 
 // usesIn returns the uses in v's workspace of what is declared at declarations.
-func usesIn(v *analysis.View, declarations []analysis.Declaration) ([]Location, error) {
+func usesIn(ctx context.Context, v *analysis.View, declarations []analysis.Declaration) ([]Location, error) {
 	known := slices.ContainsFunc(declarations, func(d analysis.Declaration) bool { return v.TypesPackage(d.PkgPath) != nil })
 	if !known {
 		return nil, nil
 	}
 
-	checkAll(v)
+	err := checkAll(ctx, v)
+	if err != nil {
+		return nil, err
+	}
 
 	idx, err := v.ReferenceIndex()
 	if err != nil {

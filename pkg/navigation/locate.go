@@ -44,7 +44,7 @@ func (n *Navigator) packageFiles(src *source, path string) ([]Location, error) {
 	var out []Location
 
 	for _, name := range files {
-		content, err := n.ReadFile(name)
+		content, err := n.open.ReadFile(name)
 		if err != nil {
 			continue
 		}
@@ -174,9 +174,14 @@ func declaredNames(decl ast.Decl, methods bool) []*ast.Ident {
 // standardFile returns the path of a standard library file of the toolchain
 // the root selects.
 func (n *Navigator) standardFile(name string) (string, error) {
+	n.gorootMu.Lock()
+	defer n.gorootMu.Unlock()
+
 	if n.goroot == "" {
 		cmd := exec.Command("go", "env", "GOROOT")
-		cmd.Dir = n.root
+		if len(n.folders) > 0 {
+			cmd.Dir = n.folders[0]
+		}
 
 		out, err := cmd.Output()
 		if err != nil {

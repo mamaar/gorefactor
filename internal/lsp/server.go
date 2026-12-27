@@ -1,149 +1,192 @@
 // Package lsp serves go to definition and find references over the Language
-// Server Protocol. It answers for the text of open documents, and learns of
-// edits to other files from workspace/didChangeWatchedFiles.
+// Server Protocol. It answers for the text of open documents. Edits to other
+// files it learns from the client, or else by watching the folders.
 package lsp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
+	"time"
 
+	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
+	"github.com/mamaar/gorefactor/pkg/watch"
 )
 
-// Serve answers the client on in and out until it sends exit or closes in.
-func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
-	s := &server{out: out, logger: logger, encoding: utf16Encoding, cancelled: make(map[string]bool)}
-	queue := make(chan message, 64)
-	done := make(chan struct{})
+// queued bounds the messages read ahead. A client that sends more while an
+// edit waits for running lookups also waits for its cancellations to be seen.
+const queued = 1024
 
-	defer close(done)
+// Serve answers the client on in and out until it sends exit or closes in.
+// Requests are answered concurrently, each for the text as it was when sent.
+func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
+	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}}
+	queue := make(chan message, queued)
+
+	defer s.close()
 
 	var readErr error
 
 	go func() {
 		defer close(queue)
 
-		readErr = s.read(bufio.NewReader(in), queue, done)
+		readErr = s.read(bufio.NewReader(in), queue)
 	}()
 
-	for m := range queue {
-		if m.Method == "exit" && !s.shutdown {
-			return errors.New("exit without shutdown")
-		}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return context.Cause(s.ctx)
+		case m, ok := <-queue:
+			switch {
+			case !ok:
+				s.requests.Wait()
+				return readErr
+			case m.Method == "exit" && !s.shutdown:
+				return errors.New("exit without shutdown")
+			case m.Method == "exit":
+				return nil
+			}
 
-		if m.Method == "exit" {
-			return nil
-		}
-
-		err := s.handle(m)
-		if err != nil {
-			return err
+			s.handle(m)
 		}
 	}
-
-	return readErr
 }
 
 // fullSync is the TextDocumentSyncKind for changes that carry the whole text.
 const fullSync = 1
 
-// server handles one message at a time, in order.
+// server takes in the client's messages in order. What it holds is set and
+// read by that loop, and only read by the requests it starts.
 type server struct {
-	out    io.Writer
-	logger *slog.Logger
+	*conn
+
+	requests   sync.WaitGroup
+	background sync.WaitGroup // watching, loading and asking the client
 
 	encoding encoding
 	nav      *navigation.Navigator // set by initialize
 	shutdown bool
 
-	mu        sync.Mutex
-	cancelled map[string]bool // ids of requests not to start
+	folders       []string
+	clientWatches bool // the client tells of changed files
+	unwatch       context.CancelFunc
+
+	loadMu sync.Mutex
+	loads  int           // loads under way
+	shown  int           // progress reports started, which names them
+	loaded chan struct{} // closed when there are none left
 }
 
-// read queues the messages of in, except cancellations, which overtake them.
-func (s *server) read(in *bufio.Reader, queue chan<- message, done <-chan struct{}) error {
-	for {
-		m, err := readMessage(in)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-
-		if err != nil {
-			return err
-		}
-
-		if m.Method == "$/cancelRequest" {
-			s.cancel(m.Params)
-			continue
-		}
-
-		select {
-		case queue <- m:
-		case <-done:
-			return nil
-		}
-	}
+func (s *server) close() {
+	s.stop(nil)
+	s.requests.Wait()
+	s.background.Wait()
 }
 
-func (s *server) cancel(params json.RawMessage) {
-	var p struct {
-		ID json.RawMessage `json:"id"`
-	}
+// method answers a request from snap, stopping early once ctx ends.
+type method func(s *server, ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error)
 
-	err := json.Unmarshal(params, &p)
-	if err != nil {
-		s.logger.Warn("malformed cancellation", "err", err)
-		return
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.cancelled[string(p.ID)] = true
+var methods = map[string]method{
+	"textDocument/definition": (*server).definition,
+	"textDocument/references": (*server).references,
 }
 
-// wasCancelled reports whether the request id was cancelled, and forgets it.
-func (s *server) wasCancelled(id json.RawMessage) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// recovered runs f, and returns a panic in it as an error.
+func (s *server) recovered(f func() error) (err error) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
 
-	was := s.cancelled[string(id)]
-	delete(s.cancelled, string(id))
+		s.logger.Error("panic", "value", p, "stack", string(debug.Stack()))
+		err = fmt.Errorf("panic: %v", p)
+	}()
 
-	return was
+	return f()
 }
 
-func (s *server) handle(m message) error {
-	if m.Method == "" {
-		return nil // a reply, and nothing is ever asked
-	}
-
+func (s *server) handle(m message) {
 	if m.ID == nil {
-		err := s.notified(m)
+		err := s.recovered(func() error { return s.notified(m) })
 		if err != nil {
 			s.logger.Error("notification failed", "method", m.Method, "err", err)
 		}
 
+		return
+	}
+
+	if m.request != nil {
+		err := s.recovered(func() error { return s.start(m) })
+		if err != nil {
+			s.finish(m.request, nil, err)
+		}
+
+		return
+	}
+
+	// The two that change the server, which therefore run before what follows.
+	var result any
+
+	err := s.recovered(func() (err error) {
+		if m.Method == "initialize" {
+			result, err = s.initialize(m.Params)
+			return err
+		}
+
+		s.shutdown = true
+
 		return nil
-	}
+	})
+	s.respond(m.ID, result, err)
+}
 
-	result, err := s.answer(m)
-	if err == nil {
-		return writeMessage(s.out, response{Version: "2.0", ID: m.ID, Result: result})
-	}
-
-	reply, ok := errors.AsType[rpcError](err)
+// start answers the request m on a goroutine of its own, from the text as it
+// is now.
+func (s *server) start(m message) error {
+	answer, ok := methods[m.Method]
 	if !ok {
-		reply = rpcError{Code: codeInternal, Message: err.Error()}
+		return rpcError{Code: codeMethodNotFound, Message: "unsupported method " + m.Method}
 	}
 
-	return writeMessage(s.out, failure{Version: "2.0", ID: m.ID, Error: reply})
+	if s.nav == nil {
+		return rpcError{Code: codeNotInitialized, Message: "not initialized"}
+	}
+
+	r := m.request
+	if r.ctx.Err() != nil {
+		return nil // answered when it was cancelled
+	}
+
+	snap, err := s.nav.Snapshot()
+	if err != nil {
+		return err
+	}
+
+	s.requests.Go(func() {
+		var result any
+
+		err := s.recovered(func() (err error) {
+			defer snap.Release()
+
+			result, err = answer(s, r.ctx, snap, m.Params)
+
+			return err
+		})
+		s.finish(r, result, err)
+	})
+
+	return nil
 }
 
 func (s *server) notified(m message) error {
@@ -153,14 +196,153 @@ func (s *server) notified(m message) error {
 
 	switch m.Method {
 	case "initialized":
-		return s.nav.Prepare()
+		s.initialized()
+		return nil
 	case "workspace/didChangeWatchedFiles":
 		return s.filesChanged(m.Params)
+	case "workspace/didChangeWorkspaceFolders":
+		return s.foldersChanged(m.Params)
 	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose":
 		return s.documentChanged(m)
 	}
 
 	return nil
+}
+
+func (s *server) initialized() {
+	if s.clientWatches {
+		s.background.Go(s.register)
+	} else {
+		s.watch()
+	}
+
+	if len(s.folders) > 0 {
+		s.prepare()
+	}
+}
+
+// register asks the client to tell of the files the lookups read.
+func (s *server) register() {
+	var watchers []map[string]any
+	for _, pattern := range []string{"**/*.go", "**/go.mod", "**/go.sum", "**/go.work"} {
+		watchers = append(watchers, map[string]any{"globPattern": pattern})
+	}
+
+	err := s.call("client/registerCapability", map[string]any{"registrations": []map[string]any{{
+		"id":              "watched-files",
+		"method":          "workspace/didChangeWatchedFiles",
+		"registerOptions": map[string]any{"watchers": watchers},
+	}}})
+	if err != nil {
+		s.logger.Warn("the client does not watch files", "err", err)
+	}
+}
+
+const debounce = 200 * time.Millisecond
+
+// watch follows the folders on disk, in place of what was watched before.
+func (s *server) watch() {
+	s.unwatch()
+
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.unwatch = cancel
+
+	for _, folder := range s.folders {
+		w, err := watch.NewWatcher(folder, debounce, s.logger)
+		if err != nil {
+			s.logger.Warn("cannot watch", "folder", folder, "err", err)
+			continue
+		}
+
+		batches := make(chan []watch.ChangeEvent)
+
+		s.background.Go(func() {
+			defer close(batches)
+
+			err := w.Run(ctx, batches)
+			if err != nil && ctx.Err() == nil {
+				s.logger.Error("watching ended", "folder", folder, "err", err)
+			}
+
+			_ = w.Close()
+		})
+		s.background.Go(func() { s.apply(batches) })
+	}
+}
+
+func (s *server) apply(batches <-chan []watch.ChangeEvent) {
+	for events := range batches {
+		paths := make([]string, len(events))
+		for i, ev := range events {
+			paths[i] = ev.Path
+		}
+
+		err := s.recovered(func() error { return s.nav.Changed(paths) })
+		if err != nil {
+			s.logger.Error("taking in changed files failed", "err", err)
+		}
+	}
+}
+
+// prepare loads the folders' modules ahead of the first request.
+func (s *server) prepare() {
+	done := func() {}
+	if s.nav.Loading != nil {
+		done = s.nav.Loading()
+	}
+
+	s.background.Go(func() {
+		defer done()
+
+		err := s.recovered(s.nav.Prepare)
+		if err != nil {
+			s.logger.Error("loading failed", "err", err)
+		}
+	})
+}
+
+// loading shows the client that modules are being loaded, until done is called
+// for this and every other load.
+func (s *server) loading() (done func()) {
+	s.loadMu.Lock()
+	defer s.loadMu.Unlock()
+
+	if s.loads == 0 {
+		loaded := make(chan struct{})
+		s.loaded = loaded
+		s.shown++
+		token := s.shown
+		s.background.Go(func() { s.showProgress(token, loaded) })
+	}
+
+	s.loads++
+
+	return func() {
+		s.loadMu.Lock()
+		defer s.loadMu.Unlock()
+
+		s.loads--
+		if s.loads == 0 {
+			close(s.loaded)
+		}
+	}
+}
+
+func (s *server) showProgress(token int, loaded <-chan struct{}) {
+	err := s.call("window/workDoneProgress/create", map[string]any{"token": token})
+	if err != nil {
+		s.logger.Debug("no progress", "err", err)
+		return
+	}
+
+	s.notify("$/progress", map[string]any{"token": token, "value": map[string]any{"kind": "begin", "title": "Loading packages"}})
+
+	select {
+	case <-loaded:
+	case <-s.ctx.Done():
+	}
+
+	s.notify("$/progress", map[string]any{"token": token, "value": map[string]any{"kind": "end"}})
 }
 
 func (s *server) filesChanged(params json.RawMessage) error {
@@ -185,6 +367,56 @@ func (s *server) filesChanged(params json.RawMessage) error {
 	}
 
 	return s.nav.Changed(paths)
+}
+
+type workspaceFolder struct {
+	URI string `json:"uri"`
+}
+
+// folderPaths returns the paths of the folders that are on disk.
+func folderPaths(folders []workspaceFolder) []string {
+	var paths []string
+
+	for _, f := range folders {
+		path, err := pathOf(f.URI)
+		if err == nil {
+			paths = append(paths, filepath.Clean(path))
+		}
+	}
+
+	return paths
+}
+
+func (s *server) foldersChanged(params json.RawMessage) error {
+	var p struct {
+		Event struct {
+			Added   []workspaceFolder `json:"added"`
+			Removed []workspaceFolder `json:"removed"`
+		} `json:"event"`
+	}
+
+	err := json.Unmarshal(params, &p)
+	if err != nil {
+		return fmt.Errorf("params: %w", err)
+	}
+
+	removed := folderPaths(p.Event.Removed)
+	folders := slices.DeleteFunc(s.folders, func(f string) bool { return slices.Contains(removed, f) })
+	s.useFolders(append(folders, folderPaths(p.Event.Added)...))
+
+	return nil
+}
+
+// useFolders serves folders from now on.
+func (s *server) useFolders(folders []string) {
+	s.folders = folders
+	s.nav.SetFolders(folders...)
+
+	if !s.clientWatches {
+		s.watch()
+	}
+
+	s.prepare()
 }
 
 // documentChanged follows the text of an open document, which each change
@@ -215,6 +447,12 @@ func (s *server) documentChanged(m message) error {
 		s.nav.Close(path)
 	case m.Method == "textDocument/didOpen":
 		s.nav.Edit(path, []byte(p.TextDocument.Text))
+
+		// Without a folder, the first file opened says what to serve.
+		if len(s.folders) == 0 {
+			s.clientWatches = false // it was asked about its own folders only
+			s.useFolders([]string{moduleRoot(path)})
+		}
 	case len(p.ContentChanges) > 0:
 		s.nav.Edit(path, []byte(p.ContentChanges[len(p.ContentChanges)-1].Text))
 	}
@@ -222,36 +460,33 @@ func (s *server) documentChanged(m message) error {
 	return nil
 }
 
-func (s *server) answer(m message) (any, error) {
-	if s.wasCancelled(m.ID) {
-		return nil, rpcError{Code: codeCancelled, Message: "cancelled"}
+// moduleRoot returns the folder of the module around the file at path, or else
+// the file's.
+func moduleRoot(path string) string {
+	mod := analysis.GoModFile(filepath.Dir(path))
+	if mod == "" {
+		return filepath.Dir(path)
 	}
 
-	switch m.Method {
-	case "initialize":
-		return s.initialize(m.Params)
-	case "shutdown":
-		s.shutdown = true
-		return nil, nil //nolint:nilnil // the protocol's result is null
-	case "textDocument/definition":
-		return s.definition(m.Params)
-	case "textDocument/references":
-		return s.references(m.Params)
-	}
-
-	return nil, rpcError{Code: codeMethodNotFound, Message: "unsupported method " + m.Method}
+	return filepath.Dir(mod)
 }
 
 func (s *server) initialize(params json.RawMessage) (any, error) {
 	var p struct {
-		RootURI          string `json:"rootUri"`
-		WorkspaceFolders []struct {
-			URI string `json:"uri"`
-		} `json:"workspaceFolders"`
-		Capabilities struct {
+		RootURI          string            `json:"rootUri"`
+		WorkspaceFolders []workspaceFolder `json:"workspaceFolders"`
+		Capabilities     struct {
 			General struct {
 				PositionEncodings []encoding `json:"positionEncodings"`
 			} `json:"general"`
+			Window struct {
+				WorkDoneProgress bool `json:"workDoneProgress"`
+			} `json:"window"`
+			Workspace struct {
+				DidChangeWatchedFiles struct {
+					DynamicRegistration bool `json:"dynamicRegistration"`
+				} `json:"didChangeWatchedFiles"`
+			} `json:"workspace"`
 		} `json:"capabilities"`
 	}
 
@@ -260,17 +495,19 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
-	uri := p.RootURI
-	if len(p.WorkspaceFolders) > 0 {
-		uri = p.WorkspaceFolders[0].URI
+	folders := p.WorkspaceFolders
+	if len(folders) == 0 {
+		folders = []workspaceFolder{{URI: p.RootURI}}
 	}
 
-	root, err := pathOf(uri)
-	if err != nil {
-		return nil, rpcError{Code: codeInvalidParams, Message: "the workspace folder: " + err.Error()}
-	}
+	s.folders = folderPaths(folders)
+	s.nav = navigation.New(s.logger, s.folders...)
+	// The client's patterns are relative to its folders, so without any it watches nothing.
+	s.clientWatches = p.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration && len(s.folders) > 0
 
-	s.nav = navigation.New(root, s.logger)
+	if p.Capabilities.Window.WorkDoneProgress {
+		s.nav.Loading = s.loading
+	}
 
 	if slices.Contains(p.Capabilities.General.PositionEncodings, utf8Encoding) {
 		s.encoding = utf8Encoding
@@ -283,22 +520,21 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 			"textDocumentSync":   map[string]any{"openClose": true, "change": fullSync},
 			"definitionProvider": true,
 			"referencesProvider": true,
+			"workspace": map[string]any{
+				"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
+			},
 		},
 	}, nil
 }
 
 // place is where a request points: a file and a byte offset into it.
-func (s *server) place(uri string, p position) (path string, offset int, err error) {
-	if s.nav == nil {
-		return "", 0, rpcError{Code: codeNotInitialized, Message: "not initialized"}
-	}
-
+func (s *server) place(snap *navigation.Snapshot, uri string, p position) (path string, offset int, err error) {
 	path, err = pathOf(uri)
 	if err != nil {
 		return "", 0, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
-	content, err := s.nav.ReadFile(path)
+	content, err := snap.ReadFile(path)
 	if err != nil {
 		return "", 0, fmt.Errorf("read the file asked about: %w", err)
 	}
@@ -318,7 +554,7 @@ type positionParams struct {
 	} `json:"context"`
 }
 
-func (s *server) definition(params json.RawMessage) ([]location, error) {
+func (s *server) definition(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
 	var p positionParams
 
 	err := json.Unmarshal(params, &p)
@@ -326,12 +562,12 @@ func (s *server) definition(params json.RawMessage) ([]location, error) {
 		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
-	path, offset, err := s.place(p.TextDocument.URI, p.Position)
+	path, offset, err := s.place(snap, p.TextDocument.URI, p.Position)
 	if err != nil {
 		return nil, err
 	}
 
-	found, err := s.nav.Definition(path, offset)
+	found, err := snap.Definition(ctx, path, offset)
 	if errors.Is(err, navigation.ErrNoIdentifier) {
 		return []location{}, nil
 	}
@@ -340,10 +576,10 @@ func (s *server) definition(params json.RawMessage) ([]location, error) {
 		return nil, err
 	}
 
-	return s.locations(found)
+	return s.locations(snap, found)
 }
 
-func (s *server) references(params json.RawMessage) ([]location, error) {
+func (s *server) references(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
 	var p positionParams
 
 	err := json.Unmarshal(params, &p)
@@ -351,12 +587,12 @@ func (s *server) references(params json.RawMessage) ([]location, error) {
 		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
-	path, offset, err := s.place(p.TextDocument.URI, p.Position)
+	path, offset, err := s.place(snap, p.TextDocument.URI, p.Position)
 	if err != nil {
 		return nil, err
 	}
 
-	refs, err := s.nav.References(path, offset)
+	refs, err := snap.References(ctx, path, offset)
 	if errors.Is(err, navigation.ErrNoIdentifier) {
 		return []location{}, nil
 	}
@@ -370,5 +606,5 @@ func (s *server) references(params json.RawMessage) ([]location, error) {
 		found = slices.Concat([]navigation.Location{refs.Declaration}, refs.Uses)
 	}
 
-	return s.locations(found)
+	return s.locations(snap, found)
 }

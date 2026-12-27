@@ -33,6 +33,16 @@ func readModuleFiles(root string) map[string]string {
 	return contents
 }
 
+// IsModuleFile reports whether path is a go.mod or go.work file or its sums.
+func IsModuleFile(path string) bool {
+	switch filepath.Base(path) {
+	case "go.mod", "go.sum", "go.work", "go.work.sum":
+		return true
+	}
+
+	return false
+}
+
 // HasGoMod reports whether dir is the root of a module.
 func HasGoMod(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "go.mod"))
