@@ -13,6 +13,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analyzers/mirror"
 	"github.com/mamaar/gorefactor/pkg/analyzers/predeclared"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
+	"github.com/mamaar/gorefactor/pkg/analyzers/wastedassign"
 )
 
 // Linters holds the checks that golangci-lint knows by these names, each of
@@ -27,4 +28,5 @@ var Linters = slices.Concat(
 	suppress.Group("makezero", makezero.Analyzer),
 	suppress.Group("mirror", mirror.Analyzer),
 	suppress.Group("predeclared", predeclared.Analyzer),
+	suppress.Group("wastedassign", wastedassign.Analyzer),
 )
