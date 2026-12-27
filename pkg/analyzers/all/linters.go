@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers/copyloopvar"
+	"github.com/mamaar/gorefactor/pkg/analyzers/durationcheck"
 	"github.com/mamaar/gorefactor/pkg/analyzers/suppress"
 )
 
@@ -11,4 +12,5 @@ import (
 // which a nolint directive can name.
 var Linters = slices.Concat(
 	suppress.Group("copyloopvar", copyloopvar.Analyzer),
+	suppress.Group("durationcheck", durationcheck.Analyzer),
 )
