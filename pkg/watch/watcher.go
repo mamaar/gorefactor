@@ -81,7 +81,7 @@ func NewModuleFileWatcher(dirs []string, debounce time.Duration, logger *slog.Lo
 // ignore, and calls found with each file in them. A directory below the root
 // that cannot be read is logged and left out.
 func (w *Watcher) addTree(dir string, found func(path string)) error {
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	return analysis.WalkTree(dir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			found(path)
 			return nil

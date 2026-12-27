@@ -57,7 +57,7 @@ func HasGoMod(dir string) bool {
 func ModuleDirs(root string) ([]string, error) {
 	var dirs []string
 
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := WalkTree(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case unreadable(root, path, err):
 			dirs = slices.DeleteFunc(dirs, func(dir string) bool { return dir == path })
@@ -79,6 +79,17 @@ func ModuleDirs(root string) ([]string, error) {
 	}
 
 	return dirs, nil
+}
+
+// WalkTree is filepath.WalkDir, but follows root if it is a symlink. The paths
+// below are spelled with root as given.
+func WalkTree(root string, visit fs.WalkDirFunc) error {
+	root = filepath.Clean(root)
+
+	// The trailing separator has the link followed, and only the root's own path keeps it.
+	return filepath.WalkDir(root+string(filepath.Separator), func(path string, d fs.DirEntry, err error) error {
+		return visit(filepath.Clean(path), d, err)
+	})
 }
 
 // unreadable reports whether err says that path, below root, may not be read.

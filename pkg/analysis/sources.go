@@ -258,7 +258,7 @@ func (t *SourceTree) LoadModule(root string) error {
 }
 
 func (t *SourceTree) load(w *treeWalker) error {
-	err := filepath.WalkDir(w.root, w.visit)
+	err := WalkTree(w.root, w.visit)
 	if err != nil {
 		return fmt.Errorf("load: %w", err)
 	}
@@ -285,7 +285,7 @@ func (t *SourceTree) load(w *treeWalker) error {
 func SourceDirs(root string) ([]string, error) {
 	w := &treeWalker{root: absDir(root)}
 
-	err := filepath.WalkDir(w.root, w.visit)
+	err := WalkTree(w.root, w.visit)
 	if err != nil {
 		return w.dirs, fmt.Errorf("source dirs: %w", err)
 	}
