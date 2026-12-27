@@ -77,3 +77,41 @@ outer:
 
 	return 0
 }
+
+type table interface{ ~map[int]int }
+
+func ofTypeParameters[M ~map[int]int, N table, S ~func(func(int) bool), L ~[]int](m M, n N, s S, l L, x bool) int {
+	for k := range m {
+		if x {
+			println()
+		}
+
+		return k
+	}
+
+	for k := range n {
+		if x {
+			println()
+		}
+
+		return k
+	}
+
+	for k := range s {
+		if x {
+			println()
+		}
+
+		return k
+	}
+
+	for _, v := range l {
+		if x {
+			println()
+		}
+
+		return v // want `unconditionally terminated`
+	}
+
+	return 0
+}

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/typeinfo"
 )
 
 // The SA checks, which find likely mistakes.
@@ -25,7 +27,7 @@ func oneRound(pass *analysis.Pass, n ast.Node) {
 		body = loop.Body
 	case *ast.RangeStmt:
 		// Leaving after one element is how to take one of a map's or an iterator's.
-		switch pass.TypesInfo.TypeOf(loop.X).Underlying().(type) {
+		switch typeinfo.Core(pass.TypesInfo.TypeOf(loop.X)).(type) {
 		case *types.Map, *types.Signature:
 			return
 		}

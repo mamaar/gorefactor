@@ -59,3 +59,39 @@ func SizeKnown(t types.Type) bool {
 
 	return true
 }
+
+// Core returns the underlying type of t, and of a type parameter that of the
+// first type its constraint names, which is what ranging over it goes by.
+func Core(t types.Type) types.Type {
+	iface, ok := t.Underlying().(*types.Interface)
+	if _, param := types.Unalias(t).(*types.TypeParam); !ok || !param {
+		return t.Underlying()
+	}
+
+	if named := namedType(iface); named != nil {
+		return named
+	}
+
+	return iface
+}
+
+// namedType returns the underlying type of the first type that iface or an
+// interface in it names, or nil.
+func namedType(iface *types.Interface) types.Type {
+	for t := range iface.EmbeddedTypes() {
+		if union, ok := t.(*types.Union); ok {
+			t = union.Term(0).Type()
+		}
+
+		inner, ok := t.Underlying().(*types.Interface)
+		if !ok {
+			return t.Underlying()
+		}
+
+		if found := namedType(inner); found != nil {
+			return found
+		}
+	}
+
+	return nil
+}
