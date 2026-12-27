@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 )
@@ -24,8 +25,12 @@ func Pending(pass *analysis.Pass) bool {
 	}
 
 	covered := make(map[string]bool, len(pass.Files))
+	tested := false
+
 	for _, file := range pass.Files {
-		covered[pass.Fset.File(file.FileStart).Name()] = true
+		name := pass.Fset.File(file.FileStart).Name()
+		covered[name] = true
+		tested = tested || strings.HasSuffix(name, "_test.go")
 	}
 
 	dir := filepath.Dir(pass.Fset.File(pass.Files[0].FileStart).Name())
@@ -38,16 +43,23 @@ func Pending(pass *analysis.Pass) bool {
 	return slices.ContainsFunc(tests, func(name string) bool {
 		file, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.PackageClauseOnly)
 
-		return err == nil && !covered[name] && file.Name.Name == pass.Pkg.Name() && built(pass, name)
+		return err == nil && !covered[name] && file.Name.Name == pass.Pkg.Name() && built(pass, name, tested)
 	})
 }
 
 // built reports whether the build configuration of pass includes a test file.
-// The standard driver names the files it leaves out, by the tags in GOFLAGS too.
+// The standard driver names the files it leaves out, by the tags in GOFLAGS too,
+// but not to a pass over an external test package, one with tested files.
 // analyzers.Run sets neither those nor Module, and uses the default tags.
-func built(pass *analysis.Pass, name string) bool {
+func built(pass *analysis.Pass, name string, tested bool) bool {
 	if pass.Module != nil {
-		return !slices.Contains(pass.IgnoredFiles, name)
+		if slices.Contains(pass.IgnoredFiles, name) {
+			return false
+		}
+
+		if !tested {
+			return true
+		}
 	}
 
 	ok, err := build.Default.MatchFile(filepath.Dir(name), filepath.Base(name))
