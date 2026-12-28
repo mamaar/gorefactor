@@ -134,6 +134,8 @@ func (op *ChangeSignatureOperation) subcommandName() string {
 	switch {
 	case op.GroupParams:
 		return "group_params"
+	case op.MoveParam:
+		return "move_param"
 	case op.NarrowParam:
 		return "narrow_param"
 	case op.NarrowReturn:
@@ -229,6 +231,15 @@ func (op *ChangeSignatureOperation) removedParamChange(ws *pkgtypes.Workspace, f
 		Description: description,
 	}
 	op.removedSpans = append(op.removedSpans, change)
+
+	for _, group := range file.AST.Comments {
+		// One that ends the line of the parameter before is about that one.
+		at := off(group.Pos())
+		if op.removedIdx > 0 && start <= at && at < end && !bytes.ContainsRune(file.OriginalContent[start:at], '\n') &&
+			strings.HasPrefix(group.List[0].Text, "//") {
+			op.refuse(ws, group.Pos(), "this comment on the parameter before would be lost; move it first")
+		}
+	}
 
 	return change
 }
