@@ -362,7 +362,7 @@ func (g *generator) implement(named *gotypes.Named, pointer *bool, want gotypes.
 
 	g.insert(decls.file, decls.after, text.String(), "Declare the missing methods of "+obj.Name())
 
-	return g.plan("declaring the methods of " + obj.Name())
+	return g.planForType("declaring the methods of "+obj.Name(), decls.pkg)
 }
 
 // ImplementInterfaceRequest names a type of the workspace and an interface for

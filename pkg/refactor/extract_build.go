@@ -636,9 +636,12 @@ func buildVerifiedExtractPlan(
 }
 
 // requireCompiles returns an error when plan, described by what, adds type
-// errors or cannot be checked.
-func requireCompiles(ws *types.Workspace, plan *types.RefactoringPlan, importer gotypes.Importer, what string) error {
-	verification := VerifyPlanTypesWithImporter(ws, plan, importer)
+// errors or cannot be checked. The packages in also are checked against the
+// plan too.
+func requireCompiles(
+	ws *types.Workspace, plan *types.RefactoringPlan, importer gotypes.Importer, what string, also ...*types.Package,
+) error {
+	verification := verifyPlanTypes(ws, plan, importer, also...)
 	if !verification.OK() {
 		return &types.RefactorError{
 			Type:    types.CompilationError,

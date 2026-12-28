@@ -15,7 +15,7 @@ import (
 // at path a json tag, or with add unset takes their tags away. See
 // StructTagChanges.
 func (e *DefaultEngine) ChangeStructTags(ws *types.Workspace, path string, from, to int, add bool) (*types.RefactoringPlan, error) {
-	file, _, err := ws.FindFile(path)
+	file, pkg, err := ws.FindFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +23,7 @@ func (e *DefaultEngine) ChangeStructTags(ws *types.Workspace, path string, from,
 	g := e.generator(ws)
 	g.changes = StructTagChanges(ws.FileSet, file.AST, path, file.OriginalContent, from, to, add)
 
-	return g.plan("changing the struct tags")
+	return g.planForType("changing the struct tags", pkg)
 }
 
 // StructTagChanges returns the changes of the tags of the innermost struct at

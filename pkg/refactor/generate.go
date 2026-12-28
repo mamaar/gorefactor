@@ -258,9 +258,15 @@ func (g *generator) ownLine(file *types.File, offset int) (at int, indent string
 	return len(before), string(file.OriginalContent[len(before):offset]), true
 }
 
+// planForType is plan for a change of the type that pkg declares, which the
+// packages that see it have to compile with.
+func (g *generator) planForType(what string, pkg *types.Package) (*types.RefactoringPlan, error) {
+	return g.plan(what, append(dependentsOf(g.ws, pkg), pkg)...)
+}
+
 // plan returns the changes and the imports they need. It refuses a result that
 // does not compile where the code did.
-func (g *generator) plan(what string) (*types.RefactoringPlan, error) {
+func (g *generator) plan(what string, also ...*types.Package) (*types.RefactoringPlan, error) {
 	if len(g.changes) == 0 {
 		return nil, refuseGenerating("there is nothing to generate here")
 	}
@@ -289,7 +295,7 @@ func (g *generator) plan(what string) (*types.RefactoringPlan, error) {
 
 	plan.Changes, plan.Impact.AffectedFiles = g.changes, plan.AffectedFiles
 
-	err := requireCompiles(g.ws, plan, g.parser.Importer(), what)
+	err := requireCompiles(g.ws, plan, g.parser.Importer(), what, also...)
 	if err != nil {
 		return nil, err
 	}

@@ -432,7 +432,7 @@ func (g *generator) declareMember(ev *evaluator, c inspector.Cursor, sel *ast.Se
 		fmt.Sprintf("\n\nfunc (%s %s) %s%s {\n\t%s\n}", receiver, receiverText(obj, pointer), name, sig, unimplemented),
 		"Declare the method "+name)
 
-	return g.plan("declaring the method " + name)
+	return g.planForType("declaring the method "+name, decls.pkg)
 }
 
 func (g *generator) declareField(
@@ -466,5 +466,5 @@ func (g *generator) declareField(
 
 	g.insert(decls.file, closing, field, "Declare the field "+name)
 
-	return g.plan("declaring the field " + name)
+	return g.planForType("declaring the field "+name, decls.pkg)
 }

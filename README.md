@@ -189,7 +189,8 @@ files is warned about as a rename is.
 ### Generating code
 
 Code actions that write code. Filling is offered where the types of the package show that something lacks. What they write is type-checked before it is offered to the editor, with the imports it
-needs, except a test file that is new.
+needs, except a test file that is new. A field, method or tag is checked with the packages that see the type, too.
+Generating and extracting refuse, naming the file, to declare what a file that the build configuration leaves out declares.
 
 | Kind | Offered on | Writes |
 |---|---|---|
@@ -202,7 +203,7 @@ needs, except a test file that is new.
 | `refactor.rewrite.splitLines` | the arguments of a call, the parameters or results of a function, or the elements of a literal, on one line with two or more | each one on a line of its own, with a trailing comma |
 | `refactor.rewrite.joinLines` | the same lists, laid out over lines | all of them on one line. Refused where a comment lies in the list |
 | `refactor.rewrite.changeQuote` | a string literal, not an import path | backquotes, or quotes for a raw one; a string that a raw literal cannot hold (a backquote, a carriage return, NUL, a byte order mark, not UTF-8) stays as it is |
-| `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files |
+| `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files, and has the build line of the function's file. A result that is a func is compared with nil |
 
 The MCP tool `implement_interface` does what `quickfix.stubMethods` does, for a named type and interface, generic ones
 and those outside the workspace included.
