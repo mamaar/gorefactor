@@ -514,7 +514,8 @@ func TestServe_RenameWithASyntaxErrorElsewhere(t *testing.T) {
 }
 
 func TestServe_RenameIsContentModifiedWhenADocumentChangesMeanwhile(t *testing.T) {
-	texts := map[string]string{"a.go": "package a\n\nfunc Old() {}\n"}
+	// The import keeps the plan busy until the server has read the change.
+	texts := map[string]string{"a.go": "package a\n\nfunc Old() {}\n", "b.go": "package a\n\nimport _ \"net/http\"\n"}
 	c, root := renaming(t, texts, false)
 	a := filepath.Join(root, "a.go")
 	open(t, c, a, texts["a.go"])

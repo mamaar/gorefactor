@@ -238,6 +238,14 @@ func (s *server) handle(m message) {
 	s.respond(m.ID, result, err)
 }
 
+type epochKey struct{}
+
+// epochOf returns what ends with the first change that follows the request of ctx.
+func epochOf(ctx context.Context) context.Context {
+	epoch, _ := ctx.Value(epochKey{}).(context.Context)
+	return epoch
+}
+
 // start answers the request m on a goroutine of its own, from the text as it
 // is now.
 func (s *server) start(m message) error {
@@ -268,20 +276,23 @@ func (s *server) start(m message) error {
 		return err
 	}
 
+	// Taken in message order: a handler that asked for it later could get that of an edit sent after it.
+	epoch := s.diagnosis.current()
+
 	// Those that run analyzers, and those an edit overtakes.
-	ctx, done, changed := r.ctx, func() {}, 0
+	ctx, done, changed := context.WithValue(r.ctx, epochKey{}, epoch), func() {}, 0
 
 	switch m.Method {
 	case "textDocument/diagnostic":
-		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		ctx, done = whileUnchanged(ctx, epoch)
 		changed = codeServerCancelled
 	case "textDocument/codeAction", "codeAction/resolve":
-		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		ctx, done = whileUnchanged(ctx, epoch)
 		changed = codeContentModified
 	}
 
 	if overtaken[m.Method] {
-		ctx, done = whileUnchanged(r.ctx, s.editionOf(m.Params))
+		ctx, done = whileUnchanged(ctx, s.editionOf(m.Params))
 		changed = codeContentModified
 	}
 

@@ -20,13 +20,14 @@ const (
 	maxQuickFixes = 50
 )
 
-// fixActions offers the fixes of the findings that reach into at, and all that
-// can be made to the file at path at once. They are worked out from the text as
+// fixActions offers the fixes of the findings that reach into at, and, when
+// asked for by kind, all that can be made to the file at path at once. They are worked out from the text as
 // it is now, whatever the client was last told.
 func (s *server) fixActions(
 	ctx context.Context, snap *navigation.Snapshot, path string, content []byte, at span, only []string,
 ) ([]codeAction, error) {
-	quick, all := wanted(only, quickFix), wanted(only, sourceFixAll)
+	// Its edits can be far from the cursor, so no menu of a place offers it.
+	quick, all := wanted(only, quickFix), len(only) > 0 && wanted(only, sourceFixAll)
 	if !quick && !all {
 		return nil, nil
 	}

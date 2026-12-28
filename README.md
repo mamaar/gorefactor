@@ -148,8 +148,8 @@ edits.
 
 ### Quick fixes
 
-`textDocument/codeAction` answers `quickfix` for the findings at the range and `source.fixAll` for the file, with the
-fixes the `go vet` passes and gorefactor's analyzers suggest. Both are worked out anew from the text as it is, and give
+`textDocument/codeAction` answers `quickfix` for the findings at the range, and `source.fixAll` for the file when
+`context.only` asks for it or for `source`, with the fixes the `go vet` passes and gorefactor's analyzers suggest. Both are worked out anew from the text as it is, and give
 document versions to a client that takes `documentChanges`. A request that a change overtakes, or whose file changed
 on disk without notice, is answered with `ContentModified`.
 
@@ -183,7 +183,8 @@ what is not refused.
 | `refactor.rewrite.groupParams` | two or more selected parameters |
 
 New names (`extracted`, `value`, `constant`, `params`) are ones the package does not use yet; rename them afterwards.
-Generic functions are refused where the planners cannot write their type parameters.
+Generic functions are refused where the planners cannot write their type parameters. A refactoring that edits generated
+files is warned about as a rename is.
 
 ### Rename
 
