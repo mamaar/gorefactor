@@ -39,7 +39,8 @@ The types of dependencies come from the Go build cache. The first load after a G
 ## Language server
 
 `gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
-hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, rename, formatting and sorting imports
+hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, quick fixes, rename, formatting and sorting
+imports
 over the Language Server Protocol on stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
@@ -79,6 +80,24 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 `go.work` closest above a folder are followed too. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
+
+### Quick fixes
+
+`textDocument/codeAction` answers `quickfix` for the findings at the range and `source.fixAll` for the file, with the
+fixes the `go vet` passes and gorefactor's analyzers suggest. Both are worked out anew from the text as it is, and give
+document versions to a client that takes `documentChanges`. A request that a change overtakes, or whose file changed
+on disk without notice, is answered with `ContentModified`.
+
+- Every fix is type-checked first, as `run_go_fix` does: one that would not compile is not offered. Imports it leaves
+  unused are removed, and a file that is gofmt'ed stays so.
+- `source.fixAll` takes `adjacentliterals`, `booleanbranch`, `boolsimplify`, `composites`, `deepifelse`, `earlyreturn`,
+  `ifinit`, `receivername` and `switchchain`. A fix that overlaps another is left for the next run, and so is a finding
+  with several fixes to choose from.
+- The other fixes are offered one at a time only, as they change what the code does (`ctxbackground`, `errmsgstyle`,
+  `errorwrap`, `hostport`, `sigchanyzer`, `sortslice`, `stringintconv`, `timeformat`) or delete or rename what may
+  still be needed (`assign`, `unreachable`, `writeonly`, `unusedparam`).
+- `unusedparam`'s fix is offered once the file has been saved, as its finding is.
+- Generated files get none, and neither does a package with a syntax error.
 
 ### Rename
 

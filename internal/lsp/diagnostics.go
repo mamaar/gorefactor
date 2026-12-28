@@ -48,6 +48,7 @@ type report struct {
 type saved struct {
 	text  string
 	found []navigation.Diagnostic
+	fixes []navigation.Fix
 }
 
 // diagnosis is what the server knows of the diagnostics to work out. It is safe
@@ -173,6 +174,20 @@ func (d *diagnosis) findingsOfModule(path string, content []byte) []navigation.D
 	}
 
 	return s.found
+}
+
+// fixesOfModule returns the fixes of the module analyzers for the findings in
+// the file at path that wanted accepts, if content is what they read.
+func (d *diagnosis) fixesOfModule(path string, content []byte, wanted func(navigation.Diagnostic) bool) []navigation.Fix {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	s := d.modules[path]
+	if s.text != string(content) {
+		return nil
+	}
+
+	return slices.DeleteFunc(slices.Clone(s.fixes), func(f navigation.Fix) bool { return !wanted(f.Finding) })
 }
 
 // converted renders the diagnostics of the file at path, whose text is content.
@@ -489,13 +504,14 @@ func (s *server) checkModule(ctx context.Context, root string) error {
 
 	dirs := slices.DeleteFunc(engine.WorkspaceSet().Sources().Dirs(), func(dir string) bool { return !navigation.InModule(ws.RootPath, dir) })
 
-	found, failures := moduleFindings(ctx, engine, dirs)
+	found, fixes, failures := moduleFindings(ctx, engine, dirs)
 
 	files := make(map[string]saved)
 
 	for path, content := range analyzers.FileContents(ws) {
 		if slices.Contains(dirs, filepath.Dir(path)) {
-			files[path] = saved{text: string(content), found: in(found, path)}
+			of := slices.DeleteFunc(slices.Clone(fixes), func(f navigation.Fix) bool { return f.Finding.Path != path })
+			files[path] = saved{text: string(content), found: in(found, path), fixes: of}
 		}
 	}
 
@@ -520,16 +536,18 @@ func (s *server) checkModule(ctx context.Context, root string) error {
 	return failures
 }
 
-// moduleFindings returns what the module analyzers find in dirs, nothing if one
-// of them does not compile: uses go unseen there. The error joins those of the
-// analyzers that failed.
-func moduleFindings(ctx context.Context, engine *refactor.DefaultEngine, dirs []string) ([]navigation.Diagnostic, error) {
+// moduleFindings returns what the module analyzers find in dirs and the fixes
+// they suggest, nothing if one of dirs does not compile: uses go unseen there.
+// The error joins those of the analyzers that failed.
+func moduleFindings(
+	ctx context.Context, engine *refactor.DefaultEngine, dirs []string,
+) ([]navigation.Diagnostic, []navigation.Fix, error) {
 	view := engine.WorkspaceSet().Primary()
 
 	for _, dir := range dirs {
 		errs, err := navigation.CompileErrors(ctx, view, dir)
 		if err != nil || len(errs) > 0 {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
@@ -537,17 +555,21 @@ func moduleFindings(ctx context.Context, engine *refactor.DefaultEngine, dirs []
 
 	var (
 		found    []navigation.Diagnostic
+		fixes    []navigation.Fix
 		failures []error
 	)
 
 	for _, dir := range dirs {
-		of, err := navigation.Findings(ctx, view, dir, navigation.ModuleAnalyzers, opts...)
+		of, err := navigation.Analyze(ctx, view, dir, navigation.ModuleAnalyzers, opts...)
 		if err != nil {
 			failures = append(failures, err)
 		}
 
-		found = append(found, of...)
+		if of != nil {
+			found = append(found, of.Diagnostics...)
+			fixes = append(fixes, of.Fixes(func(navigation.Diagnostic) bool { return true })...)
+		}
 	}
 
-	return found, errors.Join(failures...)
+	return found, fixes, errors.Join(failures...)
 }

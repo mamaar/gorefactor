@@ -600,27 +600,38 @@ type documentEdit struct {
 // workspaceEditOf renders files as the client takes them, with the versions of
 // the open documents the edits are for.
 func (s *server) workspaceEditOf(files []fileEdit, versions map[string]int) workspaceEdit {
+	edits := make(map[string][]textEdit, len(files))
+
+	for _, f := range files {
+		of := make([]textEdit, len(f.changes))
+		for i, c := range f.changes {
+			of[i] = textEdit{Range: s.span(f.content, navigation.Location{Path: f.path, Offset: c.Start, End: c.End}), NewText: c.NewText}
+		}
+
+		edits[f.path] = of
+	}
+
+	return s.editOfFiles(edits, versions)
+}
+
+// editOfFiles is the edits of files by path, as documentChanges or changes.
+func (s *server) editOfFiles(files map[string][]textEdit, versions map[string]int) workspaceEdit {
 	var out workspaceEdit
 
 	if !s.documentChanges {
 		out.Changes = make(map[string][]textEdit, len(files))
 	}
 
-	for _, f := range files {
-		edits := make([]textEdit, len(f.changes))
-		for i, c := range f.changes {
-			edits[i] = textEdit{Range: s.span(f.content, navigation.Location{Path: f.path, Offset: c.Start, End: c.End}), NewText: c.NewText}
-		}
-
+	for _, path := range slices.Sorted(maps.Keys(files)) {
 		if !s.documentChanges {
-			out.Changes[uriOf(f.path)] = edits
+			out.Changes[uriOf(path)] = files[path]
 			continue
 		}
 
-		d := documentEdit{Edits: edits}
-		d.TextDocument.URI = uriOf(f.path)
+		d := documentEdit{Edits: files[path]}
+		d.TextDocument.URI = uriOf(path)
 
-		version, ok := versions[f.path]
+		version, ok := versions[path]
 		if ok {
 			d.TextDocument.Version = &version
 		}

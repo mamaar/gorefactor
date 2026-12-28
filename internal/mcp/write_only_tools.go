@@ -9,6 +9,8 @@ import (
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/analyzers/writeonly"
+	"github.com/mamaar/gorefactor/pkg/fixes"
+	"github.com/mamaar/gorefactor/pkg/types"
 )
 
 // --- detect_write_only_locals / fix_write_only_locals ---
@@ -84,13 +86,13 @@ func fixWriteOnlyLocals(state *MCPServer, in FixWriteOnlyLocalsInput) (map[strin
 
 	found := writeOnlyLocals(rr)
 
-	widenLeadingDeletions(ws, rr.Diagnostics)
+	fixes.WidenDeletions(ws, rr.Diagnostics)
 
-	sel := &fixSelection{ws: ws, generated: generatedFiles(ws)}
-	sel.add(writeonly.Analyzer.Name, rr.Diagnostics)
-	changes := sel.verifiedChanges(state.GetEngine().Importer(ws))
+	sel := fixes.New(ws)
+	sel.Add(writeonly.Analyzer.Name, rr.Diagnostics)
+	changes := sel.Verified(state.GetEngine().Importer(ws))
 
-	fixed, skipped := splitWriteOnly(sel, rr.Diagnostics, found)
+	fixed, skipped := splitWriteOnly(ws, sel, rr.Diagnostics, found)
 
 	out := map[string]any{
 		"generated_files": generatedFilesIn(ws, in.Package),
@@ -118,21 +120,21 @@ func fixWriteOnlyLocals(state *MCPServer, in FixWriteOnlyLocalsInput) (map[strin
 
 // splitWriteOnly sorts the findings into those whose fix is applied and the
 // rest, which carry the reason they stay. A refused fix refuses its group.
-func splitWriteOnly(sel *fixSelection, diags []analysis.Diagnostic, found []writeonly.Result) (fixed, skipped []writeonly.Result) {
+func splitWriteOnly(ws *types.Workspace, sel *fixes.Selection, diags []analysis.Diagnostic, found []writeonly.Result) (fixed, skipped []writeonly.Result) {
 	groups := make(map[GoFixItem]string)
 
 	for _, d := range diags {
-		pos := sel.ws.FileSet.PositionFor(d.Pos, false)
+		pos := ws.FileSet.PositionFor(d.Pos, false)
 		for _, r := range found {
 			if r.File == pos.Filename && r.Line == pos.Line && r.Column == pos.Column {
-				groups[GoFixItem{Analyzer: writeonly.Analyzer.Name, File: sel.relative(pos.Filename), Line: pos.Line, Message: d.Message}] = r.Group
+				groups[GoFixItem{Analyzer: writeonly.Analyzer.Name, File: sel.Relative(pos.Filename), Line: pos.Line, Message: d.Message}] = r.Group
 			}
 		}
 	}
 
 	refused := make(map[string]string)
-	for _, sk := range sel.skipped {
-		refused[groups[sk.GoFixItem]] = sk.Reason
+	for _, sk := range sel.Skipped {
+		refused[groups[sk.Item]] = sk.Reason
 	}
 
 	fixed, skipped = []writeonly.Result{}, []writeonly.Result{}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -246,7 +245,7 @@ func executeVerified(state *MCPServer, ws *types.Workspace, changes []types.Chan
 	plan := analyzers.ChangesToPlan(changes)
 	// The importer must be the one that type-checked ws; see
 	// VerifyPlanTypesWithImporter's doc comment.
-	blocking := verificationBlocker(refactor.VerifyPlanTypesWithImporter(ws, plan, state.GetEngine().Importer(ws)))
+	blocking := refactor.VerifyPlanTypesWithImporter(ws, plan, state.GetEngine().Importer(ws)).Blocker()
 	if blocking != "" && !dryRun {
 		return nil, errors.New(blocking)
 	}
@@ -313,21 +312,6 @@ func planBuildConfigs(plan *types.RefactoringPlan) []string {
 	}
 
 	return plan.Coverage.Configs
-}
-
-// verificationBlocker returns why a type-check verification forbids applying
-// its plan: the errors the plan would introduce, or that it could not be
-// checked ("" when verified clean).
-func verificationBlocker(v *refactor.TypeCheckResult) string {
-	if len(v.NewErrors) > 0 {
-		return "applying this plan would introduce type errors: " + strings.Join(v.NewErrors, "; ")
-	}
-
-	if v.Skipped != "" {
-		return "the plan could not be verified against go/types: " + v.Skipped
-	}
-
-	return ""
 }
 
 // withDryRun annotates a tool response with preview details when nothing was

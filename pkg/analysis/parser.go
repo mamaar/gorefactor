@@ -1088,10 +1088,25 @@ func (p *GoParser) BindWorkspace(ws *types.Workspace) {
 // collects every error instead of Config.Check's default of stopping (or, as
 // checkFiles below does, silently discarding) after the first — so they can
 // reuse the same import-resolution logic as checkFiles without duplicating
-// workspaceImporter. Returns nil if p has not been attached to a workspace
-// yet via a WorkspaceSet or BindWorkspace.
+// workspaceImporter. It is safe for concurrent use with type-checking. Returns
+// nil if p has not been attached to a workspace yet via a WorkspaceSet or
+// BindWorkspace.
 func (p *GoParser) Importer() gotypes.Importer {
-	return p.importer
+	if p.importer == nil {
+		return nil
+	}
+
+	return sessionImporter{p}
+}
+
+// sessionImporter runs each import in a type-check session of its own.
+type sessionImporter struct{ p *GoParser }
+
+func (s sessionImporter) Import(path string) (*gotypes.Package, error) {
+	s.p.checkMu.Lock()
+	defer s.p.checkMu.Unlock()
+
+	return s.p.importer.Import(path)
 }
 
 // NewTypesConfig returns the go/types.Config used for every workspace

@@ -1,4 +1,4 @@
-package mcp
+package fixes
 
 import (
 	"bytes"
@@ -32,10 +32,10 @@ type fileEnd struct {
 	end  int
 }
 
-// widenLeadingDeletions extends each deletion of statements at the start of a
+// WidenDeletions extends each deletion of statements at the start of a
 // block so it also takes the line break and blank lines after them; otherwise
 // the block would open with a blank line. It edits the diagnostics in place.
-func widenLeadingDeletions(ws *types.Workspace, diags []analysis.Diagnostic) {
+func WidenDeletions(ws *types.Workspace, diags []analysis.Diagnostic) {
 	var dels []deletion
 
 	startOf := make(map[fileEnd]int)
@@ -66,7 +66,7 @@ func widenLeadingDeletions(ws *types.Workspace, diags []analysis.Diagnostic) {
 	}
 
 	contents := analyzers.FileContents(ws)
-	braces := blockBraces(ws)
+	braces := blockBraces(ws, dels)
 
 	for _, d := range dels {
 		src := contents[d.file]
@@ -110,14 +110,14 @@ func widenLeadingDeletions(ws *types.Workspace, diags []analysis.Diagnostic) {
 	}
 }
 
-// blockBraces maps each file to the offsets of its block statements' opening braces.
-func blockBraces(ws *types.Workspace) map[string]map[int]bool {
+// blockBraces maps each file of dels to the offsets of its block statements' opening braces.
+func blockBraces(ws *types.Workspace, dels []deletion) map[string]map[int]bool {
 	braces := make(map[string]map[int]bool)
 
 	for _, pkg := range ws.Packages {
 		for _, files := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
 			for _, f := range files {
-				if f.AST == nil {
+				if f.AST == nil || !slices.ContainsFunc(dels, func(d deletion) bool { return d.file == f.Path }) {
 					continue
 				}
 
@@ -139,9 +139,9 @@ func blockBraces(ws *types.Workspace) map[string]map[int]bool {
 	return braces
 }
 
-// unusedImportRemovals returns deletions for the imports that the errors
+// UnusedImportRemovals returns deletions for the imports that the errors
 // report as newly unused. An import whose lines other changes edit is left.
-func unusedImportRemovals(ws *types.Workspace, changes []types.Change, errs []string) []types.Change {
+func UnusedImportRemovals(ws *types.Workspace, changes []types.Change, errs []string) []types.Change {
 	files := make(map[string]*types.File)
 
 	for _, pkg := range ws.Packages {

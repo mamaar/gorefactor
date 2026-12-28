@@ -42,6 +42,21 @@ type TypeCheckResult struct {
 // a true result as "verified clean".
 func (r *TypeCheckResult) OK() bool { return len(r.NewErrors) == 0 }
 
+// Blocker returns why the verification forbids applying its plan: the errors
+// the plan would introduce, or that it could not be checked ("" when verified
+// clean).
+func (r *TypeCheckResult) Blocker() string {
+	if len(r.NewErrors) > 0 {
+		return "applying this plan would introduce type errors: " + strings.Join(r.NewErrors, "; ")
+	}
+
+	if r.Skipped != "" {
+		return "the plan could not be verified against go/types: " + r.Skipped
+	}
+
+	return ""
+}
+
 // VerifyPlanTypesWithImporter applies plan's changes to in-memory copies of
 // the affected files and type-checks the result, writing nothing to disk. It
 // type-checks each touched package before and after the plan and reports only

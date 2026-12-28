@@ -1,6 +1,6 @@
 // Package lsp serves go to definition, type definition and implementations,
 // find references, rename, hover, call and type hierarchies, symbols,
-// diagnostics, formatting and sorted imports over the Language Server Protocol. It answers
+// diagnostics, quick fixes, formatting and sorted imports over the Language Server Protocol. It answers
 // for the text of open documents. Edits to other files it learns from the
 // client, or else by watching the folders.
 package lsp
@@ -209,9 +209,16 @@ func (s *server) start(m message) error {
 		return err
 	}
 
-	ctx, done := r.ctx, func() {}
-	if m.Method == "textDocument/diagnostic" {
+	// Those that run analyzers.
+	ctx, done, changed := r.ctx, func() {}, 0
+
+	switch m.Method {
+	case "textDocument/diagnostic":
 		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		changed = codeServerCancelled
+	case "textDocument/codeAction":
+		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		changed = codeContentModified
 	}
 
 	s.requests.Go(func() {
@@ -227,7 +234,7 @@ func (s *server) start(m message) error {
 			return err
 		})
 		if err != nil && ctx.Err() != nil && r.ctx.Err() == nil {
-			err = rpcError{Code: codeServerCancelled, Message: "the text changed"}
+			err = rpcError{Code: changed, Message: "the text changed"}
 		}
 
 		s.finish(r, result, err)
@@ -748,7 +755,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 
 		"renameProvider":             map[string]any{"prepareProvider": true},
 		"documentFormattingProvider": true,
-		"codeActionProvider":         map[string]any{"codeActionKinds": []string{organizeImports}},
+		"codeActionProvider":         map[string]any{"codeActionKinds": []string{quickFix, sourceFixAll, organizeImports}},
 
 		"workspace": map[string]any{
 			"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},

@@ -1,6 +1,7 @@
 package navigation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -211,16 +212,43 @@ func endAt(fset *token.FileSet, file *ast.File, pos token.Pos) int {
 	return fset.PositionFor(end, false).Offset
 }
 
+// Analysis is what analyzers report in a package, with the fixes they suggest.
+// It holds until the next change.
+type Analysis struct {
+	Diagnostics []Diagnostic
+
+	view    *analysis.View
+	reports []reported // one for each of Diagnostics
+}
+
+type reported struct {
+	analyzer string
+	found    goanalysis.Diagnostic
+}
+
 // Findings returns what the analyzers of list report in the package at dir of
-// v. A package with syntax errors, or that imports one, is left alone. ctx is
-// looked at before each analyzer. What the others find is returned with the
-// joined errors of those that fail.
+// v, as Analyze does.
 func Findings(
 	ctx context.Context, v *analysis.View, dir string, list []*goanalysis.Analyzer, opts ...analyzers.Option,
 ) ([]Diagnostic, error) {
+	a, err := Analyze(ctx, v, dir, list, opts...)
+	if a == nil {
+		return nil, err
+	}
+
+	return a.Diagnostics, err
+}
+
+// Analyze runs the analyzers of list on the package at dir of v. A package with
+// syntax errors, or that imports one, is left alone. ctx is looked at before
+// each analyzer. What the others find is returned with the joined errors of
+// those that fail.
+func Analyze(
+	ctx context.Context, v *analysis.View, dir string, list []*goanalysis.Analyzer, opts ...analyzers.Option,
+) (*Analysis, error) {
 	pkg := v.Workspace.Packages[dir]
 	if pkg == nil || len(syntaxErrors(v, dir, true)) > 0 || importsBroken(v, dir) {
-		return nil, ctx.Err()
+		return &Analysis{view: v}, ctx.Err()
 	}
 
 	err := v.Parser.EnsureTypeCheckedInOrder(ctx, v.Workspace, []string{dir})
@@ -228,8 +256,13 @@ func Findings(
 		return nil, err
 	}
 
+	type finding struct {
+		Diagnostic
+		reported
+	}
+
 	var (
-		found    []Diagnostic
+		found    []finding
 		failures []error
 	)
 
@@ -254,38 +287,43 @@ func Findings(
 			severity = SeverityWarning
 		}
 
-		for _, finding := range result.Diagnostics {
-			at := fset.PositionFor(finding.Pos, false)
+		for _, d := range result.Diagnostics {
+			at := fset.PositionFor(d.Pos, false)
 
 			var end int
-			if finding.End.IsValid() {
-				end = fset.PositionFor(finding.End, false).Offset
+			if d.End.IsValid() {
+				end = fset.PositionFor(d.End, false).Offset
 			} else {
-				end = endAt(fset, fileOf(pkg, at.Filename), finding.Pos)
+				end = endAt(fset, fileOf(pkg, at.Filename), d.Pos)
 			}
 
-			found = append(found, Diagnostic{
+			found = append(found, finding{Diagnostic{
 				Path: at.Filename, Offset: at.Offset, End: end,
 				Severity: severity,
 				Source:   a.Name,
-				Message:  finding.Message,
-			})
+				Message:  d.Message,
+			}, reported{a.Name, d}})
 		}
 	}
 
-	sortDiagnostics(found)
+	slices.SortStableFunc(found, func(a, b finding) int { return compareDiagnostics(a.Diagnostic, b.Diagnostic) })
 
-	return found, errors.Join(failures...)
+	out := &Analysis{view: v}
+
+	for _, f := range found {
+		out.Diagnostics = append(out.Diagnostics, f.Diagnostic)
+		out.reports = append(out.reports, f.reported)
+	}
+
+	return out, errors.Join(failures...)
 }
 
 func sortDiagnostics(found []Diagnostic) {
-	slices.SortStableFunc(found, func(a, b Diagnostic) int {
-		if a.Path != b.Path {
-			return strings.Compare(a.Path, b.Path)
-		}
+	slices.SortStableFunc(found, compareDiagnostics)
+}
 
-		return a.Offset - b.Offset
-	})
+func compareDiagnostics(a, b Diagnostic) int {
+	return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Offset, b.Offset))
 }
 
 // Package is the package of a file, as the build configuration that includes

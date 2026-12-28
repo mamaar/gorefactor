@@ -31,9 +31,10 @@ type workspaceEdit struct {
 }
 
 type codeAction struct {
-	Title string        `json:"title"`
-	Kind  string        `json:"kind"`
-	Edit  workspaceEdit `json:"edit"`
+	Title       string        `json:"title"`
+	Kind        string        `json:"kind"`
+	Diagnostics []diagnostic  `json:"diagnostics,omitempty"`
+	Edit        workspaceEdit `json:"edit"`
 }
 
 // formatting is gofmt. A file with a syntax error stays as it is, which the
@@ -63,12 +64,14 @@ func (s *server) formatting(_ context.Context, snap *navigation.Snapshot, params
 	return s.lineEdits(content, string(formatted)), nil
 }
 
-// codeAction offers to group and sort the imports, when they are not.
-func (s *server) codeAction(_ context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+// codeAction offers the fixes of analyzers, and to group and sort the imports
+// when they are not.
+func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
 	var p struct {
 		TextDocument struct {
 			URI string `json:"uri"`
 		} `json:"textDocument"`
+		Range   span `json:"range"`
 		Context struct {
 			Only []string `json:"only"`
 		} `json:"context"`
@@ -80,22 +83,26 @@ func (s *server) codeAction(_ context.Context, snap *navigation.Snapshot, params
 	}
 
 	actions := []codeAction{}
+
+	path, content, err := editable(snap, p.TextDocument.URI)
+	if err != nil || content == nil {
+		return actions, err
+	}
+
+	fixes, err := s.fixActions(ctx, snap, path, content, p.Range, p.Context.Only)
+	if err != nil {
+		return nil, err
+	}
+
+	actions = append(actions, fixes...)
+
 	if !wanted(p.Context.Only, organizeImports) {
 		return actions, nil
 	}
 
-	path, content, err := editable(snap, p.TextDocument.URI)
-	if err != nil {
-		return nil, err
-	}
-
 	module, siblings, err := modulesOf(path)
-	if err != nil {
-		return nil, err
-	}
-
-	if module == "" {
-		return actions, nil
+	if err != nil || module == "" {
+		return actions, err
 	}
 
 	edits := s.lineEdits(content, refactor.OrganizeImports(string(content), module, siblings))
