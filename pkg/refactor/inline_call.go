@@ -25,6 +25,7 @@ type inlinee struct {
 	body       inspector.Cursor
 	params     []inlineParam // the receiver first
 	variadic   bool
+	only       int // offset of the "(" of the one call to inline, 0 for all
 }
 
 type inlineParam struct {
@@ -107,12 +108,31 @@ func (in *inlinee) callsIn(caller *evaluator) []inspector.Cursor {
 	var calls []inspector.Cursor
 
 	for c := range caller.root.Preorder((*ast.CallExpr)(nil)) {
-		if in.isCall(caller.info, c.Node().(*ast.CallExpr)) {
+		call := c.Node().(*ast.CallExpr)
+		if in.isCall(caller.info, call) && (in.only == 0 || caller.ws.FileSet.Position(call.Lparen).Offset == in.only) {
 			calls = append(calls, c)
 		}
 	}
 
 	return calls
+}
+
+// goes reports whether the plan inlines call too.
+func (c *inlineCall) goes(call *ast.CallExpr) bool {
+	return call == c.call || c.only == 0 && c.isCall(c.caller.info, call)
+}
+
+// lostComment returns a comment of the call that text does not have, or "".
+func lostComment(file *types.File, call *ast.CallExpr, text string) string {
+	for _, group := range file.AST.Comments {
+		for _, comment := range group.List {
+			if call.Pos() <= comment.Pos() && comment.Pos() < call.End() && !strings.Contains(text, comment.Text) {
+				return comment.Text
+			}
+		}
+	}
+
+	return ""
 }
 
 // inlineIn returns the edits that inline the calls in caller's file. A call
@@ -137,6 +157,15 @@ func (in *inlinee) inlineIn(caller *evaluator, what string) (changes []types.Cha
 				Type: types.InvalidOperation,
 				Message: fmt.Sprintf("cannot inline %s at %s:%d: %s",
 					in.decl.Name.Name, relToRoot(caller.ws, caller.file.Path), caller.line(at.Node().Pos()), why),
+			}
+		}
+
+		lost := lostComment(caller.file, c.call, text)
+		if lost != "" {
+			return nil, nil, &types.RefactorError{
+				Type: types.InvalidOperation,
+				Message: fmt.Sprintf("cannot inline %s at %s:%d: the comment %s inside the call would be lost",
+					in.decl.Name.Name, relToRoot(caller.ws, caller.file.Path), caller.line(at.Node().Pos()), lost),
 			}
 		}
 
@@ -513,7 +542,7 @@ func (c *inlineCall) keepsOrderAround(value inspector.Cursor) bool {
 		return n == c.call || isStmt && !holds(n)
 	}, func(n ast.Node, eff effect) {
 		call, ok := n.(*ast.CallExpr)
-		inlined := ok && !inner && c.isCall(c.caller.info, call)
+		inlined := ok && !inner && c.goes(call)
 
 		if eff == runs && !holds(n) && !inlined {
 			kept = false
@@ -554,7 +583,7 @@ func (c *inlineCall) inPlace(value inspector.Cursor) (text string, ok bool) {
 
 		outermost, fixed, why := c.caller.constantAround(c.at, typ, func(e ast.Expr) bool {
 			call, ok := e.(*ast.CallExpr)
-			return ok && c.isCall(c.caller.info, call)
+			return ok && c.goes(call)
 		})
 		if why != "" {
 			return "", false

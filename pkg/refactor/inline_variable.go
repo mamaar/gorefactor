@@ -21,6 +21,7 @@ type InlineVariableOperation struct {
 	VariableName string
 	SourceFile   string
 	Line         int // of the declaration, 0 when the file has only one
+	Column       int // see types.InlineVariableRequest
 	Parser       *analysis.GoParser
 }
 
@@ -120,7 +121,8 @@ func (op *InlineVariableOperation) declaration(e *evaluator) (*localVariable, er
 		id := c.Node().(*ast.Ident)
 
 		v, ok := e.info.Defs[id].(*gotypes.Var)
-		if !ok || id.Name != op.VariableName || op.Line != 0 && e.line(id.Pos()) != op.Line {
+		if !ok || id.Name != op.VariableName || op.Line != 0 && e.line(id.Pos()) != op.Line ||
+			op.Column != 0 && e.ws.FileSet.Position(id.Pos()).Column != op.Column {
 			continue
 		}
 

@@ -116,6 +116,7 @@ func (p *inlineFunctionPlanner) planIn(v *analysis.View, linked types.SymbolKeyS
 		FunctionName: p.req.FunctionName,
 		SourceFile:   p.req.SourceFile,
 		TargetFiles:  p.targetFiles(ws),
+		CallParen:    p.req.CallParen,
 		CachedIndex:  p.indexOf(v),
 		Parser:       v.Parser,
 	}
@@ -215,6 +216,7 @@ func (p *inlineMethodPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (co
 		MethodName:   p.req.MethodName,
 		SourceStruct: p.req.SourceStruct,
 		TargetFiles:  p.targetFiles(ws),
+		CallParen:    p.req.CallParen,
 		Parser:       v.Parser,
 	}
 	p.indexOf(v) // type-checks the view

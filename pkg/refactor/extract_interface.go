@@ -22,6 +22,7 @@ type ExtractInterfaceOperation struct {
 	Methods       []string
 	SourcePackage string
 	TargetPackage string
+	TargetFile    string // see types.ExtractInterfaceRequest
 	Parser        *analysis.GoParser
 }
 
@@ -188,6 +189,15 @@ func (op *ExtractInterfaceOperation) sourcePackage(ws *types.Workspace) (*types.
 // targetFile returns interfaces.go of the target package. A package or file
 // that does not exist yet (created) is made in memory only.
 func (op *ExtractInterfaceOperation) targetFile(ws *types.Workspace, source *types.Package) (target *types.Package, file *types.File, created bool, err error) {
+	if op.TargetFile != "" {
+		file, pkg, err := ws.FindFile(op.TargetFile)
+		if err != nil || pkg != source {
+			return nil, nil, false, op.refuse("%s is no file of %s", op.TargetFile, source.ImportPath)
+		}
+
+		return pkg, file, false, nil
+	}
+
 	dir := source.Path
 	if op.TargetPackage != "" {
 		dir = types.ResolvePackagePath(ws, op.TargetPackage)

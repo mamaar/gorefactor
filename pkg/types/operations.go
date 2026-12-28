@@ -159,6 +159,7 @@ type ExtractInterfaceRequest struct {
 	Methods       []string
 	SourcePackage string // needed when several packages declare SourceStruct
 	TargetPackage string // the source package when empty; need not exist yet
+	TargetFile    string // a file of the source package to add to, instead of interfaces.go
 }
 
 // ExtractVariableRequest represents extracting a variable from an expression
@@ -168,6 +169,7 @@ type ExtractVariableRequest struct {
 	EndLine      int
 	VariableName string
 	Expression   string
+	Column       int // of the expression on StartLine, in bytes from 1; the first one on the lines when 0
 }
 
 // InlineMethodRequest represents inlining a method call with its implementation
@@ -175,6 +177,7 @@ type InlineMethodRequest struct {
 	MethodName   string
 	SourceStruct string
 	TargetFile   string     // the file to inline in, empty for every file
+	CallParen    int        // offset in TargetFile of the "(" of the one call to inline, 0 for all
 	CallSites    []CallSite // Specific call sites to inline, empty means all
 }
 
@@ -183,6 +186,7 @@ type InlineVariableRequest struct {
 	VariableName string
 	SourceFile   string
 	Line         int // of the declaration, 0 when the file has only one
+	Column       int // of the declared name, in bytes from 1; 0 when the line has only one
 }
 
 // InlineFunctionRequest represents inlining a function call with its implementation
@@ -190,6 +194,7 @@ type InlineFunctionRequest struct {
 	FunctionName string
 	SourceFile   string
 	TargetFiles  []string // Files where to inline the function
+	CallParen    int      // offset in the one target file of the "(" of the one call to inline, 0 for all
 }
 
 // CallSite represents a specific location where a method/function is called
