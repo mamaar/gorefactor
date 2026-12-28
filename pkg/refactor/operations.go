@@ -1167,6 +1167,14 @@ func (op *RenamePackageOperation) Validate(ws *types.Workspace) error {
 		}
 	}
 
+	reason := reservedPackageName(op.Request.NewPackageName)
+	if reason != "" {
+		return &types.RefactorError{
+			Type:    types.InvalidOperation,
+			Message: fmt.Sprintf("cannot rename package %s to %s: %s", name, op.Request.NewPackageName, reason),
+		}
+	}
+
 	// OldPackageName is optional; when given it must match the current name
 	if op.Request.OldPackageName != "" && op.Request.OldPackageName != name {
 		return &types.RefactorError{
@@ -1184,6 +1192,20 @@ func (op *RenamePackageOperation) Validate(ws *types.Workspace) error {
 	}
 
 	return nil
+}
+
+// reservedPackageName returns why no importable package can be called name, or "".
+func reservedPackageName(name string) string {
+	switch {
+	case name == "main":
+		return "package main is a command, which nothing can import"
+	case name == "init":
+		return "nothing can import a package under the name init"
+	case strings.HasSuffix(name, "_test"):
+		return "the _test suffix is for external test packages"
+	}
+
+	return ""
 }
 
 func (op *RenamePackageOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {
