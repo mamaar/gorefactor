@@ -336,3 +336,20 @@ func TestServe_QuickFixesAParameterTheModuleDoesNotReadOnceSaved(t *testing.T) {
 		t.Errorf("fixes of the saved text: %v", titled(got))
 	}
 }
+
+func TestServe_QuickFixesOfASelectionAreBounded(t *testing.T) {
+	text := "package a\n\n" + strings.Repeat("func _(x, y int) bool { return !(x != y) }\n", maxQuickFixes+5)
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "a.go": text})
+	path := filepath.Join(root, "a.go")
+	c := connect(t)
+	c.start(t, root)
+
+	got := result[[]codeAction](t, c.ask(t, "textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"range":        span{End: position{Line: maxQuickFixes + 5}},
+		"context":      map[string]any{"diagnostics": []any{}, "only": []string{quickFix}},
+	}))
+	if len(got) != maxQuickFixes {
+		t.Errorf("got %d fixes, want %d", len(got), maxQuickFixes)
+	}
+}

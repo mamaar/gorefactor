@@ -15,6 +15,10 @@ import (
 const (
 	quickFix     = "quickfix"
 	sourceFixAll = "source.fixAll"
+
+	// Each quick fix type-checks the package, so a large selection would take
+	// seconds. Ceiling: fix all has the rest.
+	maxQuickFixes = 50
 )
 
 // fixActions offers the fixes of the findings that reach into at, and all that
@@ -78,6 +82,10 @@ func (s *server) fixActions(
 		for _, fix := range slices.Concat(analysis.Fixes(reached), s.diagnosis.fixesOfModule(path, content, reached)) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+
+			if len(actions) == maxQuickFixes {
+				break
 			}
 
 			changes, blocker := navigation.VerifyFix(pkg.View, fix.Changes)
