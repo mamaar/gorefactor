@@ -308,6 +308,11 @@ func (g *generator) implement(named *gotypes.Named, pointer *bool, want gotypes.
 				return nil, refuseGenerating("only %s can declare its method %s", m.Pkg().Path(), m.Name())
 			}
 
+			err := refuseDeclaredInLeftOut(g.ws, decls.file, obj.Name(), m.Name())
+			if err != nil {
+				return nil, err
+			}
+
 			missing = append(missing, m)
 		case !isMethod:
 			return nil, refuseGenerating("%s has a field %s, so it cannot have the method", obj.Name(), m.Name())

@@ -67,6 +67,11 @@ func (op *ExtractInterfaceOperation) Execute(ws *types.Workspace) (*types.Refact
 		return nil, op.refuse("%s is already declared in %s", op.InterfaceName, rootRelative(ws, target.Path))
 	}
 
+	err = refuseDeclaredInLeftOut(ws, file, "", op.InterfaceName)
+	if err != nil {
+		return nil, err
+	}
+
 	methods, err := op.methodSet(source, target)
 	if err != nil {
 		return nil, err

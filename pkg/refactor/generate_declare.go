@@ -311,6 +311,11 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 
 	call, at := calledAt(c)
 	if call != nil {
+		err := refuseDeclaredInLeftOut(g.ws, ev.file, "", id.Name)
+		if err != nil {
+			return nil, err
+		}
+
 		sig, err := g.signatureText(ev, call, at, imports, map[string]bool{})
 		if err != nil {
 			return nil, err
@@ -346,6 +351,11 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 
 	for s := c; ; s = s.Parent() {
 		if _, ok := s.Parent().Node().(*ast.File); ok {
+			err := refuseDeclaredInLeftOut(g.ws, ev.file, "", id.Name)
+			if err != nil {
+				return nil, err
+			}
+
 			g.insert(ev.file, g.endOfDecl(ev, c), "\n\n"+declaration, "Declare "+id.Name)
 
 			break
@@ -392,6 +402,11 @@ func (g *generator) declareMember(ev *evaluator, c inspector.Cursor, sel *ast.Se
 
 	if !token.IsExported(name) && decls.pkg.Path != ev.pkg.Path {
 		return nil, refuseGenerating("%s is unexported: only %s could use it", name, decls.pkg.ImportPath)
+	}
+
+	err = refuseDeclaredInLeftOut(g.ws, decls.file, obj.Name(), name)
+	if err != nil {
+		return nil, err
 	}
 
 	call, at := calledAt(c)

@@ -83,12 +83,17 @@ func (e *DefaultEngine) AddTest(ws *types.Workspace, path string, offset int) (*
 			return nil, refuseGenerating("%s is not built here", rootRelative(ws, testPath))
 		}
 
-		file, pkg = &types.File{Path: testPath, OriginalContent: []byte("package " + ev.pkg.Name + "\n")}, ev.pkg
+		file, pkg = &types.File{Path: testPath, Package: ev.pkg, OriginalContent: []byte("package " + ev.pkg.Name + "\n")}, ev.pkg
 
 		file.AST, err = parser.ParseFile(ws.FileSet, testPath, file.OriginalContent, 0)
 		if err != nil {
 			return nil, fmt.Errorf("parse the new test file: %w", err)
 		}
+	}
+
+	err = refuseDeclaredInLeftOut(ws, file, "", testName)
+	if err != nil {
+		return nil, err
 	}
 
 	imports := g.importsOf(pkg, file)

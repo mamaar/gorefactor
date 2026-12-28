@@ -524,6 +524,16 @@ func buildVerifiedExtractPlan(
 	kind, name, decl, call string,
 	importer gotypes.Importer,
 ) (*types.RefactoringPlan, error) {
+	receiver := ""
+	if kind == "method" {
+		receiver = receiverTypeName(an.EnclosingFunc)
+	}
+
+	err := refuseDeclaredInLeftOut(ws, sourceFile, receiver, name)
+	if err != nil {
+		return nil, err
+	}
+
 	content := string(sourceFile.OriginalContent)
 
 	blockStart, blockEnd, ok := lineByteSpan(content, startLine, endLine)

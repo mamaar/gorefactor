@@ -121,17 +121,8 @@ func requirementFor(f *SourceFile, primary BuildConfig) (BuildConfig, *Uncovered
 		return BuildConfig{}, u
 	}
 
-	subsets := subsetsBySize(atoms)
-
-	for _, port := range portsFor(primary) {
-		for _, cgo := range []bool{primary.Cgo, !primary.Cgo} {
-			for _, subset := range subsets {
-				cfg := NewBuildConfig(port[0], port[1], cgo, slices.Concat(primary.Tags, subset)...)
-				if cfg.MatchesFile(f) {
-					return cfg, nil
-				}
-			}
-		}
+	if cfg, ok := firstConfig(primary, atoms, f); ok {
+		return cfg, nil
 	}
 
 	u.Reason = "unsatisfiable build constraint"
@@ -140,6 +131,41 @@ func requirementFor(f *SourceFile, primary BuildConfig) (BuildConfig, *Uncovered
 	}
 
 	return BuildConfig{}, u
+}
+
+// firstConfig returns the first configuration that includes all files, trying
+// ports, cgo and the subsets of the custom tags atoms.
+func firstConfig(primary BuildConfig, atoms []string, files ...*SourceFile) (BuildConfig, bool) {
+	subsets := subsetsBySize(atoms)
+
+	for _, port := range portsFor(primary) {
+		for _, cgo := range []bool{primary.Cgo, !primary.Cgo} {
+			for _, subset := range subsets {
+				cfg := NewBuildConfig(port[0], port[1], cgo, slices.Concat(primary.Tags, subset)...)
+				if matchesAll(cfg, files) {
+					return cfg, true
+				}
+			}
+		}
+	}
+
+	return BuildConfig{}, false
+}
+
+// CanBuildTogether reports whether some build configuration includes both a and
+// b. Files with more custom tags than are tried are taken to be.
+func CanBuildTogether(a, b *SourceFile) bool {
+	atoms := slices.Concat(positiveCustomTags(fileConstraint(a)), positiveCustomTags(fileConstraint(b)))
+	slices.Sort(atoms)
+	atoms = slices.DeleteFunc(slices.Compact(atoms), isIgnoreTag)
+
+	if len(atoms) > maxCustomTags {
+		return true
+	}
+
+	_, ok := firstConfig(DefaultBuildConfig(), atoms, a, b)
+
+	return ok
 }
 
 const ignoreReason = "//go:build ignore"
