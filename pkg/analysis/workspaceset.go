@@ -259,6 +259,19 @@ func (s *WorkspaceSet) buildView(cfg BuildConfig) *View {
 	return &View{Config: cfg, Workspace: ws, Parser: parser, Resolver: resolver, Analyzer: analyzer}
 }
 
+// Lenient returns a view of the same files and configuration that keeps the test
+// files with type errors, to plan what stays within one file.
+func (v *View) Lenient() *View {
+	parser := newViewParser(v.Parser.logger, v.Parser.sources, v.Config)
+	parser.partial = true
+	parser.modules = v.Parser.modules
+
+	ws := parser.projectWorkspace(v.Workspace.RootPath, v.Workspace.Module)
+	parser.importer.fallback = v.Parser.importer
+
+	return &View{Config: v.Config, Workspace: ws, Parser: parser}
+}
+
 // Primary returns the view of the configuration the set was loaded under.
 func (s *WorkspaceSet) Primary() *View { return s.primary }
 

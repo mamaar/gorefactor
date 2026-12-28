@@ -626,3 +626,16 @@ func TestServe_RenameUnexportsWhatAnExternalTestPackageDeclares(t *testing.T) {
 	got := renamed(t, renameAt(t, c, cursor(t, path, texts["p_test.go"], "func Help"), "helper"), root, texts)
 	wantTexts(t, got, replaced(texts, "Helper", "helper", "p_test.go", "p2_test.go"))
 }
+
+// The state of a test before the code it asks for is written.
+func TestServe_RenameALocalInATestFileThatDoesNotTypeCheck(t *testing.T) {
+	texts := map[string]string{
+		"a.go":      "package a\n",
+		"a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestZ(t *testing.T) {\n\tloc := 1\n\t_ = loc\n\tundefined(loc)\n}\n",
+	}
+	c, root := renaming(t, texts, false)
+	path := filepath.Join(root, "a_test.go")
+
+	got := renamed(t, renameAt(t, c, cursor(t, path, texts["a_test.go"], "\tlo"), "value"), root, texts)
+	wantTexts(t, got, replaced(texts, "loc", "value", "a_test.go"))
+}

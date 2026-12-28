@@ -99,23 +99,18 @@ func openLocalFile(v *analysis.View, path string) (*localFile, error) {
 		}
 	}
 
-	pkg := v.Workspace.Packages[filepath.Dir(path)]
-	if pkg == nil {
+	pkg, file := checkedFile(v, path)
+	if file == nil {
 		return nil, errNotInBuild
 	}
 
-	file := pkg.Files[filepath.Base(path)]
-	if file == nil {
-		file = pkg.TestFiles[filepath.Base(path)]
-	}
-
-	if file == nil {
-		return nil, errNotInBuild
+	// A test file with a type error is left out of the check.
+	if pkg.TypesInfo == nil || pkg.TypesInfo.Scopes[file.AST] == nil {
+		v = v.Lenient()
+		pkg, file = checkedFile(v, path)
 	}
 
 	f := &localFile{ws: v.Workspace, path: file.Path, ast: file.AST}
-
-	v.Parser.EnsureTypeChecked(v.Workspace, pkg)
 
 	if pkg.TypesInfo == nil || pkg.TypesInfo.Scopes[file.AST] == nil {
 		return nil, f.refuse(types.InvalidOperation, "%s does not type-check: %v", relToRoot(v.Workspace, path), pkg.ExcludedTestFiles[filepath.Base(path)])
@@ -126,6 +121,26 @@ func openLocalFile(v *analysis.View, path string) (*localFile, error) {
 	f.collectIdents()
 
 	return f, nil
+}
+
+// checkedFile returns the file at path and its package, type-checked, or nils
+// when v does not include it.
+func checkedFile(v *analysis.View, path string) (*types.Package, *types.File) {
+	pkg := v.Workspace.Packages[filepath.Dir(path)]
+	if pkg == nil {
+		return nil, nil
+	}
+
+	file := pkg.Files[filepath.Base(path)]
+	if file == nil {
+		file = pkg.TestFiles[filepath.Base(path)]
+	}
+
+	if file != nil {
+		v.Parser.EnsureTypeChecked(v.Workspace, pkg)
+	}
+
+	return pkg, file
 }
 
 func (f *localFile) collectIdents() {
