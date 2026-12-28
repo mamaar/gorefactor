@@ -16,6 +16,7 @@ type InlineMethodOperation struct {
 	MethodName   string
 	SourceStruct string
 	TargetFiles  []string
+	CallParen    int // see types.InlineMethodRequest
 	Parser       *analysis.GoParser
 }
 
@@ -66,6 +67,8 @@ func (op *InlineMethodOperation) Execute(ws *types.Workspace) (*types.Refactorin
 	if err != nil {
 		return nil, err
 	}
+
+	in.only = op.CallParen
 
 	callers, err := op.callers(ws)
 	if err != nil {
@@ -153,6 +156,8 @@ func (op *InlineMethodOperation) targetMethod(ws *types.Workspace) (*types.Symbo
 			return nil, err
 		}
 
+		in.only = op.CallParen
+
 		if slices.ContainsFunc(callers, func(caller *evaluator) bool { return len(in.callsIn(caller)) > 0 }) {
 			called = append(called, m)
 			files = append(files, relToRoot(ws, m.File))
@@ -224,6 +229,7 @@ type InlineFunctionOperation struct {
 	FunctionName string
 	SourceFile   string
 	TargetFiles  []string
+	CallParen    int // see types.InlineFunctionRequest
 
 	// CachedIndex, when set, finds the references that are no plain call.
 	CachedIndex *analysis.ReferenceIndex
@@ -268,6 +274,8 @@ func (op *InlineFunctionOperation) Execute(ws *types.Workspace) (*types.Refactor
 	if err != nil {
 		return nil, err
 	}
+
+	in.only = op.CallParen
 
 	var callers []*evaluator
 

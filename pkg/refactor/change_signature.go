@@ -91,6 +91,7 @@ func (req ChangeSignatureRequest) operation(logger *slog.Logger) *ChangeSignatur
 		DerefParam:           deref,
 		RemoveParam:          removeParam,
 		GroupParams:          req.Subcommand == "group_params",
+		MoveParam:            req.Subcommand == "move_param",
 		NarrowParam:          req.Subcommand == "narrow_param",
 		NarrowReturn:         req.Subcommand == "narrow_return",
 		CachedIndex:          req.CachedIndex,
@@ -130,6 +131,10 @@ type ChangeSignatureOperation struct {
 	// GroupParams moves the parameters NewParams lacks into a new struct, the
 	// type of the one parameter that only NewParams has.
 	GroupParams bool
+
+	// MoveParam puts the parameters in the order of NewParams, and the
+	// arguments of every call with them.
+	MoveParam bool
 
 	// NarrowParam and NarrowReturn change the one parameter or result whose
 	// type differs from an interface to a concrete type that implements it.
@@ -404,6 +409,19 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 		}
 
 		return op.planGroup(ws, idx, &funcDecl{Decl: decl, Pkg: sourcePackage, File: sourceFile}, funcs[0])
+	}
+
+	if op.MoveParam {
+		if isIface || op.PropagateToInterface {
+			return nil, fmt.Errorf("move_param: interface methods and propagate are not supported")
+		}
+
+		funcs, err := op.changedFuncs(sourcePackage, sourceFile, typeName, methodName, isIface, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		return op.planMove(ws, idx, &funcDecl{Decl: decl, Pkg: sourcePackage, File: sourceFile}, funcs[0])
 	}
 
 	if op.NarrowParam || op.NarrowReturn {
@@ -1124,6 +1142,11 @@ func (op *ChangeSignatureOperation) generateNewCall(callExpr *ast.CallExpr, ref 
 	}
 
 	if op.RemoveParam {
+		if file := op.findFileByPath(ref, ws); hasCommentOutside(file, callExpr.Lparen, callExpr.Rparen, callExpr.Args) {
+			op.refuse(ws, callExpr.Pos(), "a comment between the arguments would be lost; move it first")
+			return ""
+		}
+
 		args, reason := op.removeArg(callExpr, existingArgs, info)
 		if reason != "" {
 			op.refuse(ws, callExpr.Pos(), reason)

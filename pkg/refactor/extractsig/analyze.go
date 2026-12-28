@@ -19,9 +19,11 @@
 package extractsig
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"go/ast"
+	"go/scanner"
 	"go/token"
 	gotypes "go/types"
 	"slices"
@@ -317,12 +319,17 @@ func (a *analyzer) locate(startLine, endLine int) error {
 	bestSpan := token.Pos(-1)
 	consider := func(list []ast.Stmt) {
 		for i := range list {
-			if a.line(list[i].Pos()) != startLine {
+			switch list[i].(type) {
+			case *ast.CaseClause, *ast.CommClause:
+				return // the clauses of a switch or select, which are no statements to move
+			}
+
+			if a.line(list[i].Pos()) != startLine || !a.startsItsLine(list[i].Pos()) {
 				continue
 			}
 
 			for j := i; j < len(list); j++ {
-				if a.line(list[j].End()) != endLine {
+				if a.line(list[j].End()) != endLine || !a.endsItsLine(list[j].End()) {
 					continue
 				}
 				// Prefer the tightest match, which is the innermost block:
@@ -350,7 +357,7 @@ func (a *analyzer) locate(startLine, endLine int) error {
 	})
 
 	if best == nil {
-		return refuse("line range %d-%d does not align to statement boundaries; a block must start at the first line of a statement and end at the last line of a statement", startLine, endLine)
+		return refuse("line range %d-%d does not align to statement boundaries; a block must be whole statements on lines of their own, from the first line of one to the last line of one", startLine, endLine)
 	}
 
 	a.stmts = best
@@ -358,6 +365,47 @@ func (a *analyzer) locate(startLine, endLine int) error {
 	a.blockEnd = best[len(best)-1].End()
 
 	return a.locateInnerFunc()
+}
+
+// startsItsLine reports whether only comments and space share the line with
+// what starts at pos, before it.
+func (a *analyzer) startsItsLine(pos token.Pos) bool {
+	end := a.offset(pos)
+	src := a.file.OriginalContent
+	start := bytes.LastIndexByte(src[:end], '\n') + 1
+
+	return blank(src[start:end])
+}
+
+// endsItsLine is startsItsLine for what follows pos.
+func (a *analyzer) endsItsLine(pos token.Pos) bool {
+	rest, _, _ := bytes.Cut(a.file.OriginalContent[a.offset(pos):], []byte{'\n'})
+
+	return blank(rest)
+}
+
+// blank reports whether src is nothing but comments, semicolons and space. A
+// comment that src only opens or closes counts as code.
+func blank(src []byte) bool {
+	var (
+		sc     scanner.Scanner
+		broken bool
+	)
+
+	file := token.NewFileSet().AddFile("", -1, len(src))
+	sc.Init(file, src, func(token.Position, string) { broken = true }, scanner.ScanComments)
+
+	for {
+		_, tok, _ := sc.Scan()
+
+		switch tok {
+		case token.EOF:
+			return !broken
+		case token.COMMENT, token.SEMICOLON:
+		default:
+			return false
+		}
+	}
 }
 
 // locateInnerFunc records the innermost function containing the selection.
@@ -699,7 +747,7 @@ func (a *analyzer) collectParams() ([]Param, error) {
 			return nil, fmt.Errorf("collect params: %w", err)
 		}
 
-		byPointer := mustNotCopy(obj.Type())
+		byPointer := mustNotCopy(obj.Type()) || a.aliased(obj)
 		if !byPointer && (a.writeFirst(obj) || a.knownZero(obj)) {
 			a.localObjs = append(a.localObjs, obj)
 			a.localDecls = append(a.localDecls, Result{Name: obj.Name(), Type: typeStr})
@@ -738,13 +786,18 @@ func contextRank(obj gotypes.Object) int {
 // `var x T` can move; anything else is refused.
 func (a *analyzer) hoistNoCopy(params []Param) ([]Param, error) {
 	for _, obj := range a.blockDeclaredVars() {
-		if !mustNotCopy(obj.Type()) || !a.usedAfterBlock(obj) {
+		if !a.usedAfterBlock(obj) || !mustNotCopy(obj.Type()) && !a.aliased(obj) {
 			continue
 		}
 
 		decl := a.topLevelVarDecl(obj)
 		if decl == nil {
-			return nil, refuse("variable %s is declared in the block and used after it, but its type must not be copied and its declaration is not a plain `var %s T` statement, so it can neither be returned nor hoisted to the call site", obj.Name(), obj.Name())
+			why := "its type must not be copied"
+			if !mustNotCopy(obj.Type()) {
+				why = "a closure or pointer keeps hold of it, so it must not be copied"
+			}
+
+			return nil, refuse("variable %s is declared in the block and used after it, but %s and its declaration is not a plain `var %s T` statement, so it can neither be returned nor hoisted to the call site", obj.Name(), why, obj.Name())
 		}
 
 		typeStr, err := a.renderType(obj.Type(), fmt.Sprintf("variable %s", obj.Name()))
@@ -1531,22 +1584,20 @@ func (a *analyzer) bodyText() (string, error) {
 		return "", refuse("could not map the selected statements back to source offsets")
 	}
 
-	// Extend the start back to the beginning of the line so the first line
-	// carries its indentation; otherwise it looks like the least-indented
-	// line and the dedent below becomes a no-op.
-	lineStart := start
-	for lineStart > 0 && src[lineStart-1] != '\n' {
-		lineStart--
+	// Whole lines, which hold nothing but the statements and comments.
+	start = bytes.LastIndexByte(src[:start], '\n') + 1
+
+	i := bytes.IndexByte(src[end:], '\n')
+	if i < 0 {
+		i = len(src) - end
 	}
 
-	if strings.TrimLeft(string(src[lineStart:start]), " \t") == "" {
-		start = lineStart
-	}
+	end = len(bytes.TrimRight(src[:end+i], " \t\r"))
 
 	edits := append(a.pointerEdits(), a.guardEdits()...)
 	edits = append(edits, a.hoistEdits...)
 
-	return dedent(applyEdits(string(src[start:end]), start, edits)), nil
+	return dedent(strings.ReplaceAll(applyEdits(string(src[start:end]), start, edits), "\r\n", "\n")), nil
 }
 
 // edit replaces src[start:end] (file offsets) with text.
@@ -1600,7 +1651,10 @@ func (a *analyzer) pointerEdits() []edit {
 
 			switch p := parent.(type) {
 			case *ast.SelectorExpr:
-				if p.X == id {
+				// A pointer to a struct reaches its fields, one to a pointer
+				// or an interface does not.
+				t := a.info.Uses[id].Type()
+				if p.X == id && !isPointer(t) && !gotypes.IsInterface(t) {
 					return true
 				}
 			case *ast.UnaryExpr:

@@ -5,7 +5,6 @@ import (
 	"context"
 	"go/format"
 	"slices"
-	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/navigation"
@@ -60,7 +59,7 @@ func (s *server) fixActions(
 	action := func(a codeAction, changes []types.Change) error {
 		edit, err := s.editOfChanges(snap, pkg, changes, versions)
 		if edit != nil {
-			a.Edit = *edit
+			a.Edit = edit
 			actions = append(actions, a)
 		}
 
@@ -147,30 +146,35 @@ func (s *server) editOfChanges(
 			return nil, nil //nolint:nilnil // not to be edited
 		}
 
-		// A file with CRLF line ends gets its new lines with them.
-		if bytes.Contains(content, []byte("\r\n")) {
-			for i := range of {
-				of[i].NewText = strings.ReplaceAll(strings.ReplaceAll(of[i].NewText, "\r\n", "\n"), "\n", "\r\n")
-			}
-		}
-
-		after, err := refactor.NewSerializer().ApplyChangesToContent(content, of)
+		edits[path], err = s.rewritten(content, of)
 		if err != nil {
 			return nil, err
 		}
-
-		before, err := format.Source(content)
-		if err == nil && bytes.Equal(before, content) {
-			after, err = format.Source(after)
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		edits[path] = s.lineEdits(content, string(after))
 	}
 
 	edit := s.editOfFiles(edits, versions)
 
 	return &edit, nil
+}
+
+// keptFormatted returns after, gofmted when before is.
+func keptFormatted(before, after []byte, crlf bool) ([]byte, error) {
+	if crlf {
+		before = bytes.ReplaceAll(before, []byte("\r\n"), []byte("\n"))
+		after = bytes.ReplaceAll(after, []byte("\r\n"), []byte("\n"))
+	}
+
+	formatted, err := format.Source(before)
+	if err == nil && bytes.Equal(formatted, before) {
+		after, err = format.Source(after)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if crlf {
+		after = bytes.ReplaceAll(after, []byte("\n"), []byte("\r\n"))
+	}
+
+	return after, nil
 }

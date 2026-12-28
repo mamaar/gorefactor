@@ -540,6 +540,7 @@ func (e *DefaultEngine) ExtractInterface(ws *types.Workspace, req types.ExtractI
 		Methods:       req.Methods,
 		SourcePackage: req.SourcePackage,
 		TargetPackage: req.TargetPackage,
+		TargetFile:    req.TargetFile,
 		Parser:        e.parserFor(ws),
 	}
 
@@ -568,6 +569,7 @@ func (e *DefaultEngine) ExtractVariable(ws *types.Workspace, req types.ExtractVa
 		EndLine:      req.EndLine,
 		VariableName: req.VariableName,
 		Expression:   req.Expression,
+		Column:       req.Column,
 		Parser:       e.parserFor(ws),
 	}
 
@@ -608,6 +610,11 @@ func (e *DefaultEngine) ExtractConstant(ws *types.Workspace, req types.ExtractCo
 		return nil, fmt.Errorf("failed to generate extract constant plan: %w", err)
 	}
 
+	err = requireCompiles(ws, plan, e.Importer(ws), "extracting constant "+req.ConstantName)
+	if err != nil {
+		return nil, err
+	}
+
 	plan.Operations = []types.Operation{operation}
 
 	return plan, nil
@@ -637,6 +644,7 @@ func (e *DefaultEngine) InlineVariable(ws *types.Workspace, req types.InlineVari
 		VariableName: req.VariableName,
 		SourceFile:   req.SourceFile,
 		Line:         req.Line,
+		Column:       req.Column,
 		Parser:       e.parserFor(ws),
 	}
 

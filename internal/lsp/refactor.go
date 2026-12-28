@@ -1,0 +1,434 @@
+package lsp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/token"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/navigation"
+	"github.com/mamaar/gorefactor/pkg/refactor"
+	"github.com/mamaar/gorefactor/pkg/types"
+)
+
+// planner plans a refactoring on a strict engine. ws is the view that has the
+// file the action was asked for.
+type planner func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error)
+
+// refactoring is what an action would do at a selection.
+type refactoring struct {
+	title string
+	// prepare asks snap for what the planner needs and returns it.
+	prepare func(ctx context.Context, snap *navigation.Snapshot) (planner, error)
+	// signature is the function whose callers, also in other modules, change.
+	signature *navigation.Target
+}
+
+// refactorAction is one kind of code action. find tells from the syntax alone
+// whether there is something at the selection for it to do.
+type refactorAction struct {
+	kind string
+	find func(at *selected) *refactoring
+}
+
+// actionData is what codeAction/resolve needs to plan an action again.
+type actionData struct {
+	Kind    string `json:"kind"`
+	URI     string `json:"uri"`
+	Range   span   `json:"range"`
+	Version int    `json:"version"`
+}
+
+// refactorActions offers the refactorings at the range. A client that resolves
+// actions gets their edits then; another only for the kinds it asks for, and
+// only those that the planners accept.
+func (s *server) refactorActions(
+	ctx context.Context, snap *navigation.Snapshot, uri, path string, content []byte, within span, only []string,
+) ([]codeAction, error) {
+	if !s.resolvesActions && len(only) == 0 {
+		return nil, nil
+	}
+
+	var offered []refactorAction
+
+	for _, a := range refactorings {
+		if wanted(only, a.kind) {
+			offered = append(offered, a)
+		}
+	}
+
+	if len(offered) == 0 {
+		return nil, nil
+	}
+
+	at, ok, err := s.selection(path, content, within)
+	if err != nil || !ok {
+		return nil, err
+	}
+
+	var actions []codeAction
+
+	found := make(map[string]*refactoring)
+	version := s.diagnosis.versions()[path]
+
+	for _, a := range offered {
+		r := a.find(at)
+		if r == nil {
+			continue
+		}
+
+		actions = append(actions, codeAction{
+			Title: r.title, Kind: a.kind, Data: &actionData{Kind: a.kind, URI: uri, Range: within, Version: version},
+		})
+		found[a.kind] = r
+	}
+
+	if s.resolvesActions {
+		return actions, nil
+	}
+
+	// Ended by any change from here on, which snap so far holds off.
+	unchanged := s.diagnosis.current()
+
+	// Each plan gives up its snapshot, so it takes one of its own, which this one must not be in the way of.
+	snap.Release()
+
+	planned := actions[:0]
+
+	for _, a := range actions {
+		fresh, err := s.nav.Snapshot()
+		if err != nil {
+			return nil, err
+		}
+
+		edit, err := s.refactorEdit(ctx, fresh, path, found[a.Kind])
+		fresh.Release()
+
+		refusal, isRefusal := errors.AsType[rpcError](err)
+
+		switch {
+		case isRefusal && refusal.Code == codeRequestFailed:
+			s.logger.Debug("action not offered", "file", path, "action", a.Title, "reason", refusal.Message)
+		case err != nil:
+			return nil, err
+		default:
+			a.Edit, a.Data = edit, nil
+			planned = append(planned, a)
+		}
+	}
+
+	if unchanged.Err() != nil {
+		return nil, rpcError{Code: codeContentModified, Message: "the text changed while planning"}
+	}
+
+	return planned, nil
+}
+
+// resolveCodeAction fills in the edit of an action.
+func (s *server) resolveCodeAction(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	var action codeAction
+
+	err := json.Unmarshal(params, &action)
+	if err != nil {
+		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
+	}
+
+	data := action.Data
+	if data == nil {
+		return action, nil
+	}
+
+	path, content, err := editable(snap, data.URI)
+	if err != nil {
+		return nil, err
+	}
+
+	moved := rpcError{Code: codeContentModified, Message: "the text changed since the action was offered"}
+	if s.diagnosis.versions()[path] != data.Version {
+		return nil, moved
+	}
+
+	i := slices.IndexFunc(refactorings, func(a refactorAction) bool { return a.kind == data.Kind })
+	if i < 0 {
+		return nil, rpcError{Code: codeInvalidParams, Message: "unknown action " + data.Kind}
+	}
+
+	at, ok, err := s.selection(path, content, data.Range)
+	if err != nil {
+		return nil, err
+	}
+
+	var r *refactoring
+	if ok {
+		r = refactorings[i].find(at)
+	}
+
+	if r == nil {
+		return nil, moved
+	}
+
+	action.Edit, err = s.refactorEdit(ctx, snap, path, r)
+	if err != nil {
+		return nil, err
+	}
+
+	return action, nil
+}
+
+// refactorEdit plans r, asked for in the file at path, and returns its edit.
+// It releases snap before planning.
+func (s *server) refactorEdit(
+	ctx context.Context, snap *navigation.Snapshot, path string, r *refactoring,
+) (*workspaceEdit, error) {
+	// Ended by any change from here on, which the snapshot so far holds off.
+	unchanged := s.diagnosis.current()
+
+	plan, err := r.prepare(ctx, snap)
+	if err != nil {
+		return nil, refused(err)
+	}
+
+	roots := snap.ModuleRoots()
+	req := &renameRequest{target: r.signature, open: snap.Overlay(), root: rootOf(roots, path)}
+	req.dirs = []string{req.root}
+
+	if req.root == "" {
+		return nil, refused(errors.New("the file is in no module of the workspace"))
+	}
+
+	if t := r.signature; t != nil {
+		linked, err := analysis.LinkedModules(roots, req.root)
+
+		switch {
+		case err == nil:
+			req.dirs = linked
+		case token.IsExported(t.Name):
+			return nil, refused(err)
+		}
+	}
+
+	versions := s.diagnosis.versions()
+
+	snap.Release()
+
+	files, generated, err := s.planRefactoring(ctx, req, path, plan)
+
+	err = s.settled(unchanged, err)
+	if err != nil {
+		return nil, err
+	}
+
+	s.warnOfGenerated(req.root, "refactoring", generated)
+
+	edits := make(map[string][]textEdit, len(files))
+
+	for _, f := range files {
+		edits[f.path], err = s.rewritten(f.content, f.changes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	edit := s.editOfFiles(edits, versions)
+
+	return &edit, nil
+}
+
+// planRefactoring runs plan and returns its changes per file, and the
+// generated files among those.
+func (s *server) planRefactoring(
+	ctx context.Context, req *renameRequest, path string, plan planner,
+) ([]fileEdit, []string, error) {
+	r := s.refactorer
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	err := ctx.Err()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	r.sync(req.open)
+
+	engine := r.holding(req.dirs)
+	if engine == nil {
+		engine, err = r.engine(req.dirs, s.nav.Loading)
+		if err != nil {
+			return nil, nil, refused(err)
+		}
+	}
+
+	set := engine.WorkspaceSet()
+
+	if req.target != nil {
+		err := checkSyntaxErrors(set, req)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	ws, err := workspaceWith(set, path)
+	if err != nil {
+		return nil, nil, refused(err)
+	}
+
+	planned, err := plan(engine, ws)
+	if err != nil {
+		return nil, nil, planRefused(req.root, err)
+	}
+
+	err = checkPlan(req.root, planned)
+	if err != nil {
+		return nil, nil, refused(err)
+	}
+
+	files, err := editsOf(set, planned)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	err = outdated(set, req, files)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return files, refactor.EditedGeneratedFiles(planned.Changes), nil
+}
+
+// planRefused is refused for a planner's error: the reason and the first place
+// that stops it on one line, without the layers it passed.
+func planRefused(root string, err error) error {
+	var reason rpcError
+
+	if !errors.As(refused(err), &reason) {
+		return err
+	}
+
+	message := reason.Message
+
+	for _, layer := range []string{"execute: ", "validation failed: "} {
+		_, after, ok := strings.Cut(message, layer)
+		if ok {
+			message = after
+		}
+	}
+
+	message = strings.ReplaceAll(message, root+string(filepath.Separator), "")
+	reason.Message = strings.Replace(strings.Replace(message, ":\n  ", ": ", 1), ":\n", ": ", 1)
+
+	return reason
+}
+
+// checkPlan refuses a plan that the MCP tools would show as blocked, or that
+// leaves a place as it is.
+func checkPlan(root string, plan *types.RefactoringPlan) error {
+	if plan.Impact != nil {
+		for _, issue := range plan.Impact.PotentialIssues {
+			if issue.Severity == types.Error {
+				return errors.New(issue.Description)
+			}
+		}
+	}
+
+	if len(plan.SkippedSites) > 0 {
+		site := plan.SkippedSites[0]
+
+		file, err := filepath.Rel(root, site.File)
+		if err != nil {
+			file = site.File
+		}
+
+		return fmt.Errorf("%s:%d cannot be rewritten: %s", file, site.Line, site.Reason)
+	}
+
+	if len(plan.Changes) == 0 {
+		return errors.New("there is nothing to change here")
+	}
+
+	return nil
+}
+
+// workspaceWith returns the view of set that builds the file at path.
+func workspaceWith(set *analysis.WorkspaceSet, path string) (*types.Workspace, error) {
+	ws := set.Primary().Workspace
+
+	_, _, err := ws.FindFile(path)
+	if err == nil {
+		return ws, nil
+	}
+
+	views, err := set.Views()
+	if err != nil {
+		return nil, fmt.Errorf("load the build configurations: %w", err)
+	}
+
+	for _, v := range views {
+		_, _, err := v.Workspace.FindFile(path)
+		if err == nil {
+			return v.Workspace, nil
+		}
+	}
+
+	return nil, fmt.Errorf("no build configuration compiles %s", filepath.Base(path))
+}
+
+// unusedName returns base, or base with the first number that no file of the
+// package in dir writes as a name.
+func unusedName(set *analysis.WorkspaceSet, dir, base string) string {
+	name := base
+
+	for n := 1; ; n++ {
+		used := slices.ContainsFunc(set.Sources().Dir(dir), func(f *analysis.SourceFile) bool {
+			return namesIdentifier(f.Content, name)
+		})
+		if !used && !token.IsKeyword(name) {
+			return name
+		}
+
+		name = base + strconv.Itoa(n)
+	}
+}
+
+// holding returns a loaded engine that has the modules at dirs. r.mu must be held.
+func (r *refactorer) holding(dirs []string) *refactor.DefaultEngine {
+	for _, key := range slices.Sorted(maps.Keys(r.engines)) {
+		p := r.engines[key]
+		if !slices.ContainsFunc(dirs, func(dir string) bool { return !slices.Contains(p.dirs, dir) }) {
+			return p.engine
+		}
+	}
+
+	return nil
+}
+
+// rewritten returns the edits that make changes to content. A file that gofmt
+// left as it is stays formatted, and one with CRLF line ends keeps them.
+func (s *server) rewritten(content []byte, changes []types.Change) ([]textEdit, error) {
+	crlf := bytes.Contains(content, []byte("\r\n"))
+	if crlf {
+		for i := range changes {
+			changes[i].NewText = strings.ReplaceAll(strings.ReplaceAll(changes[i].NewText, "\r\n", "\n"), "\n", "\r\n")
+		}
+	}
+
+	after, err := refactor.NewSerializer().ApplyChangesToContent(content, changes)
+	if err != nil {
+		return nil, err
+	}
+
+	after, err = keptFormatted(content, after, crlf)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.lineEdits(content, string(after)), nil
+}

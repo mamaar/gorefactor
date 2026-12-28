@@ -326,6 +326,33 @@ func formatDeclaration(declSrc string) (string, error) {
 	return strings.TrimRight(out, "\n"), nil
 }
 
+// errRecoverInSelection is the refusal for a selection that calls recover,
+// which only works in the deferred function itself.
+var errRecoverInSelection = errors.New(
+	"the selection calls `recover`, which would recover nothing from an extracted function")
+
+// selectionCallsRecover reports whether stmts call recover outside a function
+// literal of their own.
+func selectionCallsRecover(info *gotypes.Info, stmts []ast.Stmt) bool {
+	found := false
+
+	for _, s := range stmts {
+		ast.Inspect(s, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.CallExpr:
+				id, ok := ast.Unparen(n.Fun).(*ast.Ident)
+				found = found || ok && info.Uses[id] == gotypes.Universe.Lookup("recover")
+			}
+
+			return !found
+		})
+	}
+
+	return found
+}
+
 // selectionHasDefer reports whether stmts contain a defer bound to the
 // function the selection lives in.
 //
@@ -376,6 +403,10 @@ func lineByteSpan(content string, startLine, endLine int) (int, int, bool) {
 	end := start
 	for i := startLine - 1; i < endLine; i++ {
 		end += len(lines[i])
+		if i == endLine-1 {
+			end -= len(lines[i]) - len(strings.TrimSuffix(lines[i], "\r"))
+		}
+
 		if i < endLine-1 {
 			end++ // the newline joining this line to the next
 		}
@@ -507,6 +538,12 @@ func buildVerifiedExtractPlan(
 	// definition inside that function — guarantees the two changes cannot
 	// overlap, which the plan validator rejects outright.
 	insertAt := ws.FileSet.Position(an.EnclosingFunc.End()).Offset
+	// After a comment that ends the closing brace's line.
+	rest, _, _ := strings.Cut(content[insertAt:], "\n")
+	if strings.HasPrefix(strings.TrimSpace(rest), "//") {
+		insertAt += len(strings.TrimRight(rest, "\r"))
+	}
+
 	if insertAt <= blockEnd || insertAt > len(content) {
 		return nil, &types.RefactorError{
 			Type:    types.InvalidOperation,

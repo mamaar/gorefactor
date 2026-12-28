@@ -34,10 +34,11 @@ type workspaceEdit struct {
 }
 
 type codeAction struct {
-	Title       string        `json:"title"`
-	Kind        string        `json:"kind"`
-	Diagnostics []diagnostic  `json:"diagnostics,omitempty"`
-	Edit        workspaceEdit `json:"edit"`
+	Title       string         `json:"title"`
+	Kind        string         `json:"kind"`
+	Diagnostics []diagnostic   `json:"diagnostics,omitempty"`
+	Edit        *workspaceEdit `json:"edit,omitempty"` // left out until resolved
+	Data        *actionData    `json:"data,omitempty"`
 }
 
 // formatting is gofmt. A file with a syntax error stays as it is, which the
@@ -189,22 +190,25 @@ func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, para
 
 	actions = append(actions, fixes...)
 
-	if !wanted(p.Context.Only, organizeImports) {
-		return actions, nil
+	if wanted(p.Context.Only, organizeImports) {
+		after, err := organized(ctx, snap, path, content)
+		if err != nil {
+			return nil, err
+		}
+
+		edits := s.lineEdits(content, string(after))
+		if len(edits) > 0 {
+			edit := &workspaceEdit{Changes: map[string][]textEdit{p.TextDocument.URI: edits}}
+			actions = append(actions, codeAction{Title: "Organize imports", Kind: organizeImports, Edit: edit})
+		}
 	}
 
-	after, err := organized(ctx, snap, path, content)
+	refactors, err := s.refactorActions(ctx, snap, p.TextDocument.URI, path, content, p.Range, p.Context.Only)
 	if err != nil {
 		return nil, err
 	}
 
-	edits := s.lineEdits(content, string(after))
-	if len(edits) > 0 {
-		edit := workspaceEdit{Changes: map[string][]textEdit{p.TextDocument.URI: edits}}
-		actions = append(actions, codeAction{Title: "Organize imports", Kind: organizeImports, Edit: edit})
-	}
-
-	return actions, nil
+	return append(actions, refactors...), nil
 }
 
 // organized returns content, the text of the file at path, with the imports it

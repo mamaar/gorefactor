@@ -98,6 +98,7 @@ type server struct {
 	refactorer    *refactorer
 	// documentChanges says that edits may name the version of a document.
 	documentChanges bool
+	resolvesActions bool // the client asks for the edit of a code action later
 	publishes       bool // the client takes diagnostics unasked
 	completions     completionSupport
 
@@ -121,6 +122,7 @@ var methods = map[string]method{
 	"callHierarchy/incomingCalls":       (*server).incomingCalls,
 	"callHierarchy/outgoingCalls":       (*server).outgoingCalls,
 	"completionItem/resolve":            (*server).resolveCompletion,
+	"codeAction/resolve":                (*server).resolveCodeAction,
 	"textDocument/codeAction":           (*server).codeAction,
 	"textDocument/completion":           (*server).completion,
 	"textDocument/definition":           (*server).definition,
@@ -220,7 +222,7 @@ func (s *server) start(m message) error {
 	case "textDocument/diagnostic":
 		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
 		changed = codeServerCancelled
-	case "textDocument/codeAction":
+	case "textDocument/codeAction", "codeAction/resolve":
 		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
 		changed = codeContentModified
 	}
@@ -700,6 +702,11 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 						DocumentationFormat  []string `json:"documentationFormat"`
 					} `json:"completionItem"`
 				} `json:"completion"`
+				CodeAction struct {
+					ResolveSupport struct {
+						Properties []string `json:"properties"`
+					} `json:"resolveSupport"`
+				} `json:"codeAction"`
 				DocumentSymbol struct {
 					Hierarchical bool `json:"hierarchicalDocumentSymbolSupport"`
 				} `json:"documentSymbol"`
@@ -749,6 +756,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 
 	s.relativePatterns = p.Capabilities.Workspace.DidChangeWatchedFiles.RelativePatternSupport
 	s.documentChanges = p.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
+	s.resolvesActions = slices.Contains(p.Capabilities.TextDocument.CodeAction.ResolveSupport.Properties, "edit")
 
 	if p.Capabilities.Window.WorkDoneProgress {
 		s.nav.Loading = s.loading
@@ -775,7 +783,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"renameProvider":                  map[string]any{"prepareProvider": true},
 		"documentFormattingProvider":      true,
 		"documentRangeFormattingProvider": true,
-		"codeActionProvider":              map[string]any{"codeActionKinds": []string{quickFix, sourceFixAll, organizeImports}},
+		"codeActionProvider": map[string]any{
+			"codeActionKinds": []string{quickFix, sourceFixAll, organizeImports, refactorExtract, refactorInline, refactorRewrite},
+			"resolveProvider": s.resolvesActions,
+		},
 
 		"workspace": map[string]any{
 			"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},

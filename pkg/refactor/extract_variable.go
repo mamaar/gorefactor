@@ -21,6 +21,7 @@ type ExtractVariableOperation struct {
 	EndLine      int
 	VariableName string
 	Expression   string
+	Column       int // see types.ExtractVariableRequest
 	Parser       *analysis.GoParser
 }
 
@@ -126,12 +127,17 @@ func (op *ExtractVariableOperation) find(e *evaluator) (inspector.Cursor, bool) 
 
 	for c := range e.root.Preorder() {
 		expr, ok := c.Node().(ast.Expr)
-		if ok && e.line(expr.Pos()) >= op.StartLine && e.line(expr.End()) <= op.EndLine && e.info.Types[expr].IsValue() && e.text(expr) == want {
+		if ok && op.atColumn(e, expr) && e.line(expr.Pos()) >= op.StartLine && e.line(expr.End()) <= op.EndLine && e.info.Types[expr].IsValue() && e.text(expr) == want {
 			return c, true
 		}
 	}
 
 	return inspector.Cursor{}, false
+}
+
+func (op *ExtractVariableOperation) atColumn(e *evaluator, expr ast.Expr) bool {
+	at := e.ws.FileSet.Position(expr.Pos())
+	return op.Column == 0 || at.Line == op.StartLine && at.Column == op.Column
 }
 
 // listStatement returns the innermost statement around c that another one can
