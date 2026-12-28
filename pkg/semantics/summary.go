@@ -220,8 +220,7 @@ func (b *summaryBuilder) add(fn *ssa.Function, sum *summary) {
 }
 
 func (b *summaryBuilder) effect(fn *ssa.Function, e *effect) {
-	at, chain := b.p.evidence(e)
-	out := Effect{Op: e.op, Kind: e.kind, Target: b.p.name(fn, e.loc, false), Certainty: certainty(e.may), Concurrent: e.concurrent, Position: at, Chain: chain}
+	out := b.p.render(fn, e)
 	key := fmt.Sprint(out.Op, " ", out.Target, " ", out.Concurrent)
 
 	i, ok := b.effects[key]
@@ -235,6 +234,13 @@ func (b *summaryBuilder) effect(fn *ssa.Function, e *effect) {
 	if b.out.Effects[i].Certainty == Possible && out.Certainty == Proven {
 		b.out.Effects[i] = out
 	}
+}
+
+// render returns what is reported of e, an effect of fn.
+func (p *Program) render(fn *ssa.Function, e *effect) Effect {
+	at, chain := p.evidence(e)
+
+	return Effect{Op: e.op, Kind: e.kind, Target: p.name(fn, e.loc, false), Certainty: certainty(e.may), Concurrent: e.concurrent, Position: at, Chain: chain}
 }
 
 func (b *summaryBuilder) escape(fn *ssa.Function, e *effect) {
@@ -365,8 +371,8 @@ func (p *Program) evidence(e *effect) (Position, []ChainCall) {
 	return p.position(positionOf(e.at)), chain
 }
 
-// positionOf returns the position of instr, or of its operands when it is
-// implicit in the source.
+// positionOf returns the position of instr, or for one implicit in the source
+// that of the instruction it is there for.
 func positionOf(instr ssa.Instruction) token.Pos {
 	call, ok := instr.(ssa.CallInstruction)
 	if ok && call.Common().Pos().IsValid() {
@@ -377,9 +383,19 @@ func positionOf(instr ssa.Instruction) token.Pos {
 		return instr.Pos()
 	}
 
-	for _, op := range instr.Operands(nil) {
-		if *op != nil && (*op).Pos().IsValid() {
-			return (*op).Pos()
+	switch instr := instr.(type) {
+	case *ssa.MakeClosure:
+		return instr.Fn.Pos()
+	case *ssa.Store:
+		if instr.Addr.Pos().IsValid() {
+			return instr.Addr.Pos() // of a parameter kept in memory
+		}
+	}
+
+	rest := instr.Block().Instrs
+	for _, next := range rest[slices.Index(rest, instr):] {
+		if next.Pos().IsValid() {
+			return next.Pos()
 		}
 	}
 

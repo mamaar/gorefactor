@@ -45,7 +45,7 @@ type flow struct {
 }
 
 type heldKey struct {
-	loc
+	locMay
 	depth int
 }
 
@@ -294,17 +294,20 @@ func (a *flow) contents(l locMay, at ssa.Instruction, depth int) vals {
 		a.held, a.heldAt = make(map[heldKey]vals), at
 	}
 
-	key := heldKey{l.loc, depth}
+	key := heldKey{l, depth}
 
 	vs, ok := a.held[key]
-	if !ok {
-		vs = a.findContents(l.loc, at, depth)
-		a.held[key] = vs
+	if ok {
+		return vs
 	}
 
 	if l.may {
-		return markMay(slices.Clone(vs))
+		vs = markMay(slices.Clone(a.contents(locMay{l.loc, false}, at, depth)))
+	} else {
+		vs = a.findContents(l.loc, at, depth)
 	}
+
+	a.held[key] = vs
 
 	return vs
 }

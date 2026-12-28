@@ -292,6 +292,9 @@ func isWrapper(fn *ssa.Function) bool {
 }
 
 // namedOf returns the named type t is or points to, or nil.
+// isInitializer reports whether fn sets the package variables of a package.
+func isInitializer(fn *ssa.Function) bool { return fn.Name() == "init" && fn.Synthetic != "" }
+
 func namedOf(t gotypes.Type) *gotypes.Named {
 	t = gotypes.Unalias(t)
 
