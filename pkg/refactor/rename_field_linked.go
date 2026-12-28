@@ -6,7 +6,6 @@ import (
 	"go/token"
 	gotypes "go/types"
 	"iter"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -93,7 +92,7 @@ func (op *RenameFieldOperation) linkedFields(ws *types.Workspace) ([]*gotypes.Va
 
 	linked := links.Linked(field)
 
-	err = op.checkLinked(ws, links, linked)
+	err = op.checkLinked(ws, linked)
 	if err != nil {
 		return nil, err
 	}
@@ -104,18 +103,10 @@ func (op *RenameFieldOperation) linkedFields(ws *types.Workspace) ([]*gotypes.Va
 }
 
 // checkLinked refuses fields that are outside the workspace, and a new name
-// that is taken where one of them is, or that a use of one would resolve to.
-func (op *RenameFieldOperation) checkLinked(ws *types.Workspace, links *analysis.FieldLinks, linked []*gotypes.Var) error {
-	newName := op.Request.NewFieldName
-	refuse := func(at token.Pos, format string, args ...any) error {
-		return &types.RefactorError{
-			Type: types.NameConflict,
-			Message: fmt.Sprintf("cannot rename %s to %s: ", op.label(), newName) +
-				fmt.Sprintf(format, args...) + " (" + relPos(ws, at) + ")",
-		}
-	}
-
-	declared := make(map[token.Pos]*gotypes.Var, len(linked))
+// that clashes where one of them is.
+func (op *RenameFieldOperation) checkLinked(ws *types.Workspace, linked []*gotypes.Var) error {
+	refuse := clashAt(ws, op.label(), op.Request.NewFieldName)
+	declared := make(map[token.Pos]gotypes.Object, len(linked))
 
 	for _, f := range linked {
 		declared[f.Pos()] = f
@@ -124,76 +115,9 @@ func (op *RenameFieldOperation) checkLinked(ws *types.Workspace, links *analysis
 		if err != nil {
 			return refuse(f.Pos(), "values pass between the struct and one outside the workspace, which cannot be changed")
 		}
-
-		holder := links.StructOf(f)
-		if holder == nil {
-			continue
-		}
-
-		if obj, index, _ := gotypes.LookupFieldOrMethod(holder, true, f.Pkg(), newName); obj != nil || index != nil {
-			return refuse(f.Pos(), "a struct that shares the field already has a field or method named %s", newName)
-		}
 	}
 
-	// Named types of those structs have methods.
-	for _, obj := range fileIdents(ws, func(info *gotypes.Info) map[*ast.Ident]gotypes.Object { return info.Defs }) {
-		tn, ok := obj.(*gotypes.TypeName)
-		if !ok {
-			continue
-		}
-
-		s, ok := tn.Type().Underlying().(*gotypes.Struct)
-		if !ok || !slices.ContainsFunc(slices.Collect(s.Fields()), func(f *gotypes.Var) bool { return declared[f.Origin().Pos()] != nil }) {
-			continue
-		}
-
-		if found, index, _ := gotypes.LookupFieldOrMethod(tn.Type(), true, tn.Pkg(), newName); found != nil || index != nil {
-			return refuse(tn.Pos(), "%s already has a field or method named %s", tn.Name(), newName)
-		}
-	}
-
-	return op.checkSelections(ws, declared, refuse)
-}
-
-// checkSelections refuses the new name where a selector of a linked field would
-// find another declaration of it, or a selector of it would find the field.
-func (op *RenameFieldOperation) checkSelections(
-	ws *types.Workspace, declared map[token.Pos]*gotypes.Var, refuse func(token.Pos, string, ...any) error,
-) error {
-	for _, pkg := range ws.Packages {
-		for _, info := range []*gotypes.Info{pkg.TypesInfo, pkg.ExternalTestTypesInfo} {
-			if info == nil {
-				continue
-			}
-
-			for sel, selection := range info.Selections {
-				obj := selection.Obj()
-
-				field, ok := obj.(*gotypes.Var)
-				if ok && declared[field.Origin().Pos()] != nil {
-					found, index, _ := gotypes.LookupFieldOrMethod(selection.Recv(), true, obj.Pkg(), op.Request.NewFieldName)
-					if found != nil || index != nil {
-						return refuse(sel.Sel.Pos(), "%s would not refer to the field here", op.Request.NewFieldName)
-					}
-
-					continue
-				}
-
-				if sel.Sel.Name != op.Request.NewFieldName {
-					continue
-				}
-
-				found, index, _ := gotypes.LookupFieldOrMethod(selection.Recv(), true, obj.Pkg(), op.Request.FieldName)
-
-				other, ok := found.(*gotypes.Var)
-				if ok && declared[other.Origin().Pos()] != nil && len(index) <= len(selection.Index()) {
-					return refuse(sel.Sel.Pos(), "%s here would refer to the renamed field", op.Request.NewFieldName)
-				}
-			}
-		}
-	}
-
-	return nil
+	return checkMemberName(ws, declared, op.Request.NewFieldName, refuse)
 }
 
 // fileIdents yields the identifiers of one map of the type information of ws.

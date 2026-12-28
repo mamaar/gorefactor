@@ -57,12 +57,12 @@ func (p *renameMethodPlanner) linkedOp(ws *types.Workspace, idx *analysis.Refere
 // renames: the requested one, the workspace interface methods it satisfies and
 // the implementations of those.
 func (op *RenameMethodOperation) validateIn(ws *types.Workspace) (types.SymbolKeySet, error) {
-	typeSymbol, _, err := op.target(ws)
+	_, _, err := op.target(ws)
 	if err != nil {
 		return nil, err
 	}
 
-	err = op.validateNames(ws, typeSymbol)
+	err = op.validateNames()
 	if err != nil {
 		return nil, err
 	}
@@ -75,34 +75,10 @@ func (op *RenameMethodOperation) validateIn(ws *types.Workspace) (types.SymbolKe
 	keys := make(types.SymbolKeySet)
 
 	for _, member := range members {
-		err := op.checkSiblingConflict(ws, member)
-		if err != nil {
-			return nil, err
-		}
-
 		addSymbolKey(keys, member)
 	}
 
 	return keys, nil
-}
-
-// checkSiblingConflict fails when the owner of member already has a method
-// named like the new name.
-func (op *RenameMethodOperation) checkSiblingConflict(ws *types.Workspace, member *types.Symbol) error {
-	key, ok := symbolKeyOf(member)
-	if !ok {
-		return nil
-	}
-
-	key.Name = op.Request.NewMethodName
-	if symbolForKey(ws, key) == nil {
-		return nil
-	}
-
-	return &types.RefactorError{
-		Type:    types.NameConflict,
-		Message: fmt.Sprintf("method %s already exists on type %s", key.Name, key.Recv),
-	}
 }
 
 // renamedMembers returns the symbols of the methods the rename changes, the
@@ -126,7 +102,11 @@ func (op *RenameMethodOperation) renamedMembers(ws *types.Workspace) ([]*types.S
 	}
 
 	members := make([]*types.Symbol, 0, len(funcs))
+	renamed := make(map[token.Pos]gotypes.Object, len(funcs))
+
 	for _, f := range funcs {
+		renamed[f.Pos()] = f
+
 		err := stdMethodError("rename", f)
 		if err != nil {
 			return nil, err
@@ -143,6 +123,13 @@ func (op *RenameMethodOperation) renamedMembers(ws *types.Workspace) ([]*types.S
 		}
 
 		members = append(members, member)
+	}
+
+	label := funcLabel(seed)
+
+	err = checkMemberName(ws, renamed, op.Request.NewMethodName, clashAt(ws, "method "+label, op.Request.NewMethodName))
+	if err != nil {
+		return nil, err
 	}
 
 	op.members = members

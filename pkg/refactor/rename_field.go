@@ -223,19 +223,6 @@ func (op *RenameFieldOperation) validateNamed(ws *types.Workspace) error {
 		return err
 	}
 
-	// No existing field on the same struct may already carry the new name.
-	err = op.checkMemberNameConflicts(pkg, req)
-	if err != nil {
-		return err
-	}
-
-	// Promoted field/method collision from an embedded type. Use go/types rather
-	// than walking the AST: LookupFieldOrMethod resolves promotion for us.
-	err = op.checkPromotedCollision(pkg, req)
-	if err != nil {
-		return err
-	}
-
 	return nil
 }
 
@@ -266,55 +253,6 @@ func (op *RenameFieldOperation) checkFieldExists(pkg *types.Package, structType 
 		return &types.RefactorError{
 			Type:    types.SymbolNotFound,
 			Message: fmt.Sprintf("field %s not found on type %s", req.FieldName, req.TypeName),
-		}
-	}
-
-	return nil
-}
-
-func (op *RenameFieldOperation) checkMemberNameConflicts(pkg *types.Package, req types.RenameFieldRequest) error {
-	for _, f := range pkg.Symbols.Fields[req.TypeName] {
-		if f.Name != req.NewFieldName {
-			continue
-		}
-
-		return &types.RefactorError{
-			Type:    types.NameConflict,
-			Message: fmt.Sprintf("field %s already exists on type %s", req.NewFieldName, req.TypeName),
-		}
-	}
-
-	// Go forbids a field and a method sharing a name on the same type.
-	for _, m := range pkg.Symbols.Methods[req.TypeName] {
-		if m.Name != req.NewFieldName {
-			continue
-		}
-
-		return &types.RefactorError{
-			Type:    types.NameConflict,
-			Message: fmt.Sprintf("type %s already has a method named %s", req.TypeName, req.NewFieldName),
-		}
-	}
-
-	return nil
-}
-
-func (op *RenameFieldOperation) checkPromotedCollision(pkg *types.Package, req types.RenameFieldRequest) error {
-	if pkg.TypesPkg != nil {
-		obj := pkg.TypesPkg.Scope().Lookup(req.TypeName)
-		if obj != nil {
-			named, ok := obj.Type().(*gotypes.Named)
-			if ok {
-				found, _, _ := gotypes.LookupFieldOrMethod(named, true, pkg.TypesPkg, req.NewFieldName)
-				if found != nil {
-					return &types.RefactorError{
-						Type: types.NameConflict,
-						Message: fmt.Sprintf(
-							"renaming to %s collides with a promoted field or method on type %s",
-							req.NewFieldName, req.TypeName),
-					}
-				}
-			}
 		}
 	}
 

@@ -2269,15 +2269,14 @@ func (op *RenameMethodOperation) target(ws *types.Workspace) (typeSymbol, method
 	return typeSymbol, methodSymbol, nil
 }
 
-// validateNames checks that the new method name is valid and free on the type.
-func (op *RenameMethodOperation) validateNames(ws *types.Workspace, typeSymbol *types.Symbol) error {
+// validateNames checks that the new method name is a name, and another one.
+func (op *RenameMethodOperation) validateNames() error {
 	// Check that new method name is valid
 	err := CheckNewName(op.Request.NewMethodName)
 	if err != nil {
 		return err
 	}
 
-	// Check for name conflicts
 	if op.Request.MethodName == op.Request.NewMethodName {
 		return &types.RefactorError{
 			Type:    types.InvalidOperation,
@@ -2285,8 +2284,7 @@ func (op *RenameMethodOperation) validateNames(ws *types.Workspace, typeSymbol *
 		}
 	}
 
-	// Check if new method name already exists on the type
-	return op.checkMethodNameConflict(ws, typeSymbol)
+	return nil
 }
 
 func (op *RenameMethodOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {
@@ -2416,30 +2414,6 @@ func (op *RenameMethodOperation) findMethodOnType(ws *types.Workspace, typeSymbo
 		Type:    types.SymbolNotFound,
 		Message: fmt.Sprintf("method %s not found on type %s", op.Request.MethodName, op.Request.TypeName),
 	}
-}
-
-func (op *RenameMethodOperation) checkMethodNameConflict(ws *types.Workspace, typeSymbol *types.Symbol) error {
-	pkg := resolveSymbolPackage(ws, typeSymbol)
-	if pkg == nil || pkg.Symbols == nil {
-		return nil
-	}
-
-	// Check if new method name already exists on this type
-	methods, exists := pkg.Symbols.Methods[typeSymbol.Name]
-	if exists {
-		for _, method := range methods {
-			if method.Name != op.Request.NewMethodName {
-				continue
-			}
-
-			return &types.RefactorError{
-				Type:    types.NameConflict,
-				Message: fmt.Sprintf("method %s already exists on type %s", op.Request.NewMethodName, typeSymbol.Name),
-			}
-		}
-	}
-
-	return nil
 }
 
 func (op *RenameMethodOperation) generateMethodDefinitionChange(ws *types.Workspace, ownerSymbol *types.Symbol, methodSymbol *types.Symbol) (*types.Change, error) {

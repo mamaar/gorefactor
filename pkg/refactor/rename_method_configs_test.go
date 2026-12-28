@@ -49,7 +49,7 @@ func TestRenameMethodAcrossConfigs_NewNameTakenOnTypeOnlyUnderTagAborts(t *testi
 
 	_, err := eng.RenameMethodAcrossConfigs(types.RenameMethodRequest{TypeName: "T", MethodName: "M", NewMethodName: "N"})
 
-	if err == nil || !strings.Contains(err.Error(), "tags=tagx") || !strings.Contains(err.Error(), "method N already exists on type T") {
+	if err == nil || !strings.Contains(err.Error(), "tags=tagx") || !strings.Contains(err.Error(), "T already has a field or method named N") {
 		t.Errorf("error = %v, want a conflict naming tags=tagx", err)
 	}
 }

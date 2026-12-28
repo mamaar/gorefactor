@@ -158,8 +158,8 @@ type User struct {
 		t.Fatal("expected field-collision error, got nil")
 	}
 
-	if !strings.Contains(err.Error(), "already exists") {
-		t.Errorf("expected 'already exists' error, got: %v", err)
+	if !strings.Contains(err.Error(), "already has a field or method named FullName") {
+		t.Errorf("expected field-collision error, got: %v", err)
 	}
 }
 

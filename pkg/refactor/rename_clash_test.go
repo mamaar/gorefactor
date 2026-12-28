@@ -143,6 +143,46 @@ func TestRenameClash_TypesVarsAndConstants(t *testing.T) {
 	})
 }
 
+func TestRenameClash_EmbeddedType(t *testing.T) {
+	runClashes(t, "Inner", []clashCase{
+		{"a field beside it", inP("type Inner struct{ X int }\n\ntype Outer struct {\n\tInner\n\tName string\n}\n"), "Name", "already has a field or method named Name"},
+		{"a generic type beside a field", inP("type Inner[T any] struct{ x T }\n\ntype Outer struct {\n\tInner[int]\n\tName string\n}\n"), "Name", "already has a field or method"},
+		{"a pointer beside a field", inP("type Inner struct{}\n\ntype Outer struct {\n\t*Inner\n\tR int\n}\n"), "R", "already has a field or method"},
+		{"an unnamed struct", inP("type Inner struct{}\n\nvar V = struct {\n\tInner\n\tv int\n}{}\n"), "v", "already has a field or method"},
+		{"a method of the holder", inP("type Inner struct{}\n\ntype Outer struct{ Inner }\n\nfunc (Outer) String() string { return \"\" }\n"), "String", "already has a field or method"},
+		{"a field of its own", inP("type Inner struct{ Name string }\n\ntype Outer struct{ Inner }\n\nvar V = Outer{}.Name\n"), "Name", "already has a field or method"},
+		{"a free name", inP("type Inner struct{ X int }\n\ntype Outer struct {\n\tInner\n\tName string\n}\n\nvar V = Outer{}.Inner.X\n"), "Base", ""},
+		{"a field of a struct that does not embed it", inP("type Inner struct{ X int }\n\ntype Other struct {\n\tin Inner\n\tName string\n}\n"), "Name", ""},
+	})
+}
+
+func TestRenameClash_PromotedMethod(t *testing.T) {
+	two := "type L struct{}\n\nfunc (L) Left() {}\n\ntype D struct{}\n\nfunc (D) Deep() {}\n\ntype M struct{ D }\n\ntype X struct {\n\tL\n\tM\n}\n\nfunc f(x X) {\n\tx.Left()\n\tx.Deep()\n}\n\nvar _ = f\n"
+	sibling := "type L struct{}\n\nfunc (L) Left() {}\n\ntype R struct{}\n\nfunc (R) Right() {}\n\ntype X struct {\n\tL\n\tR\n}\n\nfunc f(x X) {\n\tx.Left()\n\tx.Right()\n}\n\nvar _ = f\n"
+
+	runClashes(t, "L.Left", []clashCase{
+		{"over a deeper method", inP(two), "Deep", "already has a field or method named Deep"},
+		{"beside a sibling", inP(sibling), "Right", "already has a field or method named Right"},
+		{"a free name", inP(two), "Port", ""},
+	})
+	runClashes(t, "T.M", []clashCase{
+		{"over a promoted field", inP("type U struct{ g int }\n\ntype T struct{ U }\n\nfunc (T) M() {}\n\nvar V = T{}.g\n"), "g", "already has a field or method named g"},
+		{"a name of an unrelated type", inP("type T struct{}\n\nfunc (T) M() {}\n\ntype U struct{ g int }\n"), "g", ""},
+	})
+	runClashes(t, "Inner.Hello", []clashCase{
+		{"hidden by a field of the holder", inP("type Inner struct{}\n\nfunc (Inner) Hello() {}\n\ntype Outer struct {\n\tInner\n\tName string\n}\n\nfunc f(o Outer) { o.Hello() }\n\nvar _ = f\n"), "Name", "already has a field or method named Name"},
+	})
+}
+
+func TestRenameClash_PromotedField(t *testing.T) {
+	src := "type Base struct{ name string }\n\ntype User struct {\n\tBase\n\tid int\n}\n\ntype Deep struct{ Wrap }\n\ntype Wrap struct{ age int }\n\ntype Both struct {\n\tBase\n\tDeep\n}\n"
+
+	runClashes(t, "Base#name", []clashCase{
+		{"hidden by a field of the holder", inP(src), "id", ""},
+		{"over a deeper field", inP(src), "age", "already has a field or method named age"},
+	})
+}
+
 func TestRenameClash_PackageName(t *testing.T) {
 	files := inP("func F() {}\n", "q/q.go", "package q\n\nimport \"example.com/threadtest/p\"\n\nvar _ = p.F\n")
 

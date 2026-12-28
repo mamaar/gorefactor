@@ -12,9 +12,8 @@ import (
 // FieldLinks groups the fields of a workspace that Go requires to share a name:
 // those of different struct types, identical, between which values pass.
 type FieldLinks struct {
-	parent  map[token.Pos]token.Pos       // of the union, by the position that declares a field
-	fields  map[token.Pos]*gotypes.Var    // one of the fields declared there
-	structs map[token.Pos]*gotypes.Struct // a struct type that holds it
+	parent map[token.Pos]token.Pos    // of the union, by the position that declares a field
+	fields map[token.Pos]*gotypes.Var // one of the fields declared there
 
 	seen     map[[2]gotypes.Type]bool
 	boxed    []gotypes.Type // types a value of which becomes an interface value
@@ -27,7 +26,7 @@ type FieldLinks struct {
 func LinkFields(ws *types.Workspace) *FieldLinks {
 	l := &FieldLinks{
 		parent: make(map[token.Pos]token.Pos), fields: make(map[token.Pos]*gotypes.Var),
-		structs: make(map[token.Pos]*gotypes.Struct), seen: make(map[[2]gotypes.Type]bool),
+		seen: make(map[[2]gotypes.Type]bool),
 	}
 	b := &conversionCollector{ws: ws, recvParams: make(map[*gotypes.TypeParam]*gotypes.TypeParam), flow: l.pass}
 
@@ -135,12 +134,6 @@ func (l *FieldLinks) Linked(field *gotypes.Var) []*gotypes.Var {
 	return out
 }
 
-// StructOf returns a struct type that holds the field, or nil for one that the
-// workspace writes no struct type of.
-func (l *FieldLinks) StructOf(field *gotypes.Var) *gotypes.Struct {
-	return l.structs[field.Origin().Pos()]
-}
-
 func (l *FieldLinks) find(at token.Pos) token.Pos {
 	for {
 		up, ok := l.parent[at]
@@ -152,10 +145,10 @@ func (l *FieldLinks) find(at token.Pos) token.Pos {
 	}
 }
 
-func (l *FieldLinks) add(s *gotypes.Struct, f *gotypes.Var) token.Pos {
+func (l *FieldLinks) add(f *gotypes.Var) token.Pos {
 	at := f.Origin().Pos()
 	if _, ok := l.parent[at]; !ok {
-		l.parent[at], l.fields[at], l.structs[at] = at, f.Origin(), s
+		l.parent[at], l.fields[at] = at, f.Origin()
 	}
 
 	return l.find(at)
@@ -258,7 +251,7 @@ func (l *FieldLinks) passStruct(src, dst *gotypes.Struct) {
 
 		// An embedded field is named by its type.
 		if !a.Embedded() && !b.Embedded() {
-			ra, rb := l.add(src, a), l.add(dst, b)
+			ra, rb := l.add(a), l.add(b)
 			l.parent[ra] = rb
 		}
 
@@ -328,7 +321,7 @@ func (l *FieldLinks) collect(info *gotypes.Info, file *ast.File) {
 			s, ok := info.TypeOf(n).(*gotypes.Struct)
 			if ok {
 				for f := range s.Fields() {
-					l.add(s, f)
+					l.add(f)
 				}
 			}
 		case *ast.BinaryExpr:

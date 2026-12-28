@@ -53,7 +53,7 @@ func TestRenameFieldAcrossConfigs_NewNameTakenOnStructOnlyUnderTagAborts(t *test
 
 	_, err := eng.RenameFieldAcrossConfigs(types.RenameFieldRequest{TypeName: "T", FieldName: "A", NewFieldName: "B"})
 
-	if err == nil || !strings.Contains(err.Error(), "tags=tagx") || !strings.Contains(err.Error(), "field B already exists on type T") {
+	if err == nil || !strings.Contains(err.Error(), "tags=tagx") || !strings.Contains(err.Error(), "T already has a field or method named B") {
 		t.Errorf("error = %v, want a conflict naming tags=tagx", err)
 	}
 }

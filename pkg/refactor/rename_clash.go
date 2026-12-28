@@ -1,9 +1,10 @@
 package refactor
 
 // What a new name would mean where it is put, for the renames of package-level
-// names. rename_local_configs.go has the rules for locals.
+// names, fields and methods. rename_local_configs.go has the rules for locals.
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -41,13 +42,18 @@ type packageName struct {
 }
 
 // checkNewNameOf refuses newName for the symbol. A method is checked by the
-// method rename.
+// method rename, and a type also names the fields that embed it.
 func checkNewNameOf(ws *types.Workspace, symbol *types.Symbol, refs []*types.Reference, newName string) error {
 	if symbol.Kind == types.MethodSymbol {
 		return nil
 	}
 
-	return checkPackageName(ws, symbol, refs, newName)
+	err := checkPackageName(ws, symbol, refs, newName)
+	if err != nil || symbol.Kind != types.TypeSymbol {
+		return err
+	}
+
+	return checkMemberName(ws, embeddedFields(ws, symbol.Position), newName, clashAt(ws, symbol.Name, newName))
 }
 
 // checkPackageName refuses newName for the package-level symbol when Go would
@@ -297,6 +303,228 @@ func dotImports(file *types.File, importPath string) bool {
 	return file.AST != nil && slices.ContainsFunc(file.AST.Imports, func(spec *ast.ImportSpec) bool {
 		return spec.Name != nil && spec.Name.Name == "." && strings.Trim(spec.Path.Value, "`\"") == importPath
 	})
+}
+
+// embeddedFields returns, by where they are declared, the fields that embed the
+// type declared at pos, which are named after it.
+func embeddedFields(ws *types.Workspace, pos token.Pos) map[token.Pos]gotypes.Object {
+	fields := make(map[token.Pos]gotypes.Object)
+
+	for _, obj := range fileIdents(ws, func(info *gotypes.Info) map[*ast.Ident]gotypes.Object { return info.Defs }) {
+		v, ok := obj.(*gotypes.Var)
+		if !ok || !v.Embedded() {
+			continue
+		}
+
+		t := v.Type()
+
+		ptr, ok := t.(*gotypes.Pointer)
+		if ok {
+			t = ptr.Elem()
+		}
+
+		named, ok := t.(interface{ Obj() *gotypes.TypeName })
+		if ok && named.Obj().Pos() == pos {
+			fields[v.Pos()] = v
+		}
+	}
+
+	return fields
+}
+
+// declarationOf returns where the field or method obj is declared, apart from
+// any instance of a generic type.
+func declarationOf(obj gotypes.Object) token.Pos {
+	switch o := obj.(type) {
+	case *gotypes.Var:
+		return o.Origin().Pos()
+	case *gotypes.Func:
+		return o.Origin().Pos()
+	}
+
+	return token.NoPos
+}
+
+// checkMemberName refuses newName for the fields or methods in renamed, which
+// share a name and are keyed by where they are declared, when a type that has
+// or embeds one already has newName, or a selector would change its meaning.
+func checkMemberName(ws *types.Workspace, renamed map[token.Pos]gotypes.Object, newName string, refuse refusal) error {
+	if len(renamed) == 0 {
+		return nil
+	}
+
+	member := renamed[slices.Min(slices.Collect(maps.Keys(renamed)))]
+
+	err := checkHolders(ws, renamed, member, newName, refuse)
+	if err != nil {
+		return err
+	}
+
+	return checkSelections(ws, renamed, member.Name(), newName, refuse)
+}
+
+// checkHolders looks newName up in every type that reaches a renamed member. A
+// field hidden by a shallower newName of the embedding type changes nothing; a
+// method does, as interfaces see it.
+func checkHolders(
+	ws *types.Workspace, renamed map[token.Pos]gotypes.Object, member gotypes.Object, newName string, refuse refusal,
+) error {
+	_, isMethod := member.(*gotypes.Func)
+
+	type clash struct {
+		at   token.Pos
+		name string
+	}
+
+	var clashes []clash
+
+	check := func(t gotypes.Type, at token.Pos, name string) {
+		depth := memberDepth(t, renamed)
+		if depth < 0 {
+			return
+		}
+
+		found, index, _ := gotypes.LookupFieldOrMethod(t, true, member.Pkg(), newName)
+		if (found != nil || index != nil) && (isMethod || depth == 0 || len(index)-1 >= depth) {
+			clashes = append(clashes, clash{at, name})
+		}
+	}
+
+	for _, pkg := range ws.Packages {
+		if pkg.TypesInfo == nil {
+			continue
+		}
+
+		for _, obj := range pkg.TypesInfo.Defs {
+			tn, ok := obj.(*gotypes.TypeName)
+			if ok {
+				check(tn.Type(), tn.Pos(), tn.Name())
+			}
+		}
+
+		for expr, tv := range pkg.TypesInfo.Types {
+			switch expr.(type) {
+			case *ast.StructType, *ast.InterfaceType:
+				check(tv.Type, expr.Pos(), "a type")
+			}
+		}
+	}
+
+	if len(clashes) == 0 {
+		return nil
+	}
+
+	// A named type says more than the literal it is written with, and the first
+	// place is the same in every run.
+	first := slices.MinFunc(clashes, func(a, b clash) int {
+		return cmp.Or(cmp.Compare(boolRank(a.name == "a type"), boolRank(b.name == "a type")), cmp.Compare(a.at, b.at))
+	})
+
+	return refuse(first.at, "%s already has a field or method named %s", first.name, newName)
+}
+
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+
+	return 0
+}
+
+// memberDepth returns at which depth of embedding t first has one of members,
+// or -1.
+func memberDepth(t gotypes.Type, members map[token.Pos]gotypes.Object) int {
+	seen := make(map[gotypes.Type]bool)
+	level := []gotypes.Type{t}
+
+	for depth := 0; len(level) > 0; depth++ {
+		var next []gotypes.Type
+
+		for _, t := range level {
+			t = gotypes.Unalias(t)
+
+			ptr, ok := t.(*gotypes.Pointer)
+			if ok {
+				t = gotypes.Unalias(ptr.Elem())
+			}
+
+			named, isNamed := t.(*gotypes.Named)
+			if isNamed {
+				if seen[named.Origin()] {
+					continue
+				}
+
+				seen[named.Origin()] = true
+
+				for m := range named.Origin().Methods() {
+					if members[m.Pos()] != nil {
+						return depth
+					}
+				}
+			}
+
+			switch u := t.Underlying().(type) {
+			case *gotypes.Struct:
+				for f := range u.Fields() {
+					if members[f.Origin().Pos()] != nil {
+						return depth
+					}
+
+					if f.Embedded() {
+						next = append(next, f.Type())
+					}
+				}
+			case *gotypes.Interface:
+				for m := range u.Methods() {
+					if members[m.Origin().Pos()] != nil {
+						return depth
+					}
+				}
+			}
+		}
+
+		level = next
+	}
+
+	return -1
+}
+
+// checkSelections refuses newName where a selector of a renamed member would
+// find another declaration of it, or a selector of newName would find the member.
+func checkSelections(
+	ws *types.Workspace, renamed map[token.Pos]gotypes.Object, oldName, newName string, refuse refusal,
+) error {
+	for _, pkg := range ws.Packages {
+		for _, info := range []*gotypes.Info{pkg.TypesInfo, pkg.ExternalTestTypesInfo} {
+			if info == nil {
+				continue
+			}
+
+			for sel, selection := range info.Selections {
+				obj := selection.Obj()
+
+				if renamed[declarationOf(obj)] != nil {
+					found, index, _ := gotypes.LookupFieldOrMethod(selection.Recv(), true, obj.Pkg(), newName)
+					if found != nil || index != nil {
+						return refuse(sel.Sel.Pos(), "%s would mean something else here", newName)
+					}
+
+					continue
+				}
+
+				if sel.Sel.Name != newName {
+					continue
+				}
+
+				found, index, _ := gotypes.LookupFieldOrMethod(selection.Recv(), true, obj.Pkg(), oldName)
+				if found != nil && renamed[declarationOf(found)] != nil && len(index) <= len(selection.Index()) {
+					return refuse(sel.Sel.Pos(), "%s here would refer to the renamed %s", newName, oldName)
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 // hiding returns what name refers to at pos, looked up from scope, when that is
