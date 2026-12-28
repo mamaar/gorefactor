@@ -718,3 +718,16 @@ func TestServe_RenameRefusalsSayWhereAndWhyOnTheirFirstLine(t *testing.T) {
 		})
 	}
 }
+
+// Code that gofmt has not seen may write an import with no space before its path.
+func TestServe_RenameNamesAnImportThatHasNoSpaceBeforeItsPath(t *testing.T) {
+	texts := map[string]string{
+		"a.go":       "package a\n\nimport\"example.com/a/sub\"\n\nvar _ = sub.X\n",
+		"sub/sub.go": "package sub\n\nvar X int\n",
+	}
+	c, root := renaming(t, texts, false)
+	a := filepath.Join(root, "a.go")
+
+	got := renamed(t, renameAt(t, c, cursor(t, a, texts["a.go"], "import\"exa"), "other"), root, texts)
+	wantTexts(t, got, map[string]string{"a.go": "package a\n\nimport other \"example.com/a/sub\"\n\nvar _ = other.X\n"})
+}

@@ -86,7 +86,7 @@ func packageQualifierEdits(views []*analysis.View, fset *token.FileSet, file *an
 				File:        file.Path,
 				Start:       at.Offset,
 				End:         at.Offset,
-				NewText:     r.oldName + " ",
+				NewText:     importName(file.Content, at.Offset, r.oldName),
 				Description: fmt.Sprintf("Keep import name '%s' for %s", r.oldName, path),
 			})
 			skipped = append(skipped, types.SkippedSite{

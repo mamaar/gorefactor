@@ -59,12 +59,13 @@ func (p *renameLocalPlanner) planIn(v *analysis.View, _ types.SymbolKeySet) (con
 
 // localFile is one type-checked file of a view.
 type localFile struct {
-	ws    *types.Workspace
-	path  string
-	ast   *ast.File
-	tok   *token.File
-	info  *gotypes.Info
-	names []localIdent
+	ws      *types.Workspace
+	path    string
+	content []byte
+	ast     *ast.File
+	tok     *token.File
+	info    *gotypes.Info
+	names   []localIdent
 }
 
 // localIdent is an identifier with the innermost scope around it.
@@ -110,7 +111,7 @@ func openLocalFile(v *analysis.View, path string) (*localFile, error) {
 		pkg, file = checkedFile(v, path)
 	}
 
-	f := &localFile{ws: v.Workspace, path: file.Path, ast: file.AST}
+	f := &localFile{ws: v.Workspace, path: file.Path, content: file.OriginalContent, ast: file.AST}
 
 	if pkg.TypesInfo == nil || pkg.TypesInfo.Scopes[file.AST] == nil {
 		return nil, f.refuse(types.InvalidOperation, "%s does not type-check: %v", relToRoot(v.Workspace, path), pkg.ExcludedTestFiles[filepath.Base(path)])
@@ -463,7 +464,7 @@ func (f *localFile) plan(target *localName, newName string) *types.RefactoringPl
 
 	if target.spec != nil {
 		at := f.tok.Offset(target.spec.Path.Pos())
-		plan.Changes = append(plan.Changes, types.Change{File: f.path, Start: at, End: at, NewText: newName + " ", Description: description})
+		plan.Changes = append(plan.Changes, types.Change{File: f.path, Start: at, End: at, NewText: importName(f.content, at, newName), Description: description})
 	}
 
 	for _, n := range f.names {
@@ -552,6 +553,16 @@ func (e *DefaultEngine) LocalAt(file string, line, column int, name string) (int
 	}
 
 	return 0, fmt.Errorf("no local named %s on %s:%d: %w; leave out file and line to rename a package-level name", name, file, line, ErrNotLocal)
+}
+
+// importName is what inserts name before the import path at offset at of content.
+func importName(content []byte, at int, name string) string {
+	// Only the keyword can stand against the path.
+	if at > 0 && content[at-1] == 't' {
+		return " " + name + " "
+	}
+
+	return name + " "
 }
 
 // writtenOn returns where line writes name, or imports a package under it.
