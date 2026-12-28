@@ -149,7 +149,13 @@ func negatedOperand(text func(ast.Node) string, info *gotypes.Info, x ast.Expr) 
 // ordered reports whether the values of e are ordered exactly: integers and
 // strings are, floats are not.
 func ordered(info *gotypes.Info, e ast.Expr) bool {
-	basic, ok := info.TypeOf(e).Underlying().(*gotypes.Basic)
+	// Code that does not type-check has expressions without a type.
+	t := info.TypeOf(e)
+	if t == nil {
+		return false
+	}
+
+	basic, ok := t.Underlying().(*gotypes.Basic)
 
 	return ok && basic.Info()&(gotypes.IsInteger|gotypes.IsString) != 0
 }

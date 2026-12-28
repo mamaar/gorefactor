@@ -300,6 +300,13 @@ var generateCases = []generateCase{
 		want: []string{"if !(x < 1.5) {\n\t\treturn 2\n\t} else {\n\t\treturn 1\n\t}"},
 	},
 	{
+		name: "invert a comparison of a name that nothing declares", kind: "refactor.rewrite.invertIf", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f() int {\n\tif |undefinedThing < 2 {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
+		},
+		want: []string{"if !(undefinedThing < 2) {"}, broken: true,
+	},
+	{
 		name: "invert a negation, a call and an or", kind: "refactor.rewrite.invertIf", marked: "a.go",
 		files: map[string]string{
 			"a.go": "package a\n\nfunc ready(n int) bool { return n > 0 }\n\nfunc f(n int, p bool) int {\n\tif |!ready(n) || p && n == 2 {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
