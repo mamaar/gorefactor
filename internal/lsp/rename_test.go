@@ -444,7 +444,6 @@ func TestServe_PrepareRename(t *testing.T) {
 			refusal(t, renameAt(t, c, where, "other"), tc.want)
 		})
 	}
-
 }
 
 func TestServe_RenameRefuses(t *testing.T) {

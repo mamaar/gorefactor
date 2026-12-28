@@ -101,6 +101,7 @@ func (r *configRun) reportUncovered(plan *types.RefactoringPlan) error {
 // import paths of both.
 func (r *configRun) importersInSources(dirs []string) (paths map[string]bool, importers []string) {
 	paths = make(map[string]bool)
+
 	v := r.views[0]
 	for _, dir := range dirs {
 		paths[analysis.ComputeImportPath(v.Workspace, dir)] = true
