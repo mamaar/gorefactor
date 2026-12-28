@@ -249,3 +249,15 @@ func TestComputeCovering_NoConstraintsYieldsOnlyPrimary(t *testing.T) {
 		t.Fatalf("configs=%v uncovered=%+v", configKeys(cov), cov.Uncovered)
 	}
 }
+
+func TestComputeCovering_EveryPortAFileNameCanNameIsCovered(t *testing.T) {
+	files := map[string]string{"go.mod": "module m\n\ngo 1.24\n", "a.go": "package a\n"}
+	for _, suffix := range []string{"solaris", "illumos", "aix", "netbsd", "openbsd", "dragonfly", "386", "arm", "riscv64", "s390x", "ppc64le", "mips64", "loong64"} {
+		files["a_"+suffix+".go"] = "package a\n"
+	}
+
+	cov := ComputeCovering(coveringTree(t, files), coveringPrimary)
+	if len(cov.Uncovered) != 0 {
+		t.Errorf("uncovered = %+v", cov.Uncovered)
+	}
+}

@@ -30,6 +30,10 @@ type Covering struct {
 var candidatePorts = [][2]string{
 	{"linux", "amd64"}, {"darwin", "arm64"}, {"windows", "amd64"}, {"ios", "arm64"},
 	{"android", "arm64"}, {"freebsd", "amd64"}, {"js", "wasm"}, {"wasip1", "wasm"}, {"plan9", "amd64"},
+	{"solaris", "amd64"}, {"illumos", "amd64"}, {"aix", "ppc64"}, {"netbsd", "amd64"}, {"openbsd", "amd64"}, {"dragonfly", "amd64"},
+	// Files named for an architecture that no system above has.
+	{"linux", "arm64"}, {"linux", "386"}, {"linux", "arm"}, {"linux", "riscv64"}, {"linux", "s390x"}, {"linux", "ppc64le"},
+	{"linux", "ppc64"}, {"linux", "mips"}, {"linux", "mipsle"}, {"linux", "mips64"}, {"linux", "mips64le"}, {"linux", "loong64"},
 }
 
 var knownTags = func() map[string]bool {
