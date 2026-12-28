@@ -11,6 +11,7 @@ import (
 	gotypes "go/types"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/navigation"
@@ -138,7 +139,12 @@ func fillSwitch(at *selected) *refactoring {
 		}
 	}
 
-	if body == nil {
+	// With a default, the new cases would take the values it handles.
+	if body == nil || slices.ContainsFunc(body.List, func(s ast.Stmt) bool {
+		clause, ok := s.(*ast.CaseClause)
+
+		return ok && clause.List == nil
+	}) {
 		return nil
 	}
 

@@ -208,10 +208,10 @@ var generateCases = []generateCase{
 	{
 		name: "fill a switch of constants", kind: "refactor.rewrite.fillSwitch", marked: "a.go",
 		files: map[string]string{
-			"a.go":   "package a\n\nimport \"example.com/a/b\"\n\nfunc f(c b.C) {\n\tswi|tch c {\n\tcase b.Red:\n\tdefault: // other\n\t}\n}\n",
+			"a.go":   "package a\n\nimport \"example.com/a/b\"\n\nfunc f(c b.C) {\n\tswi|tch c {\n\tcase b.Red:\n\t}\n}\n",
 			"b/b.go": "package b\n\ntype C int\n\nconst (\n\tRed C = iota\n\tGreen\n\tBlue\n\tsecret\n\tAlso = Blue\n)\n",
 		},
-		want: []string{"case b.Red:\n\tcase b.Green:\n\tcase b.Blue:\n\tdefault: // other"},
+		want: []string{"case b.Red:\n\tcase b.Green:\n\tcase b.Blue:\n\t}"},
 	},
 	{
 		name: "fill a type switch", kind: "refactor.rewrite.fillSwitch", marked: "a.go",
@@ -344,6 +344,7 @@ func TestServe_GeneratingActionsAreOfferedOnlyWhereTheyApply(t *testing.T) {
 		{"a full struct of another package", fill, "import \"go/token\"\n\nvar _ = token.Position{Filename: \"\", Offset: 0, Line: 0, Column: 0|}\n", false},
 		{"every constant", cases, "type c int\n\nconst one c = 1\n\nfunc f(v c) {\n\tswi|tch v {\n\tcase one:\n\t}\n}\n", false},
 		{"types of a sealed interface of another package", cases, "import \"go/ast\"\n\nfunc f(e ast.Expr) {\n\tswi|tch e.(type) {\n\t}\n}\n", false},
+		{"a switch with a default", cases, "type c int\n\nconst one c = 1\n\nfunc f(v c) {\n\tswi|tch v {\n\tdefault: // other\n\t}\n}\n", false},
 		{"cases written out", cases, "func f(s string) {\n\tswi|tch s {\n\tcase \"a\":\n\t}\n}\n", false},
 		{"inside a case", cases, "func f(s any) {\n\tswitch s.(type) {\n\tcase int:\n\t\tprint|ln()\n\t}\n}\n", false},
 		{"every field tagged", add, "type T| struct {\n\tA int `json:\"a\"`\n}\n", false},
