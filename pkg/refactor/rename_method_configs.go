@@ -94,7 +94,10 @@ func (op *RenameMethodOperation) renamedMembers(ws *types.Workspace) ([]*types.S
 		return nil, err
 	}
 
-	funcs, err := methodClosure(surveyInterfaces(ws), seed, func(f *gotypes.Func, ext ifaceCandidate) error {
+	survey := surveyInterfaces(ws)
+	survey.addInstances(ws)
+
+	funcs, err := methodClosure(survey, seed, func(f *gotypes.Func, ext ifaceCandidate) error {
 		return externalInterfaceError("rename", f, ext)
 	})
 	if err != nil {
@@ -222,13 +225,6 @@ func memberSymbol(ws *types.Workspace, f *gotypes.Func) (*types.Symbol, error) {
 		return nil, fmt.Errorf("%s is not a method of a named workspace type", funcLabel(f))
 	}
 
-	if named.TypeParams().Len() > 0 {
-		return nil, &types.RefactorError{
-			Type:    types.InvalidOperation,
-			Message: fmt.Sprintf("cannot change %s: methods of generic types are not supported, and this one must change with the method requested", funcLabel(f)),
-		}
-	}
-
 	sym := symbolForKey(ws, types.SymbolKey{PkgPath: f.Pkg().Path(), Recv: named.Obj().Name(), Name: f.Name()})
 	if sym == nil || sym.Position != f.Pos() {
 		return nil, &types.RefactorError{
@@ -239,6 +235,20 @@ func memberSymbol(ws *types.Workspace, f *gotypes.Func) (*types.Symbol, error) {
 	}
 
 	return sym, nil
+}
+
+// fixedMemberSymbol is memberSymbol for an operation that cannot rewrite the
+// methods of generic types.
+func fixedMemberSymbol(ws *types.Workspace, f *gotypes.Func) (*types.Symbol, error) {
+	named := receiverNamed(f)
+	if named != nil && named.TypeParams().Len() > 0 {
+		return nil, &types.RefactorError{
+			Type:    types.InvalidOperation,
+			Message: fmt.Sprintf("cannot change %s: methods of generic types are not supported, and this one must change with the method requested", funcLabel(f)),
+		}
+	}
+
+	return memberSymbol(ws, f)
 }
 
 // externalInterfaceError refuses to rename or change f, which satisfies ext.

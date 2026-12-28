@@ -74,8 +74,6 @@ func TestGenericTypeMethod_RewritesThatAreNotSupportedAreRefused(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		"rename":                       {"rename_method", map[string]any{"type_name": "List", "method_name": "Len", "new_method_name": "Size"}, unsupported},
-		"rename through the interface": {"rename_method", map[string]any{"type_name": "Store", "method_name": "Save", "new_method_name": "Put"}, unsupported},
 		"change_signature": {"change_signature", map[string]any{
 			"function_name": "List.Len", "source_file": "p/p.go", "subcommand": "add_param",
 			"params": []map[string]any{{"name": "n", "type": "int"}}, "default_value": "0",
@@ -97,6 +95,10 @@ func TestGenericTypeMethod_RewritesThatAreSupportedCompile(t *testing.T) {
 		args map[string]any
 		gone string // from the file that declared it
 	}{
+		"rename": {"rename_method", map[string]any{"type_name": "List", "method_name": "Len", "new_method_name": "Size"}, "Len()"},
+		"rename through the interface": {
+			"rename_method", map[string]any{"type_name": "Store", "method_name": "Save", "new_method_name": "Put"}, "Save(",
+		},
 		"safe_delete":   {"safe_delete", map[string]any{"symbol": "List.Unused", "source_file": "p/p.go"}, "Unused"},
 		"inline_method": {"inline_method", map[string]any{"method_name": "Num", "source_struct": "List"}, "l.Num(5)"},
 		"move to another file": {"move_symbol", map[string]any{

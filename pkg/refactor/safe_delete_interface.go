@@ -56,7 +56,7 @@ func propagatedSymbols(ws *types.Workspace, sym *types.Symbol) ([]*types.Symbol,
 			return nil, err
 		}
 
-		symbols[i], err = memberSymbol(ws, m)
+		symbols[i], err = fixedMemberSymbol(ws, m)
 		if err != nil {
 			return nil, err
 		}

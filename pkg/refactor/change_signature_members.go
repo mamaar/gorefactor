@@ -127,7 +127,7 @@ func (op *ChangeSignatureOperation) applyMembers(
 	var symbols []*pkgtypes.Symbol
 
 	for _, m := range members {
-		sym, err := memberSymbol(ws, m)
+		sym, err := fixedMemberSymbol(ws, m)
 		if err != nil {
 			return nil, err
 		}

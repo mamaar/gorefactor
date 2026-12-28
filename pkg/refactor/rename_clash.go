@@ -528,22 +528,12 @@ func checkSelections(
 	return nil
 }
 
-func declaredByInterface(obj gotypes.Object) bool {
-	f, ok := obj.(*gotypes.Func)
-	return ok && f.Signature().Recv() != nil && gotypes.IsInterface(f.Signature().Recv().Type())
-}
-
 // checkImplementers refuses the rename of the methods in renamed when a value
 // passes to an interface and only one of the two methods of that name, the
 // interface's and the value's, changes: a type from outside the workspace keeps
 // its method.
 func checkImplementers(ws *types.Workspace, renamed map[token.Pos]gotypes.Object, method, newName string) error {
-	// A type of the workspace that satisfies no interface with a renamed method
-	// has nothing to answer for.
 	declared := slices.Collect(maps.Values(renamed))
-	if !slices.ContainsFunc(declared, declaredByInterface) {
-		return nil
-	}
 
 	// keeps reports whether t has a method of that name that the rename leaves.
 	keeps := func(t gotypes.Type) bool {
