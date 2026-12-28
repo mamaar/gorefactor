@@ -92,6 +92,13 @@ func signal(c chan struct{}) {
 	}
 }
 
+func (d *diagnosis) versions() map[string]int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return maps.Clone(d.open)
+}
+
 func (d *diagnosis) opened(path string, version int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

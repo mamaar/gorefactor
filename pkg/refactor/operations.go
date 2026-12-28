@@ -1089,7 +1089,7 @@ func (op *RenameSymbolOperation) planSymbols(ws *types.Workspace, resolver *anal
 		}
 
 		// Update symbol definition
-		defChange := op.generateDefinitionRenameChange(symbol, op.Request.NewName)
+		defChange := definitionRenameChange(ws.FileSet, symbol, op.Request.NewName)
 
 		plan.Changes = append(plan.Changes, defChange)
 		if !contains(plan.AffectedFiles, symbol.File) {
@@ -1750,16 +1750,10 @@ func (op *RenameSymbolOperation) checkNameConflict(ws *types.Workspace, symbol *
 	return nil
 }
 
-func (op *RenameSymbolOperation) generateDefinitionRenameChange(symbol *types.Symbol, newName string) types.Change {
-	return definitionRenameChange(symbol, newName)
-}
-
-// definitionRenameChange builds the byte-offset splice that rewrites a symbol's
-// own declaration ident from symbol.Name to newName. It resolves the offset from
-// the symbol's line/column via calculateByteOffset so callers never duplicate
-// that logic. Shared by RenameSymbolOperation and RenameFieldOperation.
-func definitionRenameChange(symbol *types.Symbol, newName string) types.Change {
-	start := calculateByteOffset(symbol.File, symbol.Line, symbol.Column)
+// definitionRenameChange rewrites the name in a symbol's own declaration.
+// Shared by RenameSymbolOperation and RenameFieldOperation.
+func definitionRenameChange(fset *token.FileSet, symbol *types.Symbol, newName string) types.Change {
+	start := fset.Position(symbol.Position).Offset
 
 	return types.Change{
 		File:        symbol.File,
@@ -1772,12 +1766,10 @@ func definitionRenameChange(symbol *types.Symbol, newName string) types.Change {
 }
 
 func (op *RenameSymbolOperation) generateReferenceRenameChange(ref *types.Reference, newName string) types.Change {
-	start := calculateByteOffset(ref.File, ref.Line, ref.Column)
-
 	return types.Change{
 		File:        ref.File,
-		Start:       start,
-		End:         start + len(ref.Symbol.Name),
+		Start:       ref.Offset,
+		End:         ref.Offset + len(ref.Symbol.Name),
 		OldText:     ref.Symbol.Name,
 		NewText:     newName,
 		Description: fmt.Sprintf("Rename reference to %s", newName),

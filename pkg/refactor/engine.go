@@ -32,6 +32,8 @@ type EngineConfig struct {
 	AllowBreaking bool
 	// BuildConfig overrides the parser's host build configuration when set.
 	BuildConfig *analysis.BuildConfig
+	// Overlay holds unsaved text that planning reads in place of the files.
+	Overlay analysis.Overlay
 }
 
 // DefaultConfig returns the default engine configuration
@@ -89,7 +91,12 @@ func (e *DefaultEngine) WorkspaceSet() *analysis.WorkspaceSet { return e.set }
 func (e *DefaultEngine) LoadWorkspace(path string) (*types.Workspace, error) {
 	e.logger.Info("loading workspace", "path", path)
 
-	set, err := analysis.LoadWorkspaceSet(path, e.primaryConfig(), e.logger)
+	var overlay analysis.Overlay
+	if e.config != nil {
+		overlay = e.config.Overlay
+	}
+
+	set, err := analysis.LoadOverlaidWorkspaceSet(path, e.primaryConfig(), overlay, e.logger)
 	if err != nil {
 		e.logger.Error("workspace loading failed", "path", path, "err", err)
 		return nil, fmt.Errorf("failed to parse workspace: %w", err)

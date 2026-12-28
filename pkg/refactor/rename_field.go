@@ -369,7 +369,7 @@ func (op *RenameFieldOperation) Execute(ws *types.Workspace) (*types.Refactoring
 	}
 
 	// Definition change (shared helper; no duplicated offset logic).
-	defChange := definitionRenameChange(fieldSym, req.NewFieldName)
+	defChange := definitionRenameChange(ws.FileSet, fieldSym, req.NewFieldName)
 	changes = append(changes, defChange)
 	addFile(defChange.File)
 

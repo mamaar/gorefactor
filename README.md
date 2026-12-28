@@ -39,8 +39,8 @@ The types of dependencies come from the Go build cache. The first load after a G
 ## Language server
 
 `gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
-hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, formatting and sorting imports over the
-Language Server Protocol on stdio, for editors and viewers.
+hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, rename, formatting and sorting imports
+over the Language Server Protocol on stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
@@ -79,6 +79,23 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 `go.work` closest above a folder are followed too. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
+
+### Rename
+
+`textDocument/rename` and `prepareRename` rename local names, package-level names, methods, fields of package-level
+struct types, and packages at their package clause. Edits are for the text of open documents, saved or not, and name
+their versions for a client that takes `documentChanges`. The server writes no file, and answers `ContentModified` when
+anything changes while it plans.
+
+- They are planned as the MCP rename tools plan them, on a second workspace that the first rename loads, which on this
+  repository takes about 1 s and 800 MB of memory; later ones take under 1 s.
+- Refused: builtins, `init`, a command's `main`, what the standard library and dependencies declare, generated files,
+  names that would be shadowed or captured, unexporting a name another package uses, and fields of struct types that
+  have no name or are declared in a function.
+- A rename that would leave a use as it is is refused: a use in another workspace folder or module than the declaring
+  one and those nested in it, in a test file that does not type-check, or one a file with a syntax error may hold.
+- Renaming a package changes its package clauses and the qualified uses, but not the directory or the import paths.
+  Comments are not changed, and renaming a receiver changes that method only.
 
 ### Diagnostics
 

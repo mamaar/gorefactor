@@ -63,6 +63,8 @@ const (
 	codeNotInitialized  = -32002
 	codeCancelled       = -32800
 	codeServerCancelled = -32802
+	codeContentModified = -32801
+	codeRequestFailed   = -32803
 )
 
 // request is one from the client that has not been answered.

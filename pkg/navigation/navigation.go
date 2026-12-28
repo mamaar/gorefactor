@@ -140,7 +140,10 @@ func (n *Navigator) Close(path string) {
 
 // Snapshot is a navigator held up to date and unchanged: whatever would change
 // it waits until Release.
-type Snapshot struct{ n *Navigator }
+type Snapshot struct {
+	n        *Navigator
+	released sync.Once
+}
 
 // Snapshot returns n with every change made so far taken in. A goroutine must
 // not take a second one before releasing the first.
@@ -149,7 +152,7 @@ func (n *Navigator) Snapshot() (*Snapshot, error) {
 		n.mu.RLock()
 
 		if !n.stale && len(n.edited) == 0 {
-			return &Snapshot{n}, nil
+			return &Snapshot{n: n}, nil
 		}
 
 		n.mu.RUnlock()
@@ -161,8 +164,8 @@ func (n *Navigator) Snapshot() (*Snapshot, error) {
 	}
 }
 
-// Release ends the use of s, from any goroutine.
-func (s *Snapshot) Release() { s.n.mu.RUnlock() }
+// Release ends the use of s, from any goroutine. Later calls do nothing.
+func (s *Snapshot) Release() { s.released.Do(s.n.mu.RUnlock) }
 
 // ReadFile returns the text of the file at path that lookups answer for.
 func (s *Snapshot) ReadFile(path string) ([]byte, error) { return s.n.open.ReadFile(path) }

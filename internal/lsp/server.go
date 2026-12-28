@@ -1,6 +1,6 @@
 // Package lsp serves go to definition, type definition and implementations,
-// find references, hover, call and type hierarchies, symbols, diagnostics,
-// formatting and sorted imports over the Language Server Protocol. It answers
+// find references, rename, hover, call and type hierarchies, symbols,
+// diagnostics, formatting and sorted imports over the Language Server Protocol. It answers
 // for the text of open documents. Edits to other files it learns from the
 // client, or else by watching the folders.
 package lsp
@@ -40,6 +40,7 @@ func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
 func answerClient(in io.Reader, out io.Writer, logger *slog.Logger) (wait func(), err error) {
 	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}}
 	s.diagnosis = newDiagnosis(s.ctx)
+	s.refactorer = newRefactorer(logger)
 	queue := make(chan message, queued)
 
 	defer s.stop(nil)
@@ -94,7 +95,10 @@ type server struct {
 	nav           *navigation.Navigator // set by initialize
 	shutdown      bool
 	diagnosis     *diagnosis
-	publishes     bool // the client takes diagnostics unasked
+	refactorer    *refactorer
+	// documentChanges says that edits may name the version of a document.
+	documentChanges bool
+	publishes       bool // the client takes diagnostics unasked
 
 	folders          []string
 	clientWatches    bool // the client tells of changed files
@@ -123,8 +127,10 @@ var methods = map[string]method{
 	"textDocument/hover":                (*server).hover,
 	"textDocument/implementation":       (*server).implementation,
 	"textDocument/prepareCallHierarchy": (*server).prepareCallHierarchy,
+	"textDocument/prepareRename":        (*server).prepareRename,
 	"textDocument/prepareTypeHierarchy": (*server).prepareTypeHierarchy,
 	"textDocument/references":           (*server).references,
+	"textDocument/rename":               (*server).rename,
 	"textDocument/typeDefinition":       (*server).typeDefinition,
 	"typeHierarchy/subtypes":            (*server).subtypes,
 	"typeHierarchy/supertypes":          (*server).supertypes,
@@ -528,6 +534,8 @@ func (s *server) changed(paths []string) error {
 	s.diagnosis.change(s.ctx, paths...)
 	defer s.diagnosis.change(s.ctx, paths...)
 
+	s.refactorer.changed(paths...)
+
 	return s.nav.Changed(paths)
 }
 
@@ -573,6 +581,7 @@ func (s *server) foldersChanged(params json.RawMessage) error {
 func (s *server) useFolders(folders []string) {
 	s.folders = folders
 	s.diagnosis.change(s.ctx, folders...)
+	s.refactorer.changed(folders...)
 	s.nav.SetFolders(folders...)
 	s.diagnosis.change(s.ctx, folders...)
 	s.follow()
@@ -684,6 +693,9 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				WorkDoneProgress bool `json:"workDoneProgress"`
 			} `json:"window"`
 			Workspace struct {
+				WorkspaceEdit struct {
+					DocumentChanges bool `json:"documentChanges"`
+				} `json:"workspaceEdit"`
 				DidChangeWatchedFiles struct {
 					DynamicRegistration    bool `json:"dynamicRegistration"`
 					RelativePatternSupport bool `json:"relativePatternSupport"`
@@ -711,6 +723,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.clientWatches = p.Capabilities.Workspace.DidChangeWatchedFiles.DynamicRegistration && len(s.folders) > 0
 
 	s.relativePatterns = p.Capabilities.Workspace.DidChangeWatchedFiles.RelativePatternSupport
+	s.documentChanges = p.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
 
 	if p.Capabilities.Window.WorkDoneProgress {
 		s.nav.Loading = s.loading
@@ -733,6 +746,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"typeHierarchyProvider":   true,
 		"workspaceSymbolProvider": true,
 
+		"renameProvider":             map[string]any{"prepareProvider": true},
 		"documentFormattingProvider": true,
 		"codeActionProvider":         map[string]any{"codeActionKinds": []string{organizeImports}},
 

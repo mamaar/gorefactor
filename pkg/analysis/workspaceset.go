@@ -123,7 +123,15 @@ type WorkspaceSet struct {
 // LoadWorkspaceSet reads and parses every .go file under root once and builds
 // the primary view.
 func LoadWorkspaceSet(root string, primary BuildConfig, logger *slog.Logger) (*WorkspaceSet, error) {
+	return LoadOverlaidWorkspaceSet(root, primary, nil, logger)
+}
+
+// LoadOverlaidWorkspaceSet is LoadWorkspaceSet reading files through overlay;
+// SyncSource takes in a change to it.
+func LoadOverlaidWorkspaceSet(root string, primary BuildConfig, overlay Overlay, logger *slog.Logger) (*WorkspaceSet, error) {
 	tree := NewSourceTree(token.NewFileSet())
+	tree.overlay = overlay
+
 	return (&WorkspaceSet{tree: tree}).load(root, primary, tree.Load, logger)
 }
 

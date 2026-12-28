@@ -1,0 +1,592 @@
+package lsp
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/navigation"
+	"github.com/mamaar/gorefactor/pkg/refactor"
+	"github.com/mamaar/gorefactor/pkg/types"
+	"github.com/mamaar/gorefactor/pkg/watch"
+)
+
+// refactorer holds the workspaces refactorings are planned in: strict ones,
+// apart from the navigator's, with their own copy of the unsaved text, so that
+// planning does not hold up edits.
+type refactorer struct {
+	logger *slog.Logger
+
+	mu      sync.Mutex // held while planning
+	overlay analysis.Overlay
+	engines map[string]*refactor.DefaultEngine // by the root they loaded
+
+	diskMu sync.Mutex
+	disk   map[string]bool // paths changed on disk that the engines lack
+}
+
+func newRefactorer(logger *slog.Logger) *refactorer {
+	return &refactorer{
+		logger: logger, overlay: make(analysis.Overlay),
+		engines: make(map[string]*refactor.DefaultEngine), disk: make(map[string]bool),
+	}
+}
+
+// changed notes paths that changed on disk. It does not wait for planning.
+func (r *refactorer) changed(paths ...string) {
+	r.diskMu.Lock()
+	defer r.diskMu.Unlock()
+
+	for _, path := range paths {
+		r.disk[path] = true
+	}
+}
+
+// sync brings the engines up to date with disk and the unsaved text of open.
+// r.mu must be held.
+func (r *refactorer) sync(open analysis.Overlay) {
+	r.diskMu.Lock()
+	paths := slices.Collect(maps.Keys(r.disk))
+	clear(r.disk)
+	r.diskMu.Unlock()
+
+	for path, text := range open {
+		before, ok := r.overlay[path]
+		if !ok || !bytes.Equal(before, text) {
+			paths = append(paths, path)
+		}
+	}
+
+	for path := range r.overlay {
+		if _, ok := open[path]; !ok {
+			paths = append(paths, path)
+		}
+	}
+
+	clear(r.overlay)
+	maps.Copy(r.overlay, open)
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+
+	for root, engine := range r.engines {
+		set := engine.WorkspaceSet()
+
+		var events []watch.ChangeEvent
+
+		for _, path := range paths {
+			below := strings.HasPrefix(path, root+string(filepath.Separator))
+
+			switch {
+			// A module file or a folder, or a package the set does not follow.
+			case !strings.HasSuffix(path, ".go"), !below && set.DependsOn(filepath.Dir(path), ""):
+				delete(r.engines, root)
+			case below:
+				events = append(events, watch.ChangeEvent{Path: path, Op: fsnotify.Write})
+			}
+		}
+
+		if r.engines[root] != nil && len(events) > 0 {
+			watch.NewUpdater(set, r.logger).HandleChanges(events)
+		}
+	}
+}
+
+// engine returns the engine of the workspace at root, loading it on first use.
+func (r *refactorer) engine(root string, loading func() func()) (*refactor.DefaultEngine, error) {
+	engine := r.engines[root]
+	if engine != nil {
+		return engine, nil
+	}
+
+	if loading != nil {
+		defer loading()()
+	}
+
+	engine = refactor.CreateEngineWithConfig(&refactor.EngineConfig{Overlay: r.overlay}, r.logger)
+
+	_, err := engine.LoadWorkspace(root)
+	if err != nil {
+		return nil, fmt.Errorf("load %s to rename in: %w", root, err)
+	}
+
+	r.engines[root] = engine
+
+	return engine, nil
+}
+
+// rootOf returns the innermost of roots that holds path.
+func rootOf(roots []string, path string) string {
+	var found string
+
+	for _, root := range roots {
+		if strings.HasPrefix(path, root+string(filepath.Separator)) && len(root) > len(found) {
+			found = root
+		}
+	}
+
+	return found
+}
+
+type renameParams struct {
+	TextDocument struct {
+		URI string `json:"uri"`
+	} `json:"textDocument"`
+	Position position `json:"position"`
+	NewName  string   `json:"newName"`
+}
+
+// refused is the reply to a rename that cannot be made; the first line of
+// err's message says why, without the wrapping of the layers it passed.
+func refused(err error) error {
+	reason := err.Error()
+
+	re, ok := errors.AsType[*types.RefactorError](err)
+	if ok {
+		reason = re.Message
+	}
+
+	return rpcError{Code: codeRequestFailed, Message: reason}
+}
+
+// renameable returns what a rename at p would rename.
+func (s *server) renameable(ctx context.Context, snap *navigation.Snapshot, p renameParams) (*navigation.Target, error) {
+	path, offset, err := s.place(snap, p.TextDocument.URI, p.Position)
+	if err != nil {
+		return nil, err
+	}
+
+	target, err := snap.Renameable(ctx, path, offset)
+	if errors.Is(err, navigation.ErrNotRenameable) {
+		return nil, refused(err)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	content, err := snap.ReadFile(target.Declared.Path)
+	if err != nil {
+		return nil, fmt.Errorf("read the declaration: %w", err)
+	}
+
+	if refactor.IsGeneratedSource(target.Declared.Path, content) {
+		return nil, refused(fmt.Errorf("cannot rename %s: it is declared in a generated file", target.Name))
+	}
+
+	return target, nil
+}
+
+func (s *server) prepareRename(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	var p renameParams
+
+	err := json.Unmarshal(params, &p)
+	if err != nil {
+		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
+	}
+
+	target, err := s.renameable(ctx, snap, p)
+	if err != nil {
+		return nil, err
+	}
+
+	content, err := snap.ReadFile(target.At.Path)
+	if err != nil {
+		return nil, fmt.Errorf("read the file asked about: %w", err)
+	}
+
+	return map[string]any{"range": s.span(content, target.At), "placeholder": target.Name}, nil
+}
+
+// renameRequest is one rename request, with what it takes from the snapshot.
+type renameRequest struct {
+	target  *navigation.Target
+	newName string
+	open    analysis.Overlay
+	root    string
+	// refs are the places that name the target, nil for a local.
+	refs []navigation.Location
+}
+
+func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	// Ended by any change from here on, which the snapshot so far holds off.
+	unchanged := s.diagnosis.current()
+
+	var p renameParams
+
+	err := json.Unmarshal(params, &p)
+	if err != nil {
+		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
+	}
+
+	req, err := s.renamingOf(ctx, snap, p)
+	if err != nil {
+		return nil, err
+	}
+
+	versions := s.diagnosis.versions()
+
+	snap.Release()
+
+	files, err := s.plan(ctx, req)
+
+	switch {
+	case unchanged.Err() != nil:
+		return nil, rpcError{Code: codeContentModified, Message: "the text changed while renaming"}
+	case err != nil:
+		return nil, err
+	}
+
+	return s.workspaceEditOf(files, versions), nil
+}
+
+func (s *server) renamingOf(ctx context.Context, snap *navigation.Snapshot, p renameParams) (*renameRequest, error) {
+	target, err := s.renameable(ctx, snap, p)
+	if err != nil {
+		return nil, err
+	}
+
+	switch {
+	case !token.IsIdentifier(p.NewName) || p.NewName == "_":
+		return nil, refused(fmt.Errorf("%q is not an identifier that can be referred to", p.NewName))
+	case p.NewName == target.Name:
+		return nil, refused(fmt.Errorf("%s is already the name", p.NewName))
+	}
+
+	req := &renameRequest{target: target, newName: p.NewName, open: snap.Overlay()}
+	req.root = rootOf(snap.ModuleRoots(), target.Declared.Path)
+
+	if target.Kind == navigation.LocalName {
+		return req, nil
+	}
+
+	at := target.Declared
+
+	refs, err := snap.References(ctx, at.Path, at.Offset)
+	if err != nil {
+		return nil, fmt.Errorf("find the uses: %w", err)
+	}
+
+	req.refs = slices.Concat(refs.Declarations, refs.Uses)
+
+	return req, nil
+}
+
+// checkStillExported refuses to unexport a name other packages write, which
+// the planners would rewrite to what does not compile.
+func checkStillExported(req *renameRequest, files []fileEdit) error {
+	t := req.target
+	if t.Kind == navigation.LocalName || t.Kind == navigation.PackageName ||
+		!token.IsExported(t.Name) || token.IsExported(req.newName) {
+		return nil
+	}
+
+	for _, f := range files {
+		if filepath.Dir(f.path) == t.Dir() && (!strings.HasSuffix(f.path, "_test.go") || !strings.HasSuffix(clauseName(f.content), "_test")) {
+			continue
+		}
+
+		use := navigation.Location{Path: f.path, Offset: f.changes[0].Start}
+
+		return refused(fmt.Errorf("cannot rename %s to %s: %s has it in another package",
+			t.Name, req.newName, placeIn(req.root, f.content, use)))
+	}
+
+	return nil
+}
+
+func clauseName(content []byte) string {
+	file, err := parser.ParseFile(token.NewFileSet(), "", content, parser.PackageClauseOnly)
+	if err != nil {
+		return ""
+	}
+
+	return file.Name.Name
+}
+
+// placeIn formats l as file:line below root.
+func placeIn(root string, content []byte, l navigation.Location) string {
+	rel, err := filepath.Rel(root, l.Path)
+	if err != nil {
+		rel = l.Path
+	}
+
+	return rel + ":" + strconv.Itoa(1+bytes.Count(content[:l.Offset], []byte{'\n'}))
+}
+
+// fileEdit is the changes of one file, in the text they were planned from.
+type fileEdit struct {
+	path    string
+	content []byte
+	changes []types.Change // by start
+}
+
+// plan returns the edits of req, per file.
+func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, error) {
+	r := s.refactorer
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	err := ctx.Err()
+	if err != nil {
+		return nil, err
+	}
+
+	r.sync(req.open)
+
+	engine, err := r.engine(req.root, s.nav.Loading)
+	if err != nil {
+		return nil, err
+	}
+
+	set := engine.WorkspaceSet()
+
+	if req.target.Kind != navigation.LocalName {
+		err := checkSyntaxErrors(set, req)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	plan, err := planRename(engine, req)
+	if err != nil {
+		return nil, refused(err)
+	}
+
+	files, err := editsOf(set, plan)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, f := range files {
+		if refactor.IsGeneratedSource(f.path, f.content) {
+			return nil, refused(fmt.Errorf("cannot rename %s: the generated file %s would change", req.target.Name, f.path))
+		}
+
+		// A change on disk that nothing has told of yet.
+		onDisk, err := r.overlay.ReadFile(f.path)
+		if err != nil || !bytes.Equal(onDisk, f.content) {
+			r.changed(f.path)
+			return nil, rpcError{Code: codeContentModified, Message: f.path + " changed on disk"}
+		}
+	}
+
+	err = checkComplete(set, req, plan, files)
+	if err != nil {
+		return nil, err
+	}
+
+	return files, checkStillExported(req, files)
+}
+
+// planRename picks the planner for what req renames.
+func planRename(engine *refactor.DefaultEngine, req *renameRequest) (*types.RefactoringPlan, error) {
+	t := req.target
+
+	switch t.Kind {
+	case navigation.LocalName:
+		return engine.RenameLocalAcrossConfigs(types.RenameLocalRequest{File: t.At.Path, Offset: t.At.Offset, NewName: req.newName})
+	case navigation.MethodName:
+		return engine.RenameMethodAcrossConfigs(types.RenameMethodRequest{
+			TypeName: t.Type, MethodName: t.Name, NewMethodName: req.newName, PackagePath: t.Dir(),
+		})
+	case navigation.FieldName:
+		return engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
+			TypeName: t.Type, FieldName: t.Name, NewFieldName: req.newName, PackagePath: t.Dir(),
+		})
+	case navigation.PackageName:
+		return engine.RenamePackage(engine.WorkspaceSet().Primary().Workspace, types.RenamePackageRequest{
+			PackagePath: t.Dir(), NewPackageName: req.newName, UpdateImports: true,
+		})
+	}
+
+	return engine.RenameSymbolAcrossConfigs(types.RenameSymbolRequest{
+		SymbolName: t.Name, NewName: req.newName, Package: t.Dir(), Scope: types.PackageScope,
+	})
+}
+
+// checkSyntaxErrors refuses the rename when a file the planners leave out for
+// its syntax error may name the target.
+func checkSyntaxErrors(set *analysis.WorkspaceSet, req *renameRequest) error {
+	t := req.target
+	tree := set.Sources()
+	imported := strconv.Quote(analysis.ComputeImportPath(set.Primary().Workspace, t.Dir()))
+	member := t.Kind == navigation.MethodName || t.Kind == navigation.FieldName
+
+	for _, dir := range tree.Dirs() {
+		for _, f := range tree.Dir(dir) {
+			if f.Err == nil || errors.Is(f.Err, fs.ErrNotExist) {
+				continue
+			}
+
+			// A member is used through values, so by files that import nothing of it.
+			reaches := dir == t.Dir() ||
+				t.Kind == navigation.PackageName && bytes.Contains(f.Content, []byte(imported)) ||
+				t.Kind != navigation.PackageName && token.IsExported(t.Name) && (member || bytes.Contains(f.Content, []byte(imported)))
+			if reaches && (t.Kind == navigation.PackageName || namesIdentifier(f.Content, t.Name)) {
+				rel, err := filepath.Rel(req.root, f.Path)
+				if err != nil {
+					rel = f.Path
+				}
+
+				return refused(fmt.Errorf("cannot rename %s: %s has a syntax error and may use it", t.Name, rel))
+			}
+		}
+	}
+
+	return nil
+}
+
+// namesIdentifier reports whether an identifier in src is name.
+func namesIdentifier(src []byte, name string) bool {
+	var s scanner.Scanner
+
+	fset := token.NewFileSet()
+	s.Init(fset.AddFile("", fset.Base(), len(src)), src, nil, 0)
+
+	for {
+		_, tok, lit := s.Scan()
+
+		switch {
+		case tok == token.EOF:
+			return false
+		case tok == token.IDENT && lit == name:
+			return true
+		}
+	}
+}
+
+// editsOf groups the changes of plan by file, against the text set holds.
+func editsOf(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) ([]fileEdit, error) {
+	byFile := make(map[string][]types.Change)
+	for _, c := range plan.Changes {
+		byFile[c.File] = append(byFile[c.File], c)
+	}
+
+	out := make([]fileEdit, 0, len(byFile))
+
+	for _, path := range slices.Sorted(maps.Keys(byFile)) {
+		changes := byFile[path]
+		slices.SortFunc(changes, func(a, b types.Change) int { return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End)) })
+		changes = slices.CompactFunc(changes, func(a, b types.Change) bool {
+			return a.Start == b.Start && a.End == b.End && a.NewText == b.NewText
+		})
+
+		file := set.Sources().File(path)
+		if file == nil {
+			return nil, fmt.Errorf("plan changes %s, which is not loaded", path)
+		}
+
+		at := 0
+		for _, c := range changes {
+			if c.Start < at || c.End > len(file.Content) || string(file.Content[c.Start:c.End]) != c.OldText {
+				return nil, fmt.Errorf("plan does not fit the text of %s", path)
+			}
+
+			at = c.End
+		}
+
+		out = append(out, fileEdit{path: path, content: file.Content, changes: changes})
+	}
+
+	return out, nil
+}
+
+// checkComplete refuses a plan that leaves a use as it is, which the planners
+// can do without saying so.
+func checkComplete(set *analysis.WorkspaceSet, req *renameRequest, plan *types.RefactoringPlan, files []fileEdit) error {
+	t := req.target
+
+	// A package rename lists the imports it keeps under the old name.
+	if t.Kind != navigation.PackageName && len(plan.SkippedSites) > 0 {
+		site := plan.SkippedSites[0]
+
+		return refused(fmt.Errorf("cannot rename %s: %s:%d cannot be rewritten: %s", t.Name, site.File, site.Line, site.Reason))
+	}
+
+	for _, ref := range req.refs {
+		i := slices.IndexFunc(files, func(f fileEdit) bool { return f.path == ref.Path })
+
+		var covered bool
+
+		switch {
+		case t.Kind == navigation.PackageName:
+			// An import keeps its path, and only the files below root are read.
+			covered = set.Sources().File(ref.Path) != nil
+		case i >= 0:
+			covered = slices.ContainsFunc(files[i].changes, func(c types.Change) bool { return c.Start <= ref.Offset && ref.Offset < c.End })
+		}
+
+		if covered {
+			continue
+		}
+
+		content, err := req.open.ReadFile(ref.Path)
+		if err != nil {
+			return fmt.Errorf("read a use: %w", err)
+		}
+
+		return refused(fmt.Errorf("cannot rename %s: the use at %s would be left out", t.Name, placeIn(req.root, content, ref)))
+	}
+
+	return nil
+}
+
+type documentEdit struct {
+	TextDocument struct {
+		URI     string `json:"uri"`
+		Version *int   `json:"version"`
+	} `json:"textDocument"`
+	Edits []textEdit `json:"edits"`
+}
+
+// workspaceEditOf renders files as the client takes them, with the versions of
+// the open documents the edits are for.
+func (s *server) workspaceEditOf(files []fileEdit, versions map[string]int) workspaceEdit {
+	var out workspaceEdit
+
+	if !s.documentChanges {
+		out.Changes = make(map[string][]textEdit, len(files))
+	}
+
+	for _, f := range files {
+		edits := make([]textEdit, len(f.changes))
+		for i, c := range f.changes {
+			edits[i] = textEdit{Range: s.span(f.content, navigation.Location{Path: f.path, Offset: c.Start, End: c.End}), NewText: c.NewText}
+		}
+
+		if !s.documentChanges {
+			out.Changes[uriOf(f.path)] = edits
+			continue
+		}
+
+		d := documentEdit{Edits: edits}
+		d.TextDocument.URI = uriOf(f.path)
+
+		version, ok := versions[f.path]
+		if ok {
+			d.TextDocument.Version = &version
+		}
+
+		out.DocumentChanges = append(out.DocumentChanges, d)
+	}
+
+	return out
+}
