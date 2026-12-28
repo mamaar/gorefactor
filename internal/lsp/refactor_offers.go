@@ -5,6 +5,7 @@ package lsp
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -250,6 +251,11 @@ func (at *selected) effects(fn ast.Node, value ast.Expr) (calls, reads, creates 
 				calls = calls || variable(fun.X)
 			}
 		case *ast.UnaryExpr:
+			// The address of a variable stays the same.
+			if _, name := ast.Unparen(n.X).(*ast.Ident); name && n.Op == token.AND {
+				return false
+			}
+
 			calls = calls || n.Op == token.ARROW
 
 			_, literal := ast.Unparen(n.X).(*ast.CompositeLit)
@@ -289,12 +295,9 @@ func (at *selected) fixedSignature(fn *ast.FuncDecl) bool {
 	}
 
 	if strings.HasSuffix(at.path, "_test.go") && len(fn.Type.Params.List) == 1 &&
-		strings.HasPrefix(types.ExprString(fn.Type.Params.List[0].Type), "*testing.") {
-		for _, prefix := range []string{"Test", "Benchmark", "Fuzz"} {
-			if strings.HasPrefix(fn.Name.Name, prefix) {
-				return true
-			}
-		}
+		strings.HasPrefix(types.ExprString(fn.Type.Params.List[0].Type), "*testing.") &&
+		analysis.IsTestEntryPointName(fn.Name.Name) {
+		return true
 	}
 
 	return slices.ContainsFunc(at.packageFiles(), func(f *ast.File) bool {
@@ -391,7 +394,8 @@ func (at *selected) keepsParameter(fn *ast.FuncDecl, i int, name *ast.Ident) boo
 
 		switch arg := ast.Unparen(call.Args[i]).(type) {
 		case *ast.BasicLit:
-			literals = append(literals, arg.Value)
+			// One constant may be written in several ways.
+			literals = append(literals, constant.MakeFromLiteral(arg.Value, arg.Kind, 0).ExactString())
 		case *ast.Ident:
 			if arg.Obj == name.Obj && !uses.assigned {
 				handedOn[arg] = true

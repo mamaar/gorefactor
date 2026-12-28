@@ -32,6 +32,9 @@ func TestServe_ActionsThePlannerWouldRefuseAreNotOffered(t *testing.T) {
 		{"a call in the init of an if", variable, "func g() int { return 1 }\n\nfunc f() {\n\tif x := g(); x > 0 {\n\t\tprintln(|x)\n\t}\n}\n", false},
 		{"a constant used later", variable, "func f() {\n\tx := 1\n\tprintln()\n\tprintln(|x)\n}\n", true},
 
+		{"an address used later", variable, "type T struct{ P *int }\n\nfunc f() {\n\tn := 1\n\tv := T{P: &n}\n\tprintln()\n\tprintln(|v.P)\n}\n", true},
+		{"one constant written two ways", remove, "func f(|a int) int { return a }\n\nfunc g() { f(0x3); f(3) }\n", true},
+
 		{"a method the workspace does not declare", call, "import \"strings\"\n\nfunc f(b strings.Builder) { b.Le|n() }\n", false},
 		{"a type conversion", call, "type n int\n\nfunc f() { _ = |n(1) }\n", false},
 
@@ -53,4 +56,17 @@ func TestServe_ActionsThePlannerWouldRefuseAreNotOffered(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServe_AFunctionThatIsNoTestMayLoseItsParameter(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nimport \"testing\"\n\nfunc Testhelper(|t *testing.T) {}\n")
+	root := writeFiles(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a_test.go": text})
+	c := refactorClient(t, root, true)
+
+	actions := refactorActionsAt(t, c, filepath.Join(root, "a_test.go"), within, "refactor.rewrite.removeParam")
+	if len(actions) != 1 {
+		t.Fatalf("offered %v", kinds(actions))
+	}
+
+	result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
 }
