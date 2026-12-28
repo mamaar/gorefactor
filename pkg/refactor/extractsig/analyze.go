@@ -107,7 +107,7 @@ type Analysis struct {
 	DroppedDecls []DroppedDecl
 
 	Stmts    []ast.Stmt // selected statements, source order
-	BodyText string     // block source, dedented to zero base indentation
+	BodyText string     // block source, indented by one tab
 	// Imports maps import path -> package name for packages referenced by a
 	// rendered type that the source file does not already import.
 	Imports map[string]string
@@ -1570,10 +1570,9 @@ func deref(t gotypes.Type) gotypes.Type {
 // 7. Body text
 // ---------------------------------------------------------------------------
 
-// bodyText returns the exact source of the selected statements, dedented to
-// zero base indentation. Without the dedent the extracted body keeps the
-// nesting depth it had at its old site, which gofmt does not repair because
-// the result is still syntactically valid — just wrongly indented.
+// bodyText returns the exact source of the selected statements, indented as a
+// function body. gofmt does not repair the depth they had at their old site,
+// and rewrites a comment at the margin as a doc comment.
 func (a *analyzer) bodyText() (string, error) {
 	src := a.file.OriginalContent
 	if len(src) == 0 {
@@ -1600,7 +1599,7 @@ func (a *analyzer) bodyText() (string, error) {
 	edits := append(a.pointerEdits(), a.guardEdits()...)
 	edits = append(edits, a.hoistEdits...)
 
-	return dedent(strings.ReplaceAll(applyEdits(string(src[start:end]), start, edits), "\r\n", "\n")), nil
+	return reindent(strings.ReplaceAll(applyEdits(string(src[start:end]), start, edits), "\r\n", "\n")), nil
 }
 
 // edit replaces src[start:end] (file offsets) with text.
@@ -1697,9 +1696,9 @@ func (a *analyzer) guardEdits() []edit {
 	return edits
 }
 
-// dedent strips the longest whitespace prefix common to the non-blank lines of
-// code, leaving those that continue a raw string as they are.
-func dedent(s string) string {
+// reindent replaces the longest whitespace prefix common to the non-blank lines
+// of code with a tab, leaving those that continue a raw string as they are.
+func reindent(s string) string {
 	lines := strings.Split(s, "\n")
 	quoted := rawStringLines(s)
 	prefix := ""
@@ -1722,13 +1721,9 @@ func dedent(s string) string {
 		}
 	}
 
-	if prefix == "" {
-		return s
-	}
-
 	for i, ln := range lines {
-		if !quoted[i] {
-			lines[i] = strings.TrimPrefix(ln, prefix)
+		if !quoted[i] && strings.TrimSpace(ln) != "" {
+			lines[i] = "\t" + strings.TrimPrefix(ln, prefix)
 		}
 	}
 

@@ -564,8 +564,8 @@ func fill(sink func(*int)) int {
 	return n
 }
 `,
-			startMark:   "sink(&n)",
-			wantParams:  []Param{{Name: "sink", Type: "func(*int)"}, {Name: "n", Type: "*int", ByPointer: true}},
+			startMark:  "sink(&n)",
+			wantParams: []Param{{Name: "sink", Type: "func(*int)"}, {Name: "n", Type: "*int", ByPointer: true}},
 		},
 		{
 			name: "an endless loop returns for the caller",
@@ -697,8 +697,8 @@ func run(zebra, alpha, middle int) int {
 	}
 }
 
-// TestAnalyzeBodyTextDedent checks that the extracted body loses the
-// indentation of its old nesting depth but keeps its internal shape.
+// TestAnalyzeBodyTextDedent checks that the extracted body trades the
+// indentation of its old nesting depth for one tab but keeps its shape.
 func TestAnalyzeBodyTextDedent(t *testing.T) {
 	src := `package app
 
@@ -721,7 +721,7 @@ func run(items []string) int {
 		t.Fatalf("Analyze: %v", err)
 	}
 
-	want := "for _, it := range items {\n\tif it != \"\" {\n\t\tn++\n\t}\n}"
+	want := "\tfor _, it := range items {\n\t\tif it != \"\" {\n\t\t\tn++\n\t\t}\n\t}"
 	if got.BodyText != want {
 		t.Errorf("BodyText =\n%q\nwant\n%q", got.BodyText, want)
 	}

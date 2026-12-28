@@ -310,6 +310,12 @@ func main() { println(f()) }`},
 	println(n)
 }`},
 		{"a raw string", "func main() {\n\tif true {\n\t\tprintln(0) // start\n\t\ts := `a\n\t\tb\n\tc`\n\t\tprintln(s) // end\n\t}\n}"},
+		{"a comment of three slashes before a declaration", `func main() {
+	println(0) // start
+	/// keep:slashes
+	const a = 1
+	println(a) // end
+}`},
 		{"carriage returns", "func main() {\r\n\ta := 1\r\n\tprintln(a) // start end\r\n}"},
 	}
 
@@ -346,6 +352,10 @@ func main() { println(f()) }`},
 			}
 
 			_, kept, marked := strings.Cut(src, "keep:")
+			if strings.Contains(src, "///") && !strings.Contains(string(after), "/// keep") {
+				t.Errorf("a comment is changed:\n%s", after)
+			}
+
 			if marked && !strings.Contains(string(after), "keep:"+kept[:4]) {
 				t.Errorf("a comment is lost:\n%s", after)
 			}
