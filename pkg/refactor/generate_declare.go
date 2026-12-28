@@ -382,7 +382,7 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 
 		g.insert(ev.file, g.endOfDecl(ev, c), fmt.Sprintf("\n\nfunc %s%s {\n\t%s\n}", id.Name, sig, unimplemented), "Declare "+id.Name)
 
-		return g.plan("declaring the function " + id.Name)
+		return g.planForType("declaring the function "+id.Name, ev.pkg)
 	}
 
 	// x = v declares x where it stands.
@@ -407,6 +407,9 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 	}
 
 	declaration := "var " + id.Name + " " + text
+	// A name of the package can give other names of it their type, which the
+	// packages that see it have to compile with.
+	var packageLevel bool
 
 	for s := before(c); ; s = s.Parent() {
 		if _, ok := s.Parent().Node().(*ast.File); ok {
@@ -416,6 +419,8 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 			}
 
 			g.insert(ev.file, g.endOfDecl(ev, c), "\n\n"+declaration, "Declare "+id.Name)
+
+			packageLevel = true
 
 			break
 		}
@@ -429,6 +434,10 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 
 			break
 		}
+	}
+
+	if packageLevel {
+		return g.planForType("declaring the variable "+id.Name, ev.pkg)
 	}
 
 	return g.plan("declaring the variable " + id.Name)

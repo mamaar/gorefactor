@@ -227,8 +227,8 @@ func (g *generator) ownLine(file *types.File, offset int) (at int, indent string
 	return len(before), string(file.OriginalContent[len(before):offset]), true
 }
 
-// planForType is plan for a change of the type that pkg declares, which the
-// packages that see it have to compile with.
+// planForType is plan for a change of what pkg declares, which the packages
+// that see it have to compile with.
 func (g *generator) planForType(what string, pkg *types.Package) (*types.RefactoringPlan, error) {
 	return g.plan(what, append(dependentsOf(g.ws, pkg), pkg)...)
 }

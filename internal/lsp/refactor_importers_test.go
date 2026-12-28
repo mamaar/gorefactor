@@ -31,6 +31,14 @@ func TestServe_GeneratingChecksThePackagesThatUseTheType(t *testing.T) {
 			"type T struct{ A int }\n\nfunc f(t T) int { return t.|size }\n", "a_test.go",
 			"package a_test\n\nimport \"example.com/a\"\n\nvar _ = a.T{1}\n",
 		},
+		{
+			"a function, with an external test that needs its type", "quickfix.declare",
+			"var V = |load()\n", "a_test.go", "package a_test\n\nimport \"example.com/a\"\n\nvar _ int = a.V\n",
+		},
+		{
+			"a variable, with a package that needs its type", "quickfix.declare",
+			"var W = |limit + 1\n", "b/b.go", user + "var _ string = a.W\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text, within := markedSelection(t, "package a\n\n"+tc.src)
