@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"testing"
 	"time"
@@ -201,9 +202,16 @@ func TestServe_CompletionFindsTheDeletedName(t *testing.T) {
 		t.Errorf("%.1f%% in the first five, want %d%%", hits, completionHits)
 	}
 
-	if median > completionMedian || p95 > completionSlow {
+	// The race detector makes everything several times slower.
+	if !raceDetected() && (median > completionMedian || p95 > completionSlow) {
 		t.Errorf("a median of %v and a 95th percentile of %v, want at most %v and %v", median, p95, completionMedian, completionSlow)
 	}
+}
+
+func raceDetected() bool {
+	info, ok := debug.ReadBuildInfo()
+
+	return ok && slices.ContainsFunc(info.Settings, func(s debug.BuildSetting) bool { return s.Key == "-race" && s.Value == "true" })
 }
 
 func jsonOf(v any) string {
