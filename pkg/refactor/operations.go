@@ -943,25 +943,6 @@ type RenameSymbolOperation struct {
 	Request types.RenameSymbolRequest
 }
 
-// validateTargets checks that the new name is valid and free for each symbol.
-func (op *RenameSymbolOperation) validateTargets(ws *types.Workspace, targetSymbols []*types.Symbol) error {
-	// Check that new name is valid Go identifier
-	err := CheckNewName(op.Request.NewName)
-	if err != nil {
-		return err
-	}
-
-	// Check for name conflicts
-	for _, symbol := range targetSymbols {
-		err := op.checkNameConflict(ws, symbol, op.Request.NewName)
-		if err != nil {
-			return fmt.Errorf("validate targets: %w", err)
-		}
-	}
-
-	return nil
-}
-
 // buildAvailableSymbolsList creates a list of all symbols in a package for error messages
 func (op *RenameSymbolOperation) buildAvailableSymbolsList(pkg *types.Package) []string {
 	availableSymbols := make([]string, 0)
@@ -1080,7 +1061,7 @@ func (op *RenameSymbolOperation) planSymbols(ws *types.Workspace, resolver *anal
 		// Find all references to this symbol
 		references := resolver.FindReferences(symbol)
 
-		err := checkShadowedAtReferences(ws, symbol, references, op.Request.NewName)
+		err := checkNewNameOf(ws, symbol, references, op.Request.NewName)
 		if err != nil {
 			return nil, err
 		}
@@ -1748,26 +1729,6 @@ func (op *MoveSymbolOperation) getOrCreateTargetFile(ws *types.Workspace, target
 }
 
 // Helper methods for RenameSymbolOperation
-
-func (op *RenameSymbolOperation) checkNameConflict(ws *types.Workspace, symbol *types.Symbol, newName string) error {
-	pkg := findPackageForFile(ws, symbol.File)
-	if pkg == nil || pkg.Symbols == nil {
-		return nil
-	}
-
-	resolver := analysis.NewSymbolResolver(ws, slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	_, err := resolver.ResolveSymbol(pkg, newName)
-	if err == nil {
-		return &types.RefactorError{
-			Type:    types.NameConflict,
-			Message: fmt.Sprintf("name conflict: symbol %s already exists in package %s", newName, pkg.Path),
-			File:    symbol.File,
-		}
-	}
-
-	return nil
-}
 
 // definitionRenameChange rewrites the name in a symbol's own declaration.
 // Shared by RenameSymbolOperation and RenameFieldOperation.

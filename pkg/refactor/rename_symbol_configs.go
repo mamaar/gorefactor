@@ -82,7 +82,7 @@ func (p *renameSymbolPlanner) planWorkspace(ws *types.Workspace, _ *analysis.Ref
 		return nil, nil, fmt.Errorf("rename operation validation failed: %w", notFound)
 	}
 
-	err := op.validateTargets(ws, targets)
+	err := CheckNewName(p.req.NewName)
 	if err != nil {
 		return nil, nil, fmt.Errorf("rename operation validation failed: %w", err)
 	}
