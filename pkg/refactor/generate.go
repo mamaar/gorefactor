@@ -315,6 +315,11 @@ func (g *generator) declaredIn(obj gotypes.Object) (*types.Package, *types.File,
 
 			return pkg, file, nil
 		}
+
+		mod := analysis.GoModFile(filepath.Dir(path))
+		if mod != "" && mod != analysis.GoModFile(g.ws.RootPath) {
+			return nil, nil, refuseGenerating("%s is declared in another module, that of %s: code is written within one module", obj.Name(), mod)
+		}
 	}
 
 	return nil, nil, refuseGenerating("%s is not declared in the workspace", obj.Name())

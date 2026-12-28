@@ -662,3 +662,23 @@ func TestServe_FillingLeavesOutFieldsNewerThanTheModule(t *testing.T) {
 		t.Errorf("filled:\n%s", got)
 	}
 }
+
+func TestServe_StubbingATypeOfAnotherModuleSaysSo(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nimport \"example.com/b\"\n\ntype I interface{ M() }\n\nvar _ I = |&b.T{}\n")
+	root := writeFiles(t, map[string]string{
+		"go.work": "go 1.24\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod": "module example.com/a\n\ngo 1.24\n", "a/a.go": text,
+		"b/go.mod": "module example.com/b\n\ngo 1.24\n", "b/b.go": "package b\n\ntype T struct{}\n",
+	})
+	c := generateClient(t, root)
+
+	actions := refactorActionsAt(t, c, filepath.Join(root, "a", "a.go"), within, "quickfix.stubMethods")
+	if len(actions) != 1 {
+		t.Fatalf("offered %v", titles(actions))
+	}
+
+	r := c.ask(t, "codeAction/resolve", actions[0])
+	if r.Error == nil || !strings.Contains(r.Error.Message, "another module") {
+		t.Errorf("resolve = %+v %s", r.Error, r.Result)
+	}
+}

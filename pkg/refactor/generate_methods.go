@@ -557,7 +557,7 @@ func (g *generator) packageNamed(pkg *types.Package, name string) (*gotypes.Pack
 
 	imported, err := g.parser.Importer().Import(p)
 	if err != nil {
-		return nil, refuseGenerating("the package %s is not found: %v", p, err)
+		return nil, refuseGenerating("the package %s is not found (one of another module has to be required by go.mod): %v", p, err)
 	}
 
 	return imported, nil
