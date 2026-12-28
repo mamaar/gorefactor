@@ -574,3 +574,42 @@ func TestServe_RenameReportsLoadingTheStrictWorkspace(t *testing.T) {
 		t.Fatalf("reply %d %+v", r.ID, r.Error)
 	}
 }
+
+// A program beside the code, which no build includes.
+func TestServe_RenameAndFilesThatNoBuildIncludes(t *testing.T) {
+	const program = "//go:build ignore\n\npackage main\n\n"
+
+	decls := "package a\n\nfunc Gen() {}\n\ntype T struct{ Field int }\n\nfunc (T) Method() {}\n\ntype conf struct{ name string }\n\nvar _ = conf{}.name\n"
+
+	for _, tc := range []struct{ name, file, code, before, refused string }{
+		{"a function", "gen/main.go", program + "import \"example.com/a\"\n\nfunc main() { a.Gen() }\n", "func Ge", "gen/main.go:7"},
+		{"a method", "gen/main.go", program + "import \"example.com/a\"\n\nfunc main() { a.T{}.Method() }\n", "(T) Meth", "gen/main.go:7"},
+		{"a field", "gen/main.go", program + "import \"example.com/a\"\n\nfunc main() { _ = a.T{}.Field }\n", "struct{ Fie", "gen/main.go:7"},
+		{
+			"through another package", "gen/main.go",
+			program + "import \"example.com/a/b\"\n\nfunc main() { b.New().Method() }\n", "(T) Meth", "gen/main.go:7",
+		},
+		{
+			"beside the code", "gen.go",
+			program + "import \"example.com/a\"\n\nfunc main() { a.Gen() }\n", "func Ge", "gen.go:7",
+		},
+		{"a name of its own", "gen.go", program + "func main() { name := \"\"; _ = name }\n", "struct{ na", ""},
+		{"a name of its own that is exported", "gen/main.go", program + "func Gen() {}\n\nfunc main() { Gen() }\n", "func Ge", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			texts := map[string]string{
+				"a.go": decls, "b/b.go": "package b\n\nimport \"example.com/a\"\n\nfunc New() a.T { return a.T{} }\n", tc.file: tc.code,
+			}
+			c, root := renaming(t, texts, false)
+			a := filepath.Join(root, "a.go")
+
+			r := renameAt(t, c, cursor(t, a, decls, tc.before), "Other")
+			if tc.refused != "" {
+				refusal(t, r, tc.refused)
+				return
+			}
+
+			renamed(t, r, root, texts)
+		})
+	}
+}

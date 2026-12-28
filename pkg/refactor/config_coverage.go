@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
@@ -44,9 +45,9 @@ func (r *configRun) reached() (dirs []string, names map[string]bool) {
 }
 
 // reportUncovered lists on plan the files in reached packages that no view
-// type-checks, with a skipped site for each one that names a changed symbol.
-// It fails when a view cannot say which test files of a reached package it
-// left out.
+// type-checks, with a skipped site for each one that names a changed symbol,
+// and the same files of the folders that import those packages. It fails when a
+// view cannot say which test files of a reached package it left out.
 func (r *configRun) reportUncovered(plan *types.RefactoringPlan) error {
 	dirs, names := r.reached()
 
@@ -55,52 +56,99 @@ func (r *configRun) reportUncovered(plan *types.RefactoringPlan) error {
 		return fmt.Errorf("report uncovered: %w", err)
 	}
 
-	for _, u := range analysis.UncheckedFiles(r.views, dirs) {
-		file := types.UncoveredFile{Path: u.Source.Path, Configs: configNames(u.Configs), Reason: u.Reason}
-		plan.Coverage.Uncovered = append(plan.Coverage.Uncovered, file)
+	// Another package can write the exported names only, and only once it
+	// imports what leads to them.
+	exported := maps.Clone(names)
+	maps.DeleteFunc(exported, func(name string, _ bool) bool { return !token.IsExported(name) })
 
-		site, ok := mentionSite(u.Source, names, file)
-		if ok {
-			plan.SkippedSites = append(plan.SkippedSites, site)
-		}
+	var (
+		paths     map[string]bool
+		importers []string
+	)
+
+	if len(exported) > 0 {
+		paths, importers = r.importersInSources(dirs)
 	}
 
-	r.reportUncheckedDependents(plan, dirs, names)
+	for _, u := range analysis.UncheckedFiles(r.views, slices.Concat(dirs, importers)) {
+		file := types.UncoveredFile{Path: u.Source.Path, Configs: configNames(u.Configs), Reason: u.Reason}
+		reached := slices.Contains(dirs, u.Source.Dir)
+		written := names
+
+		if !reached || r.ofAnotherPackage(u.Source) {
+			written = exported
+
+			if u.Source.Err == nil && !importsOneOf(u.Source, paths) {
+				written = nil
+			}
+		}
+
+		site, mentioned := mentionSite(u.Source, written, file)
+		if mentioned {
+			plan.SkippedSites = append(plan.SkippedSites, site)
+		}
+
+		if reached || mentioned {
+			plan.Coverage.Uncovered = append(plan.Coverage.Uncovered, file)
+		}
+	}
 
 	return nil
 }
 
-// reportUncheckedDependents lists, with a skipped site, the files that no view
-// type-checks in the packages that import a reached one and name a changed
-// exported symbol. No edit reaches such a package when every file that uses
-// the symbol was left out.
-func (r *configRun) reportUncheckedDependents(plan *types.RefactoringPlan, dirs []string, names map[string]bool) {
-	exported := maps.Clone(names)
-	maps.DeleteFunc(exported, func(name string, _ bool) bool { return !token.IsExported(name) })
-
-	if len(exported) == 0 {
-		return
+// importersInSources returns the folders that import those of dirs, directly or
+// through others, by the import specs of every file, built or not, and the
+// import paths of both.
+func (r *configRun) importersInSources(dirs []string) (paths map[string]bool, importers []string) {
+	paths = make(map[string]bool)
+	v := r.views[0]
+	for _, dir := range dirs {
+		paths[analysis.ComputeImportPath(v.Workspace, dir)] = true
 	}
 
-	var dependents []string
+	found := make(map[string]bool)
+
+	for more := true; more; {
+		more = false
+
+		for _, dir := range v.SourceDirs() {
+			if found[dir] || !slices.ContainsFunc(v.Sources().Dir(dir), func(f *analysis.SourceFile) bool { return importsOneOf(f, paths) }) {
+				continue
+			}
+
+			found[dir] = true
+			importers = append(importers, dir)
+			path := analysis.ComputeImportPath(v.Workspace, dir)
+			more = more || !paths[path]
+			paths[path] = true
+		}
+	}
+
+	return paths, importers
+}
+
+func importsOneOf(f *analysis.SourceFile, paths map[string]bool) bool {
+	return f.AST != nil && slices.ContainsFunc(f.AST.Imports, func(spec *ast.ImportSpec) bool {
+		path, err := strconv.Unquote(spec.Path.Value)
+		return err == nil && paths[path]
+	})
+}
+
+// ofAnotherPackage reports whether f's package clause is not that of the
+// package in its folder.
+func (r *configRun) ofAnotherPackage(f *analysis.SourceFile) bool {
+	if f.AST == nil || f.Err != nil {
+		return false
+	}
 
 	for _, v := range r.views {
-		for _, dir := range analysis.Importers(v.Workspace, dirs) {
-			if !slices.Contains(dirs, dir) && !slices.Contains(dependents, dir) {
-				dependents = append(dependents, dir)
-			}
+		pkg := v.Workspace.Packages[f.Dir]
+		if pkg != nil {
+			return f.AST.Name.Name != pkg.Name
 		}
 	}
 
-	for _, u := range analysis.UncheckedFiles(r.views, dependents) {
-		file := types.UncoveredFile{Path: u.Source.Path, Configs: configNames(u.Configs), Reason: u.Reason}
-
-		site, ok := mentionSite(u.Source, exported, file)
-		if ok {
-			plan.Coverage.Uncovered = append(plan.Coverage.Uncovered, file)
-			plan.SkippedSites = append(plan.SkippedSites, site)
-		}
-	}
+	return false
 }
 
 // unattributedAbort fails when any view dropped every test file of a package

@@ -17,8 +17,8 @@ type FieldLinks struct {
 
 	seen     map[[2]gotypes.Type]bool
 	instance map[*gotypes.TypeParam]gotypes.Type // the type arguments being checked
-	boxed    []gotypes.Type // types a value of which becomes an interface value
-	asserted []gotypes.Type // types an interface value is asserted to
+	boxed    []gotypes.Type                      // types a value of which becomes an interface value
+	asserted []gotypes.Type                      // types an interface value is asserted to
 }
 
 // LinkFields reads where values pass between types in the type-checked files of ws.

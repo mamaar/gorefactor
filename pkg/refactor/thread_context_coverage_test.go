@@ -222,7 +222,7 @@ func TestThreadContextAcrossConfigs_UncoveredFilesAreReportedOnlyForReachedPacka
 func TestThreadContextAcrossConfigs_IgnoredFileInReachedDirMentioningSeedIsReportedAndSkipped(t *testing.T) {
 	eng, dir := loadConfigsEngine(t, map[string]string{
 		"p/p.go":   seedSrc,
-		"p/gen.go": "//go:build ignore\n\npackage main\n\nfunc main() { Seed() }\n",
+		"p/gen.go": "//go:build ignore\n\npackage main\nimport . \"example.com/threadtest/p\"\nfunc main() { Seed() }\n",
 	})
 	plan := planSeed(t, eng)
 
