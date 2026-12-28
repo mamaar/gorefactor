@@ -73,6 +73,7 @@ func (u *WorkspaceUpdater) HandleChanges(events []ChangeEvent) {
 		u.invalidateImporterCaches(v, dirs)
 		v.Parser.RefreshExternals(v.Workspace)
 		v.InvalidateReferenceIndex()
+		v.InvalidateDerived()
 	}
 
 	u.logger.Info("batch complete",
