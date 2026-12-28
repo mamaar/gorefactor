@@ -176,7 +176,10 @@ func (c *checked) names() error {
 	}
 
 	if !types && expected.want != nil && !expected.called {
-		c.funcLiteral(expected.want)
+		err := c.funcLiteral(expected.want)
+		if err != nil {
+			return err
+		}
 	}
 
 	c.expressionKeywords(types, expected)
@@ -249,21 +252,6 @@ func (c *checked) object(
 
 	c.callable(&found.Completion, obj, expected)
 	c.add(name, found)
-}
-
-// funcLiteral adds a literal for a wanted function.
-func (c *checked) funcLiteral(want gotypes.Type) {
-	sig, ok := want.Underlying().(*gotypes.Signature)
-	if !ok {
-		return
-	}
-
-	text := "func" + strings.TrimPrefix(gotypes.TypeString(sig, c.qualifier()), "func") + " {}"
-	found := candidate{
-		Kind: LiteralCompletion, Label: text, Text: text, Snippet: escaped(strings.TrimSuffix(text, "}")) + "$0}",
-		fit: fitsExactly, distance: ofLiteral,
-	}
-	c.add("func", found)
 }
 
 func (c *checked) expressionKeywords(types bool, expected expectation) {
