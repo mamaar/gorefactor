@@ -280,8 +280,11 @@ func TestServe_RefactorsTheUnsavedTextOfEveryFile(t *testing.T) {
 }
 
 func TestServe_RefactorActionsGiveTheirReason(t *testing.T) {
-	text, within := markedSelection(t, "package a\n\nfunc f(a, |b int) {}\n\nvar g = f\n")
-	root := writeFiles(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text})
+	text, within := markedSelection(t, "package a\n\nfunc F(a, |b int) {}\n")
+	root := writeFiles(t, map[string]string{
+		"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text,
+		"b/b.go": "package b\n\nimport \"example.com/a\"\n\nvar g = a.F\n",
+	})
 	path := filepath.Join(root, "a.go")
 
 	t.Run("on resolving", func(t *testing.T) {

@@ -8,13 +8,13 @@ import (
 	"go/parser"
 	"go/token"
 	gotypes "go/types"
-	"maps"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
 	"github.com/mamaar/gorefactor/pkg/refactor"
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -49,11 +49,17 @@ type selected struct {
 	file    *ast.File
 	// from and to are the selection without the space around it, equal for a cursor.
 	from, to int
+	// siblings are the files in the folder of the file, and methodDecls the
+	// methods of a name that the workspace declares.
+	siblings    []*analysis.SourceFile
+	methodDecls func(name string) []*ast.FuncDecl
 }
 
 // selection parses the file at path; ok is false when it does not parse, which
 // the planners need it to.
-func (s *server) selection(path string, content []byte, within span) (at *selected, ok bool, err error) {
+func (s *server) selection(
+	snap *navigation.Snapshot, path string, content []byte, within span,
+) (at *selected, ok bool, err error) {
 	from, err := s.encoding.offset(content, within.Start)
 	if err != nil {
 		return nil, false, rpcError{Code: codeInvalidParams, Message: err.Error()}
@@ -72,7 +78,19 @@ func (s *server) selection(path string, content []byte, within span) (at *select
 		to--
 	}
 
-	at = &selected{path: path, content: content, fset: token.NewFileSet(), from: from, to: to}
+	at = &selected{
+		path: path, content: content, fset: token.NewFileSet(), from: from, to: to,
+		methodDecls: snap.MethodDecls,
+	}
+
+	pkg, known, err := snap.PackageOf(path)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if known {
+		at.siblings = pkg.View.Sources().Dir(pkg.Dir)
+	}
 
 	at.file, err = parser.ParseFile(at.fset, path, content, parser.ParseComments)
 	if err != nil {
@@ -329,7 +347,7 @@ func extractInterface(at *selected) *refactoring {
 	// A type declared in a function has no methods.
 	_, _, local := innermost[*ast.FuncDecl](path)
 
-	if !ok || local {
+	if !ok || local || !at.hasMethods(spec.Name.Name) {
 		return nil
 	}
 
@@ -354,21 +372,31 @@ func extractInterface(at *selected) *refactoring {
 		})}
 }
 
-// declaredMethods returns the exported methods that the files of pkg declare
-// on name, or all of them when none is exported.
-func declaredMethods(pkg *types.Package, name string) []string {
-	all := make(map[string]bool)
+// declaredMethodNames returns the names of the methods that file declares on name.
+func declaredMethodNames(file *ast.File, name string) []string {
+	var names []string
 
-	for _, filename := range slices.Sorted(maps.Keys(pkg.Files)) {
-		for _, decl := range pkg.Files[filename].AST.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if ok && receiverName(fn) == name && fn.Name.Name != "_" {
-				all[fn.Name.Name] = true
-			}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok && receiverName(fn) == name && fn.Name.Name != "_" {
+			names = append(names, fn.Name.Name)
 		}
 	}
 
-	names := slices.Sorted(maps.Keys(all))
+	return names
+}
+
+// declaredMethods returns the exported methods that the files of pkg declare
+// on name, or all of them when none is exported.
+func declaredMethods(pkg *types.Package, name string) []string {
+	var names []string
+
+	for _, f := range pkg.Files {
+		names = append(names, declaredMethodNames(f.AST, name)...)
+	}
+
+	slices.Sort(names)
+	names = slices.Compact(names)
 	exported := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !token.IsExported(n) })
 
 	if len(exported) > 0 {
@@ -414,7 +442,7 @@ func inlineVariable(at *selected) *refactoring {
 		}
 	}
 
-	if name == nil {
+	if name == nil || name.Obj == nil || at.keepsVariable(name, path) {
 		return nil
 	}
 
@@ -474,7 +502,7 @@ func inlineCall(at *selected) *refactoring {
 	}
 
 	name := at.calledName(call)
-	if name == nil || at.from < at.offset(name.Pos()) {
+	if name == nil || at.from < at.offset(name.Pos()) || !at.mayInline(call, name.Name, path) {
 		return nil
 	}
 
@@ -537,6 +565,10 @@ func (at *selected) signatureAt() (*signature, bool) {
 		}
 	}
 
+	if at.fixedSignature(fn) {
+		return nil, false
+	}
+
 	sig := &signature{fn: fn}
 
 	for _, field := range fn.Type.Params.List {
@@ -589,7 +621,7 @@ func removeParam(at *selected) *refactoring {
 	}
 
 	i, ok := sig.at(at)
-	if !ok {
+	if !ok || at.keepsParameter(sig.fn, i, sig.names[i]) {
 		return nil
 	}
 

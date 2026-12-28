@@ -69,7 +69,7 @@ func (s *server) refactorActions(
 		return nil, nil
 	}
 
-	at, ok, err := s.selection(path, content, within)
+	at, ok, err := s.selection(snap, path, content, within)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (s *server) resolveCodeAction(ctx context.Context, snap *navigation.Snapsho
 		return nil, rpcError{Code: codeInvalidParams, Message: "unknown action " + data.Kind}
 	}
 
-	at, ok, err := s.selection(path, content, data.Range)
+	at, ok, err := s.selection(snap, path, content, data.Range)
 	if err != nil {
 		return nil, err
 	}
