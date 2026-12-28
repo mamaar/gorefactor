@@ -18,6 +18,7 @@ type checkedPkg struct {
 	files    []*ast.File
 	info     *gotypes.Info
 	bodiless string // why SSA cannot build the package's code; empty when it can
+	err      error  // the first type error; pkg is incomplete then
 }
 
 // EntryBodilessError is returned when the entry package of an analysis is
@@ -163,7 +164,8 @@ func (sc *sourceChecker) dependsOn(p *gotypes.Package, paths map[string]*gotypes
 	return false
 }
 
-// production returns the check of the non-test files of pkg.
+// production returns the check of the non-test files of pkg. One with a type
+// error is bodiless and has err set.
 func (sc *sourceChecker) production(pkg *types.Package) (*checkedPkg, error) {
 	c := sc.prod[pkg]
 	if c != nil {
@@ -179,10 +181,12 @@ func (sc *sourceChecker) production(pkg *types.Package) (*checkedPkg, error) {
 
 	c, err := sc.check(pkg, sourceFiles(pkg, false, false), checkImporter{sc: sc})
 	if err != nil {
-		return nil, fmt.Errorf("production: %w", err)
+		c.err = err
+		c.bodiless = err.Error()
+	} else {
+		c.bodiless = bodilessReason(c)
 	}
 
-	c.bodiless = bodilessReason(c)
 	if c.bodiless != "" {
 		c.files, c.info = nil, nil
 		sc.report(pkg.ImportPath, c.bodiless)
@@ -255,6 +259,8 @@ func (sc *sourceChecker) checkTests(label string, pkg *types.Package, files []*a
 	return c
 }
 
+// check type-checks files as pkg. With a type error the check comes with it,
+// holding what could be resolved.
 func (sc *sourceChecker) check(pkg *types.Package, files []*ast.File, imp gotypes.Importer) (*checkedPkg, error) {
 	info := &gotypes.Info{
 		Types:      make(map[ast.Expr]gotypes.TypeAndValue),
@@ -273,11 +279,13 @@ func (sc *sourceChecker) check(pkg *types.Package, files []*ast.File, imp gotype
 	})
 
 	tp, _ := conf.Check(pkg.ImportPath, sc.ws.FileSet, files, info)
+	c := &checkedPkg{pkg: tp, files: files, info: info}
+
 	if first != nil {
-		return nil, fmt.Errorf("type-checking %s: %w", pkg.ImportPath, first)
+		return c, fmt.Errorf("type-checking %s: %w", pkg.ImportPath, first)
 	}
 
-	return &checkedPkg{pkg: tp, files: files, info: info}, nil
+	return c, nil
 }
 
 // sourceFiles returns the syntax trees of pkg in file name order: the

@@ -53,32 +53,29 @@ func (ua *UnusedAnalyzer) buildLiveness(entry *types.Package, includeTests bool)
 		}
 	}()
 
-	prog := ssa.NewProgram(ua.workspace.FileSet, ssa.InstantiateGenerics|ssa.BuildSerially)
-	sc := newSourceChecker(ua.workspace)
-	ssaPkgs := make(map[*types.Package]*ssa.Package)
-	var testPkgs []*ssa.Package
-	created := make(map[*gotypes.Package]bool)
-	create := func(c *checkedPkg, importable bool) *ssa.Package {
-		created[c.pkg] = true
-		return prog.CreatePackage(c.pkg, c.files, c.info, importable)
-	}
-
-	testPkgs, err = ua.createSSAPackages(entry, includeTests, sc, ssaPkgs, create, testPkgs)
+	p, err := BuildSSA(ua.workspace, slices.Collect(maps.Keys(ua.importClosure(entry, includeTests))), includeTests)
 	if err != nil {
 		return nil, fmt.Errorf("build liveness: %w", err)
 	}
 
-	external := createImports(prog, created)
-	prog.Build()
+	if p.typeErr != nil {
+		return nil, fmt.Errorf("build liveness: %w", p.typeErr)
+	}
 
-	mainFn := ssaPkgs[entry].Func("main")
+	for _, b := range p.Bodiless {
+		if b.Package == entry.ImportPath {
+			return nil, &EntryBodilessError{Package: entry.ImportPath, Reason: b.Reason}
+		}
+	}
+
+	mainFn := p.Packages[entry].Func("main")
 	if mainFn == nil {
 		return nil, fmt.Errorf("entry package %s has no func main", entry.Path)
 	}
 
-	roots := entryRoots(mainFn, ua, entry, includeTests, ssaPkgs, testPkgs)
+	roots := entryRoots(mainFn, p)
 
-	names := externalMethodNames(ua.workspace, external)
+	names := externalMethodNames(ua.workspace, p.External)
 
 	rootSet := make(map[*ssa.Function]bool)
 	for _, r := range roots {
@@ -92,9 +89,9 @@ func (ua *UnusedAnalyzer) buildLiveness(entry *types.Package, includeTests bool)
 		res := rta.Analyze(roots, true)
 		live = newLiveness(res.CallGraph, roots, takenOnly, scans)
 
-		added, addedTaken := discoverRoots(rootSet, live, scans, prog, names)
+		added, addedTaken := discoverRoots(rootSet, live, scans, p.Prog, names)
 		if len(added)+len(addedTaken) == 0 {
-			live.bodiless = sc.bodiless
+			live.bodiless = p.Bodiless
 			return live, nil
 		}
 
@@ -150,48 +147,13 @@ func discoverRoots(rootSet map[*ssa.Function]bool, live *liveness, scans scanCac
 	return added, addedTaken
 }
 
-func (ua *UnusedAnalyzer) createSSAPackages(entry *types.Package, includeTests bool, sc *sourceChecker, ssaPkgs map[*types.Package]*ssa.Package, create func(c *checkedPkg, importable bool) *ssa.Package, testPkgs []*ssa.Package) ([]*ssa.Package, error) {
-	for pkg := range ua.importClosure(entry, includeTests) {
-		c, err := sc.production(pkg)
-		if err != nil {
-			return testPkgs, fmt.Errorf("build liveness: %w", err)
-		}
-
-		if pkg == entry && c.bodiless != "" {
-			return testPkgs, &EntryBodilessError{Package: entry.ImportPath, Reason: c.bodiless}
-		}
-
-		ssaPkgs[pkg] = create(c, true)
-
-		if !includeTests {
-			continue
-		}
-
-		t := sc.withTests(pkg)
-		if t != nil {
-			testPkgs = append(testPkgs, create(t, false))
-		}
-
-		x, rebuilt := sc.externalTests(pkg)
-		if x != nil {
-			testPkgs = append(testPkgs, create(x, false))
-		}
-
-		for _, r := range rebuilt {
-			create(r, false)
-		}
-	}
-
-	return testPkgs, nil
-}
-
-func entryRoots(mainFn *ssa.Function, ua *UnusedAnalyzer, entry *types.Package, includeTests bool, ssaPkgs map[*types.Package]*ssa.Package, testPkgs []*ssa.Package) []*ssa.Function {
+func entryRoots(mainFn *ssa.Function, p *SSAProgram) []*ssa.Function {
 	roots := []*ssa.Function{mainFn}
-	for pkg := range ua.importClosure(entry, includeTests) {
-		roots = append(roots, ssaPkgs[pkg].Func("init"))
+	for _, sp := range p.Packages {
+		roots = append(roots, sp.Func("init"))
 	}
 
-	for _, sp := range testPkgs {
+	for _, sp := range p.Tests {
 		roots = append(roots, sp.Func("init"))
 		roots = append(roots, testFuncs(sp)...)
 	}

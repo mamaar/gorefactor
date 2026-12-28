@@ -25,6 +25,9 @@ type View struct {
 
 	refMu    sync.RWMutex
 	refIndex *ReferenceIndex
+
+	derivedMu sync.Mutex
+	derived   map[string]any
 }
 
 // ReferenceIndex returns the view's reference index, building and caching it
@@ -59,6 +62,40 @@ func (v *View) InvalidateReferenceIndex() {
 	defer v.refMu.Unlock()
 
 	v.refIndex = nil
+}
+
+// Derived returns what build returned for key since the sources of the view last
+// changed, calling it on first use. Concurrent callers wait for one build, so
+// build must not call Derived. An error is not kept.
+func (v *View) Derived(key string, build func() (any, error)) (any, error) {
+	v.derivedMu.Lock()
+	defer v.derivedMu.Unlock()
+
+	d, ok := v.derived[key]
+	if ok {
+		return d, nil
+	}
+
+	d, err := build()
+	if err != nil {
+		return nil, err
+	}
+
+	if v.derived == nil {
+		v.derived = make(map[string]any)
+	}
+
+	v.derived[key] = d
+
+	return d, nil
+}
+
+// InvalidateDerived drops what Derived keeps. Call it when a source changes.
+func (v *View) InvalidateDerived() {
+	v.derivedMu.Lock()
+	defer v.derivedMu.Unlock()
+
+	v.derived = nil
 }
 
 // Sources returns every file of the view's source tree, those its
