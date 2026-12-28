@@ -113,6 +113,8 @@ func registerTouchTools(s *mcpsdk.Server, state *MCPServer) {
 				continue
 			}
 
+			formatted = refactor.LineEnded(original, formatted)
+
 			// Write only if changed.
 			if string(formatted) == string(original) {
 				results = append(results, TouchFileResult{File: file, Status: "unchanged"})

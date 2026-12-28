@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/format"
@@ -380,8 +381,18 @@ func (s *Serializer) ApplyChangesToContent(content []byte, changes []refactorTyp
 	return []byte(modifiedContent), nil
 }
 
+// LineEnded returns after with the line ends of before: CRLF where it has any.
+func LineEnded(before, after []byte) []byte {
+	if !bytes.Contains(before, []byte("\r\n")) {
+		return after
+	}
+
+	return bytes.ReplaceAll(bytes.ReplaceAll(after, []byte("\r\n"), []byte("\n")), []byte("\n"), []byte("\r\n"))
+}
+
 // computeContent applies changes to content, the current bytes of filePath
-// (empty for a new file), and organises imports and formats Go files.
+// (empty for a new file), organises imports and formats Go files, and keeps the
+// line ends.
 func (s *Serializer) computeContent(filePath string, content []byte, changes []refactorTypes.Change) ([]byte, error) {
 	modifiedBytes, err := s.ApplyChangesToContent(content, changes)
 	if err != nil {
@@ -389,7 +400,13 @@ func (s *Serializer) computeContent(filePath string, content []byte, changes []r
 	}
 
 	if len(modifiedBytes) == 0 || !strings.HasSuffix(filePath, ".go") || slices.Contains(strings.Split(filepath.ToSlash(filePath), "/"), "testdata") {
-		return modifiedBytes, nil
+		return LineEnded(content, modifiedBytes), nil
+	}
+
+	// A new file may be made of the text of one with CRLF.
+	ends := content
+	if len(ends) == 0 {
+		ends = modifiedBytes
 	}
 
 	modifiedContent := string(modifiedBytes)
@@ -399,13 +416,13 @@ func (s *Serializer) computeContent(filePath string, content []byte, changes []r
 
 	formatted, err := s.formatGoCode(modifiedContent)
 	if err == nil {
-		return []byte(formatted), nil
+		return LineEnded(ends, []byte(formatted)), nil
 	}
 	// A file that already failed to parse can't be made worse by the plan.
 	if len(content) > 0 {
 		_, parseErr := parser.ParseFile(token.NewFileSet(), "", content, parser.SkipObjectResolution)
 		if parseErr != nil {
-			return []byte(modifiedContent), nil
+			return LineEnded(ends, []byte(modifiedContent)), nil
 		}
 	}
 

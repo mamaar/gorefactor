@@ -324,14 +324,8 @@ func modulesOf(path string) (module string, siblings []string, err error) {
 	return modfile.ModulePath(content), siblings, err
 }
 
-// ended returns after with the line ends of before: CRLF where it has any.
-func ended(before []byte, after string) string {
-	if !bytes.Contains(before, []byte("\r\n")) {
-		return after
-	}
-
-	return strings.ReplaceAll(strings.ReplaceAll(after, "\r\n", "\n"), "\n", "\r\n")
-}
+// ended is refactor.LineEnded of a string.
+func ended(before []byte, after string) string { return string(refactor.LineEnded(before, []byte(after))) }
 
 // keptByGofmt reports whether gofmt leaves content as it is, its line ends aside.
 func keptByGofmt(content []byte) bool {
