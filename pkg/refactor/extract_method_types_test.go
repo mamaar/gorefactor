@@ -1287,7 +1287,7 @@ func main() { _, _ = load(context.Background(), nil) }
 func TestExtractFunctionPutsContextFirstAndSeparatesTheReturn(t *testing.T) {
 	plan := extractAndVet(t, contextSrc, "(ctx context.Context, ids []int, total int) (int, error)", "var err error\ntotal, err = measure(ctx, ids, total)\nif err != nil {\n\treturn 0, err\n}")
 
-	if decl := declOf(t, plan); !strings.Contains(decl, "}\n\n\treturn total, nil\n}") {
+	if decl := declOf(t, plan); !strings.Contains(decl, "} // end\n\n\treturn total, nil\n}") {
 		t.Errorf("want a blank line before the last return:\n%s", decl)
 	}
 

@@ -186,6 +186,10 @@ func (op *ExtractMethodOperation) Execute(ws *types.Workspace) (*types.Refactori
 		return nil, refuseExtraction("method", op.NewMethodName, errDeferInSelection)
 	}
 
+	if selectionCallsRecover(sourcePackage.TypesInfo, an.Stmts) {
+		return nil, refuseExtraction("method", op.NewMethodName, errRecoverInSelection)
+	}
+
 	recv, err := op.resolveReceiver(an)
 	if err != nil {
 		return nil, refuseExtraction("method", op.NewMethodName, err)
@@ -316,6 +320,10 @@ func (op *ExtractFunctionOperation) Execute(ws *types.Workspace) (*types.Refacto
 
 	if selectionHasDefer(an.Stmts) {
 		return nil, refuseExtraction("function", op.NewFunctionName, errDeferInSelection)
+	}
+
+	if selectionCallsRecover(sourcePackage.TypesInfo, an.Stmts) {
+		return nil, refuseExtraction("function", op.NewFunctionName, errRecoverInSelection)
 	}
 
 	decl, call, err := renderExtraction(an, op.NewFunctionName, nil)
