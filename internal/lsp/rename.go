@@ -334,8 +334,16 @@ func checkStillExported(req *renameRequest, files []fileEdit) error {
 		return nil
 	}
 
+	declaring, err := req.open.ReadFile(t.Declared.Path)
+	if err != nil {
+		return fmt.Errorf("read the declaration: %w", err)
+	}
+
+	// The package and its external tests share a folder.
+	within := clauseName(declaring)
+
 	for _, f := range files {
-		if filepath.Dir(f.path) == t.Dir() && (!strings.HasSuffix(f.path, "_test.go") || !strings.HasSuffix(clauseName(f.content), "_test")) {
+		if filepath.Dir(f.path) == t.Dir() && clauseName(f.content) == within {
 			continue
 		}
 

@@ -613,3 +613,16 @@ func TestServe_RenameAndFilesThatNoBuildIncludes(t *testing.T) {
 		})
 	}
 }
+
+func TestServe_RenameUnexportsWhatAnExternalTestPackageDeclares(t *testing.T) {
+	texts := map[string]string{
+		"a.go":       "package a\n",
+		"p_test.go":  "package a_test\n\nfunc Helper() {}\n\nvar _ = Helper\n",
+		"p2_test.go": "package a_test\n\nfunc use() { Helper() }\n",
+	}
+	c, root := renaming(t, texts, false)
+	path := filepath.Join(root, "p_test.go")
+
+	got := renamed(t, renameAt(t, c, cursor(t, path, texts["p_test.go"], "func Help"), "helper"), root, texts)
+	wantTexts(t, got, replaced(texts, "Helper", "helper", "p_test.go", "p2_test.go"))
+}
