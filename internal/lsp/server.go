@@ -35,9 +35,27 @@ const queued = 1024
 // Requests are answered concurrently, each for the text as it was when sent.
 // Work under way when it returns is told to stop and not waited for.
 func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
-	_, err := answerClient(in, out, logger)
+	wait, err := answerClient(in, out, logger)
+
+	// What runs has been told to end: go commands are killed and their copies removed.
+	ended := make(chan struct{})
+
+	go func() {
+		wait()
+		close(ended)
+	}()
+
+	select {
+	case <-ended:
+	case <-time.After(exitGrace):
+		logger.Warn("leaving work behind")
+	}
+
 	return err
 }
+
+// exitGrace is how long an editor that leaves may be kept waiting.
+const exitGrace = 5 * time.Second
 
 // answerClient is Serve, and returns what waits for the goroutines it started to end.
 func answerClient(in io.Reader, out io.Writer, logger *slog.Logger) (wait func(), err error) {

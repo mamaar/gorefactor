@@ -3,15 +3,19 @@ package lsp
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
@@ -609,5 +613,66 @@ func TestServe_AVendoredRequirementIsFoundInTheVendorFolder(t *testing.T) {
 	got := replied[hover](t, c.ask(t, "textDocument/hover", at(mod, 4, 14)))
 	if strings.Contains(got.Contents.Value, "No package of the module needs it") {
 		t.Errorf("hover: %s", got.Contents.Value)
+	}
+}
+
+// The go command of an editor that leaves is stopped, and its copy removed.
+func TestServe_LeavingStopsGoCommandsAndRemovesTheirCopies(t *testing.T) {
+	moduleProxy(t)
+
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin, temp := t.TempDir(), t.TempDir()
+	started := filepath.Join(bin, "started")
+	// Stands in for a go list that takes long on the copy of go.mod.
+	script := "#!/bin/sh\ncase \"$*\" in *-modfile=*) touch " + started + "; exec sleep 60;; esac\nexec " + goTool + " \"$@\"\n"
+
+	err = os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := "module example.com/a\n\ngo 1.22\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": "package a\n"})
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMPDIR", temp)
+
+	inR, inW := io.Pipe()
+	served := make(chan error, 1)
+
+	go func() { served <- Serve(inR, io.Discard, slog.New(slog.DiscardHandler)) }()
+
+	c := &client{in: inW}
+	c.send(t, map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"rootUri": uriOf(root), "capabilities": map[string]any{
+		"textDocument": map[string]any{"publishDiagnostics": map[string]any{}},
+	}}})
+	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
+	c.openText(t, filepath.Join(root, "go.mod"), "go.mod", text)
+
+	for deadline := time.Now().Add(patience); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("go did not start")
+		}
+	}
+
+	c.send(t, map[string]any{"id": 2, "method": "shutdown"})
+	c.send(t, map[string]any{"method": "exit"})
+
+	err = <-served
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	left, err := filepath.Glob(filepath.Join(temp, "gorefactor-mod-*"))
+	if err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v %v", left, err)
 	}
 }
