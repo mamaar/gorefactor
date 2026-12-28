@@ -14,12 +14,17 @@ import (
 var requiredArgs = map[string]map[string]any{
 	"analyze_symbol":       {"symbol": "F"},
 	"call_hierarchy":       {"symbol": "F", "direction": "incoming"},
+	"call_graph":           {"symbol": "F", "direction": "callers"},
 	"extract_interface":    {"source_struct": "S", "interface_name": "I", "methods": []string{"M"}},
+	"field_usage":          {"type": "S"},
 	"find_implementations": {"type": "I"},
+	"function_summary":     {"symbol": "F"},
+	"object_mutations":     {"type": "S"},
 	"rename_field":         {"type_name": "S", "field_name": "A", "new_field_name": "B"},
 	"rename_method":        {"type_name": "S", "method_name": "M", "new_method_name": "N"},
 	"rename_package":       {"new_package_name": "q"},
 	"rename_symbol":        {"symbol": "F", "new_name": "G"},
+	"value_flow":           {"symbol": "F", "value": "xs"},
 }
 
 func TestUnknownPackageIsAnErrorInEveryTool(t *testing.T) {

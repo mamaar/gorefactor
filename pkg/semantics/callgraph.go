@@ -95,6 +95,11 @@ func (p *Program) CallGraph(q CallGraphQuery) (*CallGraph, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	err := p.checkScope(q.Scope)
+	if err != nil {
+		return nil, err
+	}
+
 	root, err := p.resolve(q.Symbol, q.Package)
 	if err != nil {
 		return nil, err
@@ -140,6 +145,18 @@ func inScope(scope []string, pkg string) bool {
 		root, below := strings.CutSuffix(s, "/...")
 		return pkg == root || below && strings.HasPrefix(pkg, pathpkg.Clean(root)+"/")
 	})
+}
+
+// checkScope refuses a scope that holds no function because it is misspelled.
+func (p *Program) checkScope(scope []string) error {
+	for _, s := range scope {
+		matches := func(pkg string) bool { return inScope([]string{s}, pkg) }
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(p.inside)), matches) {
+			return notInWorkspace("no package of the workspace matches %s", s)
+		}
+	}
+
+	return nil
 }
 
 type callWalk struct {

@@ -70,6 +70,11 @@ func (p *Program) SharedState(q SharedQuery) (*SharedState, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	err := p.checkScope(q.Scope)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &sharing{p: p, out: &SharedState{}, globals: make(map[*ssa.Global]*SharedGlobal), changes: make(map[string][]Mutation)}
 
 	for _, fn := range p.funcs {
@@ -157,6 +162,7 @@ func (s *sharing) goroutines(r *recorder, effects []*effect) {
 			l := inside[0].loc
 
 			all := slices.Clone(inside)
+
 			for _, e := range effects {
 				if e.at != start && !e.op.valued() && e.loc == l && canRunAfter(r.a, start, e.at) {
 					all = append(all, e)
@@ -262,7 +268,7 @@ func (l loc) isOneObject() bool {
 
 // pointsToObject reports whether r, stored by c, leads to an object rather
 // than holding one in place.
-func (r ref) pointsToObject(c *cell) bool { return !c.aggregate && (r.addr || !r.loc.aggregate()) }
+func (r ref) pointsToObject(c *cell) bool { return !c.aggregate && (r.addr || !r.aggregate()) }
 
 func fieldName(e elem) string { return typeName(e.owner.Type()) + "." + e.field.Name() }
 
@@ -280,6 +286,7 @@ func (s *sharing) changed(fn *ssa.Function, effects []*effect) {
 			}
 
 			name := fieldName(step)
+
 			if e.next != nil && slices.ContainsFunc(e.next.loc.path.elems(), func(x elem) bool { return x.field == step.field }) {
 				continue
 			}

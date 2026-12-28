@@ -170,6 +170,11 @@ func (p *Program) CallStructure(q StructureQuery) (*CallStructure, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	err := p.checkScope(q.Scope)
+	if err != nil {
+		return nil, err
+	}
+
 	g := p.edges()
 	out := &CallStructure{Functions: []FunctionCalls{}}
 
@@ -181,8 +186,8 @@ func (p *Program) CallStructure(q StructureQuery) (*CallStructure, error) {
 
 		out.Functions = append(out.Functions, FunctionCalls{
 			ID: id, Position: p.position(fn.Pos()),
-			CallCounts: CallCounts{Direct: len(g.out[id]), Transitive: g.reach(id), MaxDepth: p.depths()[id]},
-			Callers:    g.callers[id],
+			Direct: len(g.out[id]), Transitive: g.reach(id), MaxDepth: p.depths()[id],
+			Callers: g.callers[id],
 		})
 	}
 
@@ -232,6 +237,7 @@ type edge struct {
 
 func (p *Program) edges() *edgeGraph {
 	g := &edgeGraph{out: make(map[string][]edge), callers: make(map[string]int)}
+
 	p.sites()
 
 	for id, fns := range p.byID {

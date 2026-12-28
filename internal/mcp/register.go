@@ -42,6 +42,8 @@ func registerAnalysisTools(s *mcpsdk.Server, state *MCPServer) {
 
 	registerCallHierarchy(s, state)
 
+	registerSemantics(s, state)
+
 	registerPackageOutline(s, state)
 
 	registerSearchSymbols(s, state)

@@ -43,6 +43,7 @@ func TestFieldUsage_FieldsUsedThroughEachHolder(t *testing.T) {
 	}
 
 	var holders []string
+
 	for _, h := range got.Holders {
 		line := fmt.Sprintf("%s %s reads %v writes %v", strings.TrimPrefix(h.Function, mod), h.Parameter, h.Read, h.Written)
 		if h.Unknown {
@@ -86,6 +87,7 @@ func TestObjectMutations_WhereAnObjectOfATypeIsChanged(t *testing.T) {
 		}
 
 		var lines []string
+
 		for _, m := range got.Mutations {
 			at := m.Function
 			if len(m.Chain) > 0 {
@@ -192,6 +194,7 @@ func Own() { for range 3 { d := &DB{}; go d.Inc() } }
 
 	sites := func(all []SharedAccess) string {
 		var out []string
+
 		for _, a := range all {
 			line := fmt.Sprintf("%s:%s:%d", a.Op, strings.TrimPrefix(a.Function, mod), a.Line)
 			if a.Concurrent {

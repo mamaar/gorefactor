@@ -403,5 +403,11 @@ func (p *Program) notFound(symbol, pkg string) error {
 		msg += " in " + pkg
 	}
 
-	return &types.RefactorError{Type: types.SymbolNotFound, Message: msg}
+	return notInWorkspace("%s", msg)
+}
+
+// notInWorkspace is the error for a name that another build configuration may
+// declare.
+func notInWorkspace(format string, args ...any) error {
+	return &types.RefactorError{Type: types.SymbolNotFound, Message: fmt.Sprintf(format, args...)}
 }

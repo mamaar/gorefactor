@@ -324,6 +324,31 @@ func (e *DefaultEngine) EachView(visit func(*analysis.View) (dirs []string, err 
 	return configs, analysis.UncheckedFiles(views, slices.Sorted(maps.Keys(seen))), nil
 }
 
+// InViews runs visit on the view of each build configuration, the primary
+// first, until it says it is done.
+func (e *DefaultEngine) InViews(visit func(*analysis.View) (done bool, err error)) error {
+	run := &typesRun{}
+
+	views, err := e.beginRun(run)
+	if err != nil {
+		return err
+	}
+	defer e.endRun(run)
+
+	for _, v := range views {
+		done, err := visit(v)
+		if err != nil {
+			return viewError(views, v, err)
+		}
+
+		if done {
+			return nil
+		}
+	}
+
+	return nil
+}
+
 // planAcrossConfigs runs p under every build configuration of the covering set
 // and merges the per-view plans into one.
 func (e *DefaultEngine) planAcrossConfigs(p indexedPlanner) (*types.RefactoringPlan, error) {

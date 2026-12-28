@@ -246,5 +246,4 @@ func F(t *T) *int { return t.In.N }
 			t.Errorf("%q: error %v, want one naming %q", value, err, want)
 		}
 	}
-
 }

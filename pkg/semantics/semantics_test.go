@@ -16,6 +16,27 @@ func load(t *testing.T, files map[string]string) *Program {
 	return program(t, loadView(t, files), false)
 }
 
+func TestLoad_KeepsTheProgramUntilASourceChanges(t *testing.T) {
+	v := loadView(t, map[string]string{"a/a.go": "package a\n\nfunc F() {}\n"})
+	first := program(t, v, false)
+
+	v.InvalidateReferenceIndex()
+
+	if program(t, v, false) != first {
+		t.Error("the program is built again though no source changed")
+	}
+
+	if program(t, v, true) == first {
+		t.Error("the program with tests is the one without")
+	}
+
+	v.InvalidateDerived()
+
+	if program(t, v, false) == first {
+		t.Error("the program is kept though a source changed")
+	}
+}
+
 func program(t *testing.T, v *analysis.View, includeTests bool) *Program {
 	t.Helper()
 

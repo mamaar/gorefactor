@@ -138,6 +138,7 @@ func buildUnits(ws *types.Workspace, units []*ssaUnit) (p *SSAProgram, failed *s
 
 	for i, u := range units {
 		current = u
+
 		built[i].Build()
 	}
 

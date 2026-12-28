@@ -64,13 +64,14 @@ func (p *Program) structType(q FieldQuery) (*gotypes.TypeName, *gotypes.Struct, 
 		tn, ok := sp.Pkg.Scope().Lookup(q.Type).(*gotypes.TypeName)
 		if ok && !seen[path] {
 			seen[path] = true
+
 			found = append(found, tn)
 		}
 	}
 
 	switch len(found) {
 	case 0:
-		return nil, nil, invalid("type not found: %s", q.Type)
+		return nil, nil, notInWorkspace("type not found: %s", q.Type)
 	case 1:
 	default:
 		var paths []string
@@ -174,6 +175,7 @@ func (p *Program) FieldUsage(q FieldQuery) (*FieldUsage, error) {
 		if !ok {
 			i = len(out.Holders)
 			byName[name] = i
+
 			out.Holders = append(out.Holders, FieldHolder{Function: p.ids[h.fn], Position: p.position(h.fn.Pos()), Parameter: paramName(h.fn, h.index)})
 		}
 
@@ -362,6 +364,7 @@ func (p *Program) ObjectMutations(q FieldQuery) (*Mutations, error) {
 			key := fmt.Sprint(m.Function, " ", m.Target, " ", m.Position, " ", m.Concurrent)
 			if !seen[key] {
 				seen[key] = true
+
 				out.Mutations = append(out.Mutations, m)
 			}
 		}
