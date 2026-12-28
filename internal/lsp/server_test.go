@@ -287,7 +287,7 @@ func TestServe_AnswersWhatItCannotDo(t *testing.T) {
 		t.Errorf("definition in a comment = %+v", got)
 	}
 
-	for method, code := range map[string]int{"textDocument/signatureHelp": codeMethodNotFound, "textDocument/references": codeInternal} {
+	for method, code := range map[string]int{"textDocument/codeLens": codeMethodNotFound, "textDocument/references": codeInternal} {
 		r := c.ask(t, method, at(path, 3, 8))
 		if r.Error == nil || r.Error.Code != code {
 			t.Errorf("%s: error = %+v, want code %d", method, r.Error, code)

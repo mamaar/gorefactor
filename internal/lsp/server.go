@@ -1,8 +1,9 @@
-// Package lsp serves completion, go to definition, type definition and implementations,
-// find references, rename, hover, call and type hierarchies, symbols,
-// diagnostics, quick fixes, formatting and organized imports over the Language Server Protocol. It answers
-// for the text of open documents. Edits to other files it learns from the
-// client, or else by watching the folders.
+// Package lsp serves completion, signature help, go to definition, type definition
+// and implementations, find references, rename, hover, call and type hierarchies,
+// symbols, highlights, folding and selection ranges, links, inlay hints, semantic
+// tokens, diagnostics, quick fixes, formatting and organized imports over the
+// Language Server Protocol. It answers for the text of open documents. Edits to
+// other files it learns from the client, or else by watching the folders.
 package lsp
 
 import (
@@ -17,6 +18,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
@@ -38,7 +40,7 @@ func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
 
 // answerClient is Serve, and returns what waits for the goroutines it started to end.
 func answerClient(in io.Reader, out io.Writer, logger *slog.Logger) (wait func(), err error) {
-	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}}
+	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}, editions: make(map[string]edition)}
 	s.diagnosis = newDiagnosis(s.ctx)
 	s.refactorer = newRefactorer(logger)
 	queue := make(chan message, queued)
@@ -101,6 +103,18 @@ type server struct {
 	publishes       bool // the client takes diagnostics unasked
 	completions     completionSupport
 
+	foldsLines        bool // the client folds whole lines only
+	signatureMarkdown bool // it shows Markdown in signature help
+	semanticSupport   tokenSupport
+
+	configurable   bool // the client can be asked for its settings
+	refreshesHints bool // and told to ask for hints again
+	initialHints   map[string]bool
+	hints          atomic.Pointer[map[string]bool] // those shown
+
+	// editions holds for a document asked about what ends with its next edit.
+	editions map[string]edition
+
 	folders          []string
 	clientWatches    bool // the client tells of changed files
 	relativePatterns bool // and of those in a folder it is given
@@ -114,6 +128,24 @@ type server struct {
 	loaded chan struct{} // closed when there are none left
 }
 
+// edition lasts while a document's text does not change.
+type edition struct {
+	ctx context.Context
+	end context.CancelFunc
+}
+
+// overtaken are the requests an editor sends again once their document changes,
+// so that the answer for the text before is of no use.
+var overtaken = map[string]bool{
+	"textDocument/documentHighlight":    true,
+	"textDocument/documentLink":         true,
+	"textDocument/foldingRange":         true,
+	"textDocument/inlayHint":            true,
+	"textDocument/semanticTokens/full":  true,
+	"textDocument/semanticTokens/range": true,
+	"textDocument/signatureHelp":        true,
+}
+
 // method answers a request from snap, stopping early once ctx ends.
 type method func(s *server, ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error)
 
@@ -125,16 +157,24 @@ var methods = map[string]method{
 	"textDocument/completion":           (*server).completion,
 	"textDocument/definition":           (*server).definition,
 	"textDocument/diagnostic":           (*server).diagnostic,
+	"textDocument/documentHighlight":    (*server).documentHighlight,
+	"textDocument/documentLink":         (*server).documentLink,
 	"textDocument/documentSymbol":       (*server).documentSymbol,
+	"textDocument/foldingRange":         (*server).foldingRange,
 	"textDocument/formatting":           (*server).formatting,
 	"textDocument/hover":                (*server).hover,
 	"textDocument/implementation":       (*server).implementation,
+	"textDocument/inlayHint":            (*server).inlayHint,
 	"textDocument/prepareCallHierarchy": (*server).prepareCallHierarchy,
 	"textDocument/prepareRename":        (*server).prepareRename,
 	"textDocument/prepareTypeHierarchy": (*server).prepareTypeHierarchy,
 	"textDocument/rangeFormatting":      (*server).rangeFormatting,
 	"textDocument/references":           (*server).references,
 	"textDocument/rename":               (*server).rename,
+	"textDocument/selectionRange":       (*server).selectionRange,
+	"textDocument/semanticTokens/full":  (*server).semanticTokens,
+	"textDocument/semanticTokens/range": (*server).semanticTokens,
+	"textDocument/signatureHelp":        (*server).signatureHelp,
 	"textDocument/typeDefinition":       (*server).typeDefinition,
 	"typeHierarchy/subtypes":            (*server).subtypes,
 	"typeHierarchy/supertypes":          (*server).supertypes,
@@ -213,7 +253,7 @@ func (s *server) start(m message) error {
 		return err
 	}
 
-	// Those that run analyzers.
+	// Those that run analyzers, and those an edit overtakes.
 	ctx, done, changed := r.ctx, func() {}, 0
 
 	switch m.Method {
@@ -222,6 +262,11 @@ func (s *server) start(m message) error {
 		changed = codeServerCancelled
 	case "textDocument/codeAction":
 		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		changed = codeContentModified
+	}
+
+	if overtaken[m.Method] {
+		ctx, done = whileUnchanged(r.ctx, s.editionOf(m.Params))
 		changed = codeContentModified
 	}
 
@@ -245,6 +290,38 @@ func (s *server) start(m message) error {
 	})
 
 	return nil
+}
+
+// editionOf returns what ends when the document params name is edited or closed.
+func (s *server) editionOf(params json.RawMessage) context.Context {
+	var p documentParams
+
+	err := json.Unmarshal(params, &p)
+	if err != nil {
+		return s.ctx // the handler says what is wrong
+	}
+
+	path, err := pathOf(p.TextDocument.URI)
+	if err != nil {
+		return s.ctx // as above
+	}
+
+	e, ok := s.editions[path]
+	if !ok {
+		e.ctx, e.end = context.WithCancel(s.ctx)
+		s.editions[path] = e
+	}
+
+	return e.ctx
+}
+
+// overtake ends the requests for the text of the document at path as it was.
+func (s *server) overtake(path string) {
+	e, ok := s.editions[path]
+	if ok {
+		e.end()
+		delete(s.editions, path)
+	}
 }
 
 // whileUnchanged returns ctx, ended with epoch as well. Analyzing takes long
@@ -272,6 +349,8 @@ func (s *server) notified(m message) error {
 		return s.filesChanged(m.Params)
 	case "workspace/didChangeWorkspaceFolders":
 		return s.foldersChanged(m.Params)
+	case "workspace/didChangeConfiguration":
+		return s.configurationChanged(m.Params)
 	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didSave", "textDocument/didClose":
 		return s.documentChanged(m)
 	}
@@ -295,6 +374,10 @@ func (s *server) initialized() {
 	}
 
 	s.follow()
+
+	if s.configurable {
+		s.configure()
+	}
 
 	if s.publishes {
 		s.background.Go(s.diagnoseChanges)
@@ -331,9 +414,9 @@ func (s *server) unregister(id string) {
 }
 
 // expect logs the refusal of what the client was asked.
-func (s *server) expect(wait func() error) {
+func (s *server) expect(wait func(result any) error) {
 	s.background.Go(func() {
-		err := wait()
+		err := wait(nil)
 		if err != nil {
 			s.logger.Warn("the client does not watch files", "err", err)
 		}
@@ -494,7 +577,7 @@ func (s *server) loading() (done func()) {
 }
 
 func (s *server) showProgress(token int, loaded <-chan struct{}) {
-	err := s.ask("window/workDoneProgress/create", map[string]any{"token": token})()
+	err := s.ask("window/workDoneProgress/create", map[string]any{"token": token})(nil)
 	if err != nil {
 		s.logger.Debug("no progress", "err", err)
 		return
@@ -631,6 +714,7 @@ func (s *server) documentChanged(m message) error {
 		d.saved(moduleRoot(path))
 	case m.Method == "textDocument/didClose":
 		d.change(s.ctx, path)
+		s.overtake(path)
 		s.nav.Close(path)
 		s.closed(path)
 		d.change(s.ctx, path)
@@ -652,6 +736,7 @@ func (s *server) documentChanged(m message) error {
 // edit takes in the text of the open document at path.
 func (s *server) edit(path string, text []byte, version int) {
 	s.diagnosis.change(s.ctx, path)
+	s.overtake(path)
 	s.nav.Edit(path, text)
 	// Only now, so that no work on the text before passes for this version's.
 	s.diagnosis.opened(path, version)
@@ -687,6 +772,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	var p struct {
 		RootURI          string            `json:"rootUri"`
 		WorkspaceFolders []workspaceFolder `json:"workspaceFolders"`
+		Options          *hintSettings     `json:"initializationOptions"`
 		Capabilities     struct {
 			TextDocument struct {
 				PublishDiagnostics *struct{} `json:"publishDiagnostics"`
@@ -703,6 +789,18 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				DocumentSymbol struct {
 					Hierarchical bool `json:"hierarchicalDocumentSymbolSupport"`
 				} `json:"documentSymbol"`
+				FoldingRange struct {
+					LineFoldingOnly bool `json:"lineFoldingOnly"`
+				} `json:"foldingRange"`
+				SignatureHelp struct {
+					SignatureInformation struct {
+						DocumentationFormat []string `json:"documentationFormat"`
+					} `json:"signatureInformation"`
+				} `json:"signatureHelp"`
+				SemanticTokens struct {
+					TokenTypes     []string `json:"tokenTypes"`
+					TokenModifiers []string `json:"tokenModifiers"`
+				} `json:"semanticTokens"`
 			} `json:"textDocument"`
 			General struct {
 				PositionEncodings []encoding `json:"positionEncodings"`
@@ -711,6 +809,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				WorkDoneProgress bool `json:"workDoneProgress"`
 			} `json:"window"`
 			Workspace struct {
+				Configuration bool `json:"configuration"`
+				InlayHint     struct {
+					RefreshSupport bool `json:"refreshSupport"`
+				} `json:"inlayHint"`
 				WorkspaceEdit struct {
 					DocumentChanges bool `json:"documentChanges"`
 				} `json:"workspaceEdit"`
@@ -742,6 +844,19 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		insertReplace: item.InsertReplaceSupport,
 		markdown:      slices.Contains(item.DocumentationFormat, "markdown"),
 	}
+	s.foldsLines = p.Capabilities.TextDocument.FoldingRange.LineFoldingOnly
+	s.signatureMarkdown = slices.Contains(p.Capabilities.TextDocument.SignatureHelp.SignatureInformation.DocumentationFormat, "markdown")
+	tokens := p.Capabilities.TextDocument.SemanticTokens
+	s.semanticSupport = supportedTokens(tokens.TokenTypes, tokens.TokenModifiers)
+	s.configurable = p.Capabilities.Workspace.Configuration
+	s.refreshesHints = p.Capabilities.Workspace.InlayHint.RefreshSupport
+
+	if p.Options != nil {
+		s.initialHints = p.Options.Hints
+	}
+
+	s.useHints(nil)
+
 	s.folders = folderPaths(folders)
 	s.nav = navigation.New(s.logger, s.folders...)
 	// The client's patterns are relative to its folders, so without any it watches nothing.
@@ -771,6 +886,18 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"callHierarchyProvider":   true,
 		"typeHierarchyProvider":   true,
 		"workspaceSymbolProvider": true,
+
+		"documentHighlightProvider": true,
+		"documentLinkProvider":      map[string]any{},
+		"foldingRangeProvider":      true,
+		"inlayHintProvider":         true,
+		"selectionRangeProvider":    true,
+		"signatureHelpProvider":     map[string]any{"triggerCharacters": []string{"(", ","}},
+		"semanticTokensProvider": map[string]any{
+			"legend": map[string]any{"tokenTypes": navigation.TokenKinds, "tokenModifiers": navigation.TokenModifiers},
+			"full":   true,
+			"range":  true,
+		},
 
 		"renameProvider":                  map[string]any{"prepareProvider": true},
 		"documentFormattingProvider":      true,

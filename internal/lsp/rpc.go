@@ -22,6 +22,7 @@ type message struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	Result json.RawMessage `json:"result"`
 	Error  *rpcError       `json:"error"`
 
 	request *request // of a request that can be cancelled
@@ -231,9 +232,9 @@ func (c *conn) notify(method string, params any) {
 	c.write(outgoing{Version: "2.0", Method: method, Params: params})
 }
 
-// ask sends the client a request, and returns what waits for its reply. The
-// reader must not be what waits.
-func (c *conn) ask(method string, params any) (wait func() error) {
+// ask sends the client a request, and returns what waits for its reply and
+// decodes its result into one that is not nil. The reader must not be what waits.
+func (c *conn) ask(method string, params any) (wait func(result any) error) {
 	reply := make(chan message, 1)
 
 	c.mu.Lock()
@@ -244,11 +245,20 @@ func (c *conn) ask(method string, params any) (wait func() error) {
 
 	c.write(outgoing{Version: "2.0", ID: id, Method: method, Params: params})
 
-	return func() error {
+	return func(result any) error {
 		select {
 		case m := <-reply:
 			if m.Error != nil {
 				return fmt.Errorf("%s: %w", method, *m.Error)
+			}
+
+			if result == nil {
+				return nil
+			}
+
+			err := json.Unmarshal(m.Result, result)
+			if err != nil {
+				return fmt.Errorf("%s: %w", method, err)
 			}
 
 			return nil

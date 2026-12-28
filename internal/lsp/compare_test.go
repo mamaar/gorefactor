@@ -20,13 +20,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mamaar/gorefactor/pkg/navigation"
 )
 
 // comparison is a request both servers are sent at every identifier, or once
 // per file.
 type comparison struct {
-	method  string
-	perFile bool
+	method string
+	// places says where to ask, at every identifier when nil.
+	places func(root string, files map[string]string) []comparedPlace
 	// of is the request whose items method is about, where both servers have one.
 	of string
 	// answer reduces a result to strings that are equal when the servers agree.
@@ -38,11 +41,18 @@ var comparisons = []comparison{
 	{method: "textDocument/references", answer: locationAnswer},
 	{method: "textDocument/hover", answer: signatureAnswer},
 	{method: "textDocument/typeDefinition", answer: locationAnswer},
-	{method: "textDocument/documentSymbol", perFile: true, answer: symbolAnswer},
+	{method: "textDocument/documentSymbol", places: wholeFiles, answer: symbolAnswer},
 	{method: "textDocument/implementation", answer: locationAnswer},
 	{method: "textDocument/prepareCallHierarchy", answer: callAnswer},
 	{method: "callHierarchy/incomingCalls", of: "textDocument/prepareCallHierarchy", answer: callAnswer},
 	{method: "callHierarchy/outgoingCalls", of: "textDocument/prepareCallHierarchy", answer: callAnswer},
+	{method: "textDocument/documentHighlight", places: namesAndKeywords, answer: highlightAnswer},
+	{method: "textDocument/selectionRange", places: selectionPlaces, answer: selectionAnswer},
+	{method: "textDocument/signatureHelp", places: callPlaces, answer: signatureHelpAnswer},
+	{method: "textDocument/foldingRange", places: wholeFiles, answer: listAnswer},
+	{method: "textDocument/documentLink", places: wholeFiles, answer: listAnswer},
+	{method: "textDocument/inlayHint", places: wholeRanges, answer: hintAnswer},
+	{method: "textDocument/semanticTokens/full", places: wholeFiles, answer: tokenAnswer},
 }
 
 // intended lists the differences from gopls that are on purpose.
@@ -55,6 +65,22 @@ var intended = []struct {
 		func(d disagreement) bool {
 			return d.method == "textDocument/definition" && strings.HasPrefix(d.identifier, `"`) &&
 				slices.EqualFunc(d.ours, d.theirs, func(a, b string) bool { return startLine(a) == startLine(b) })
+		},
+	},
+	{
+		"document links: only addresses with http or https; gopls also takes a bare domain, or what looks like one",
+		func(d disagreement) bool { return d.method == "textDocument/documentLink" && subset(d.ours, d.theirs) },
+	},
+	{
+		"highlights: the x of a type switch is one variable, gopls takes each clause's for its own",
+		func(d disagreement) bool {
+			return d.method == "textDocument/documentHighlight" && strings.HasPrefix(d.identifier, switched)
+		},
+	},
+	{
+		"highlights: gopls takes every _ assigned to for one name",
+		func(d disagreement) bool {
+			return d.method == "textDocument/documentHighlight" && d.identifier == "_" && subset(d.ours, d.theirs)
 		},
 	},
 	{
@@ -155,6 +181,33 @@ var intended = []struct {
 		"gopls writes int for the IntegerType that builtin.go declares",
 		func(d disagreement) bool {
 			return d.identifier == "make" && rewritten(variadicInt, "...IntegerType")(d)
+		},
+	},
+	{
+		"signature help: gopls writes int for the IntegerType that builtin.go declares",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" &&
+				slices.EqualFunc(d.ours, d.theirs, func(a, b string) bool { return strings.Replace(a, "...IntegerType", "...int", 1) == b })
+		},
+	},
+	{
+		"signature help: gopls shows nothing in the len of a constant",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" && len(d.theirs) == 0 &&
+				len(d.ours) == 1 && strings.HasPrefix(d.ours[0], "len(")
+		},
+	},
+	{
+		"signature help: at the start of a literal argument gopls shows nothing, we the call",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" && d.identifier == startsLiteral && len(d.theirs) == 0
+		},
+	},
+	{
+		"signature help: gopls calls a function instantiated by name func, we by its name",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" && len(d.ours) == 1 && len(d.theirs) == 1 &&
+				strings.HasPrefix(d.theirs[0], "func(") && strings.HasSuffix(d.ours[0], strings.TrimPrefix(d.theirs[0], "func"))
 		},
 	},
 	{
@@ -352,12 +405,10 @@ func TestCompareWithGopls(t *testing.T) {
 		p.open(files)
 	}
 
-	perFile := wholeFiles(root, files)
-
 	for _, c := range comparisons {
 		places := places
-		if c.perFile {
-			places = perFile
+		if c.places != nil {
+			places = c.places(root, files)
 		}
 
 		t.Run(c.method, func(t *testing.T) {
@@ -847,11 +898,16 @@ func (p *peer) initialize(t *testing.T, root string) {
 	t.Helper()
 
 	r, ok := <-p.send("initialize", map[string]any{
-		"rootUri":          uriOf(root),
-		"workspaceFolders": []map[string]any{{"uri": uriOf(root), "name": "root"}},
+		"rootUri":               uriOf(root),
+		"workspaceFolders":      []map[string]any{{"uri": uriOf(root), "name": "root"}},
+		"initializationOptions": allHints,
 		"capabilities": map[string]any{"textDocument": map[string]any{
 			"hover":          map[string]any{"contentFormat": []string{"markdown"}},
 			"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
+			"semanticTokens": map[string]any{
+				"tokenTypes": navigation.TokenKinds, "tokenModifiers": navigation.TokenModifiers,
+				"formats": []string{"relative"}, "requests": map[string]any{"full": true},
+			},
 		}},
 	})
 	if !ok || r.Error != nil {

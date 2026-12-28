@@ -38,8 +38,9 @@ The types of dependencies come from the Go build cache. The first load after a G
 
 ## Language server
 
-`gorefactor-lsp` answers completion, go to definition, go to type definition, go to implementations, find references, hover, call
-hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, quick fixes, rename, formatting and organizing
+`gorefactor-lsp` answers completion, signature help, go to definition, go to type definition, go to implementations, find
+references, hover, call hierarchy, type hierarchy, document symbols, workspace symbols, document highlights, folding and
+selection ranges, document links, inlay hints, semantic tokens, diagnostics, quick fixes, rename, formatting and organizing
 imports over the Language Server Protocol on stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
@@ -65,6 +66,7 @@ imports over the Language Server Protocol on stdio, for editors and viewers.
   word starts (`rs` for `ReadStream`), then the rest, at most 100. A field or method is named `Type.Name` and matched by
   its own name unless the query has a dot. Files that build constraints leave out are searched; dependencies are not.
 - [Completion](#completion) works on code as it is typed.
+- [Signature help and display](#signature-help-and-display) are what an editor draws around the code.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 - [Diagnostics](#diagnostics) are compiler errors, `go vet` findings and gorefactor's own findings.
 - [Formatting and imports](#formatting-and-imports) are `gofmt` and what gopls does on save.
@@ -97,6 +99,23 @@ or where a new name is being declared.
 - A package that is not imported brings the edit that imports it in `additionalTextEdits`. It is the one organizing
   imports would add, or else each that the name can stand for is offered, its path in the detail.
 - `completionItem/resolve` adds the doc comment.
+
+### Signature help and display
+
+- Signature help shows the innermost call around the cursor, finished or not, or the function named at the cursor, with
+  the parameter being written. In a string it answers only when asked for, not while typing.
+- Document highlights mark the other uses of a name in the file, assignments as writes. At `func`, `return` or a result
+  they mark the exits of the function; at a format verb or its argument, both; at `for`, `switch`, `break` or `continue` the statement and what leaves it.
+- Folding covers blocks, bracketed lists, cases, comments and raw strings, whole lines only if the client wants that.
+  Selection ranges are the syntax around the cursor.
+- Document links lead from imports to pkg.go.dev, at the version `go.mod` requires, and from `http` addresses and
+  `owner/repo#1` in comments and strings. Imports that `GOPRIVATE` matches are not linked.
+- Inlay hints are off until the `hints` setting of gopls turns them on: `assignVariableTypes`,
+  `compositeLiteralFields`, `compositeLiteralTypes`, `constantValues`, `functionTypeParameters`, `ignoredError`,
+  `parameterNames` and `rangeVariableTypes`. They are read from `initializationOptions`, and from the client's `gopls`
+  settings through `workspace/configuration` or `workspace/didChangeConfiguration`.
+- Semantic tokens use gopls's kinds and modifiers, those of them that the client names.
+- All but selection ranges are answered with `ContentModified` when an edit of the document overtakes them.
 
 ### Formatting and imports
 

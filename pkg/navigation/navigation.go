@@ -72,6 +72,8 @@ type Navigator struct {
 	gorootMu sync.Mutex
 	goroot   string // set on first use, as is modcache
 	modcache string
+	// goprivate is nil until asked for.
+	goprivate *string
 
 	packages analysis.PackageIndex
 }
@@ -212,6 +214,7 @@ func (n *Navigator) refresh() error {
 
 	n.modules = modules
 	n.goroot = ""
+	n.goprivate = nil
 	n.stale = false
 
 	return nil
