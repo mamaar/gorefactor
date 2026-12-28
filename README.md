@@ -186,6 +186,11 @@ New names (`extracted`, `value`, `constant`, `params`) are ones the package does
 Generic functions are refused where the planners cannot write their type parameters. A refactoring that edits generated
 files is warned about as a rename is.
 
+Two limits: "Remove parameter" drops the argument of each call even where evaluating it could panic (`f(a[5])`). And an
+extraction from a function whose caller recovers is not told apart: when the block panics without calling anything (a
+write into a nil map) and a deferred function literal reads a variable that the block had assigned, the variable may
+have its value from before the block.
+
 ### Generating code
 
 Code actions that write code. Filling is offered where the types of the package show that something lacks. What they write is type-checked before it is offered to the editor, with the imports it
