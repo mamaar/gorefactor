@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -31,7 +32,26 @@ type goCopy struct {
 // offline keeps a go command off the network. GOPROXY=off alone does not: modules
 // that GOPRIVATE or GONOPROXY name are fetched past it.
 func offline() []string {
-	return []string{"GOPROXY=off", "GONOPROXY=none", "GOFLAGS=" + os.Getenv("GOFLAGS") + " -mod=readonly"}
+	return []string{"GOPROXY=off", "GONOPROXY=none", modFlag("readonly")}
+}
+
+// modFlag sets -mod for a go command, after the flags of the environment.
+func modFlag(mode string) string {
+	return "GOFLAGS=" + os.Getenv("GOFLAGS") + " -mod=" + mode
+}
+
+// vendored reports whether go builds the module of the go.mod file at path,
+// whose text is content, from its vendor folder.
+func vendored(path string, content []byte) bool {
+	file, err := modfile.ParseLax(path, content, nil)
+	// Before go 1.14 it takes -mod=vendor to say so.
+	if err != nil || file.Go == nil || version.Compare("go"+file.Go.Version, "go1.14") < 0 {
+		return false
+	}
+
+	_, err = os.Stat(filepath.Join(filepath.Dir(path), "vendor", "modules.txt"))
+
+	return err == nil
 }
 
 // run returns the output of the go command made of verb, the flags that name the

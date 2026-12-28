@@ -225,6 +225,7 @@ pkg.go.dev link on each requirement. The other features answer nothing for them.
   says of loading the module without the network: imports that no requirement provides, modules that are not
   downloaded, missing `go.sum` entries. They are worked out from the unsaved text, again after a change to the file, a
   save or a change on disk. Packages are loaded from the saved `go.mod`.
+  A module with a vendor folder that `go build` takes is checked against it, and its hover has no `go mod why`.
 - Hover gives the version, what `go mod why` says and the link; on a `use` line of a `go.work`, the module there. The
   link is to what replaces a requirement. `GOPRIVATE` modules get none.
 - "Run go mod tidy" (kind `source.tidy`), and the quick fix "Add ... to go.mod" at the `go.mod` diagnostic or at the

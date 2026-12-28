@@ -585,3 +585,29 @@ func TestServe_AdvertisesTidyBesideTheOtherActions(t *testing.T) {
 		}
 	}
 }
+
+// go build takes a vendor folder, so what is not in the module cache is no error.
+func TestServe_AVendoredRequirementIsFoundInTheVendorFolder(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"
+	root := writeTree(t, map[string]string{
+		"go.mod": text, "a.go": usesDep,
+		"vendor/modules.txt":          "# example.com/dep v1.0.0\n## explicit; go 1.22\nexample.com/dep\n",
+		"vendor/example.com/dep/x.go": "package dep\n\nfunc D[T any](v T) T { return v }\n",
+	})
+	mod := filepath.Join(root, "go.mod")
+
+	c := moduleEditor(t, root)
+	c.openText(t, mod, "go.mod", text)
+
+	p := c.publishedFor(t, mod, func(published) bool { return true })
+	if len(p.Diagnostics) != 0 {
+		t.Errorf("diagnostics: %v", lines(p.Diagnostics))
+	}
+
+	got := replied[hover](t, c.ask(t, "textDocument/hover", at(mod, 4, 14)))
+	if strings.Contains(got.Contents.Value, "No package of the module needs it") {
+		t.Errorf("hover: %s", got.Contents.Value)
+	}
+}

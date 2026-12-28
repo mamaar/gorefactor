@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strconv"
 
@@ -250,7 +249,7 @@ func (s *server) changeModule(ctx context.Context, mod string, change modChange)
 		}
 	}
 
-	env := []string{"GOFLAGS=" + os.Getenv("GOFLAGS") + " -mod=mod"}
+	env := []string{modFlag("mod")}
 
 	c, err := copyModule(filepath.Dir(mod), before[0].content, before[1].content, s.nav.Unsaved(), env)
 	if err != nil {

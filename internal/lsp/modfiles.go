@@ -361,7 +361,13 @@ func (s *server) offlineCopy(path string, content []byte) (*goCopy, error) {
 		return nil, err
 	}
 
-	return copyModule(dir, content, sum, unsaved, offline())
+	env := offline()
+	// Not in a go.work: its copy lies elsewhere, away from the vendor folder.
+	if vendored(path, content) {
+		env = append(env, modFlag("vendor"))
+	}
+
+	return copyModule(dir, content, sum, unsaved, env)
 }
 
 // provides reports whether the package at path is one of the standard library,
@@ -840,6 +846,11 @@ func (s *server) useHover(doc moduleDocument, offset int) (any, error) {
 // why is what go mod why says of the module at path, "" when it cannot tell
 // without the network.
 func (s *server) why(ctx context.Context, doc moduleDocument, path string) (string, error) {
+	// go mod why -m reads the module cache, which a vendored module needs none of.
+	if vendored(doc.path, doc.content) {
+		return "", nil
+	}
+
 	c, err := s.offlineCopy(doc.path, doc.content)
 	if err != nil {
 		return "", err
