@@ -269,25 +269,12 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 
 	files, generated, err := s.plan(ctx, req)
 
-	// A change on disk that nothing has told of yet: both workspaces take it in.
-	stale, ok := errors.AsType[staleError](err)
-	if ok {
-		err = s.changed([]string{stale.path})
-		if err != nil {
-			return nil, err
-		}
-
-		return nil, rpcError{Code: codeContentModified, Message: stale.path + " changed on disk"}
-	}
-
-	switch {
-	case unchanged.Err() != nil:
-		return nil, rpcError{Code: codeContentModified, Message: "the text changed while renaming"}
-	case err != nil:
+	err = s.settled(unchanged, err)
+	if err != nil {
 		return nil, err
 	}
 
-	s.warnOfGenerated(req.root, generated)
+	s.warnOfGenerated(req.root, "rename", generated)
 
 	return s.workspaceEditOf(files, versions), nil
 }
@@ -424,8 +411,30 @@ func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) 
 	return nil
 }
 
-// warnOfGenerated tells the user which generated files a rename changes.
-func (s *server) warnOfGenerated(root string, paths []string) {
+// settled returns the error to reply with after planning, which ended with err
+// while the text could change under it.
+func (s *server) settled(unchanged context.Context, err error) error {
+	// A change on disk that nothing has told of yet: both workspaces take it in.
+	stale, ok := errors.AsType[staleError](err)
+	if ok {
+		err = s.changed([]string{stale.path})
+		if err != nil {
+			return err
+		}
+
+		return rpcError{Code: codeContentModified, Message: stale.path + " changed on disk"}
+	}
+
+	if unchanged.Err() != nil {
+		return rpcError{Code: codeContentModified, Message: "the text changed while planning"}
+	}
+
+	return err
+}
+
+// warnOfGenerated tells the user which generated files a rename or another
+// change, named by what, changes.
+func (s *server) warnOfGenerated(root, what string, paths []string) {
 	if len(paths) == 0 {
 		return
 	}
@@ -444,7 +453,7 @@ func (s *server) warnOfGenerated(root string, paths []string) {
 
 	s.notify("window/showMessage", map[string]any{
 		"type":    warning,
-		"message": "The rename changes generated files, whose source needs the same change: " + strings.Join(names, ", "),
+		"message": "The " + what + " changes generated files, whose source needs the same change: " + strings.Join(names, ", "),
 	})
 }
 
