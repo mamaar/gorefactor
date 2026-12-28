@@ -565,11 +565,28 @@ func TestServe_RenameReportsLoadingTheStrictWorkspace(t *testing.T) {
 	params := at(path, 2, 5)
 	params["newName"] = "New"
 	c.send(t, map[string]any{"id": 9, "method": "textDocument/rename", "params": params})
-	progress()
 
-	r := c.receive(t)
-	if r.ID != 9 || r.Error != nil {
-		t.Fatalf("reply %d %+v", r.ID, r.Error)
+	// The reply does not wait for the progress, which a quick load lets it pass.
+	var seen []string
+
+	for range 4 {
+		r := c.receive(t)
+
+		switch {
+		case r.Method == "window/workDoneProgress/create":
+			c.send(t, map[string]any{"id": r.ID, "result": nil})
+		case r.Method == "" && (r.ID != 9 || r.Error != nil):
+			t.Fatalf("reply %d %+v", r.ID, r.Error)
+		}
+
+		seen = append(seen, r.Method)
+	}
+
+	slices.Sort(seen)
+
+	want := []string{"", "$/progress", "$/progress", "window/workDoneProgress/create"}
+	if !slices.Equal(seen, want) {
+		t.Fatalf("got %q, want %q", seen, want)
 	}
 }
 
