@@ -10,6 +10,7 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 )
@@ -67,37 +68,18 @@ func usesOf(root ast.Node, of *ast.Ident) variableUses {
 	obj := of.Obj
 	declares := func(id *ast.Ident) bool { return id.Pos() == obj.Pos() }
 	notRead := map[*ast.Ident]bool{}
-	is := func(e ast.Expr) (*ast.Ident, bool) {
-		id, ok := ast.Unparen(e).(*ast.Ident)
-		return id, ok && id.Obj == obj
-	}
-	written := func(e ast.Expr) {
-		id, ok := is(e)
-		if ok && !declares(id) {
-			notRead[id], u.assigned = true, true
-		}
-	}
 
 	ast.Inspect(root, func(n ast.Node) bool {
+		for _, id := range writtenBy(n) {
+			if id.Obj == obj && !declares(id) {
+				notRead[id], u.assigned = true, true
+			}
+		}
+
 		switch n := n.(type) {
-		case *ast.AssignStmt:
-			for _, l := range n.Lhs {
-				written(l)
-			}
-		case *ast.IncDecStmt:
-			written(n.X)
-		case *ast.UnaryExpr:
-			if n.Op == token.AND {
-				written(n.X)
-			}
-		case *ast.RangeStmt:
-			if n.Tok == token.ASSIGN {
-				written(n.Key)
-				written(n.Value)
-			}
 		case *ast.KeyValueExpr:
-			id, ok := is(n.Key)
-			if ok {
+			id, ok := ast.Unparen(n.Key).(*ast.Ident)
+			if ok && id.Obj == obj {
 				notRead[id] = true
 				u.keys++
 			}
@@ -111,6 +93,55 @@ func usesOf(root ast.Node, of *ast.Ident) variableUses {
 	})
 
 	return u
+}
+
+// writtenBy returns the names that n writes or takes the address of, its
+// declaration of one included.
+func writtenBy(n ast.Node) []*ast.Ident {
+	var written []ast.Expr
+
+	switch n := n.(type) {
+	case *ast.AssignStmt:
+		written = n.Lhs
+	case *ast.IncDecStmt:
+		written = []ast.Expr{n.X}
+	case *ast.UnaryExpr:
+		if n.Op == token.AND {
+			written = []ast.Expr{n.X}
+		}
+	case *ast.RangeStmt:
+		if n.Tok == token.ASSIGN {
+			written = []ast.Expr{n.Key, n.Value}
+		}
+	}
+
+	var out []*ast.Ident
+
+	for _, e := range written {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			out = append(out, id)
+		}
+	}
+
+	return out
+}
+
+// assignedIn returns the variables that root gives another value, or takes the
+// address of.
+func assignedIn(root ast.Node) map[*ast.Object]bool {
+	out := map[*ast.Object]bool{}
+
+	ast.Inspect(root, func(n ast.Node) bool {
+		for _, id := range writtenBy(n) {
+			if id.Obj != nil && id.Pos() != id.Obj.Pos() {
+				out[id.Obj] = true
+			}
+		}
+
+		return true
+	})
+
+	return out
 }
 
 // keepsVariable reports whether the planner would refuse to inline the variable
@@ -231,6 +262,8 @@ func (at *selected) effects(fn ast.Node, value ast.Expr) (calls, reads, creates 
 		_, spec := id.Obj.Decl.(*ast.ValueSpec)
 		return spec && at.file.Scope.Lookup(id.Name) == id.Obj
 	}
+	// Once for all the names of value, which may be thousands.
+	assigned := sync.OnceValue(func() map[*ast.Object]bool { return assignedIn(fn) })
 
 	ast.Inspect(value, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -277,7 +310,7 @@ func (at *selected) effects(fn ast.Node, value ast.Expr) (calls, reads, creates 
 			reads = reads || variable(n.X)
 		case *ast.Ident:
 			if variable(n) {
-				reads = reads || packageLevel(n) || usesOf(fn, n).assigned
+				reads = reads || packageLevel(n) || assigned()[n.Obj]
 			}
 		}
 

@@ -93,6 +93,7 @@ func CompileErrors(ctx context.Context, v *analysis.View, dir string) ([]Diagnos
 	}
 
 	fset := v.Workspace.FileSet
+	ends := exprEnds{}
 
 	for _, e := range pkg.Errors {
 		if !e.Pos.IsValid() || strings.HasPrefix(e.Msg, "\t") {
@@ -101,7 +102,7 @@ func CompileErrors(ctx context.Context, v *analysis.View, dir string) ([]Diagnos
 
 		at := fset.PositionFor(e.Pos, false)
 		d := Diagnostic{
-			Path: at.Filename, Offset: at.Offset, End: endAt(fset, fileOf(pkg, at.Filename), e.Pos),
+			Path: at.Filename, Offset: at.Offset, End: ends.at(fset, fileOf(pkg, at.Filename), e.Pos),
 			Severity: SeverityError,
 			Source:   SourceCompiler,
 			Message:  e.Msg,
@@ -186,25 +187,33 @@ func fileOf(pkg *types.Package, path string) *ast.File {
 	return nil
 }
 
-// endAt returns the offset at which what starts at pos in file ends: the
-// largest expression there, or else one byte on.
-func endAt(fset *token.FileSet, file *ast.File, pos token.Pos) int {
+// exprEnds holds, for each file asked about, where the largest expression that
+// starts at a position ends. A file is walked once, however much is reported.
+type exprEnds map[*ast.File]map[token.Pos]token.Pos
+
+// at returns the offset at which what starts at pos in file ends: the largest
+// expression there, or else one byte on.
+func (ends exprEnds) at(fset *token.FileSet, file *ast.File, pos token.Pos) int {
 	offset := fset.PositionFor(pos, false).Offset
 	if file == nil {
 		return offset
 	}
 
-	end := token.NoPos
+	of := ends[file]
+	if of == nil {
+		of = make(map[token.Pos]token.Pos)
+		ends[file] = of
 
-	ast.Inspect(file, func(n ast.Node) bool {
-		e, ok := n.(ast.Expr)
-		if ok && e.Pos() == pos {
-			end = max(end, e.End())
-		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if e, ok := n.(ast.Expr); ok {
+				of[e.Pos()] = max(of[e.Pos()], e.End())
+			}
 
-		return true
-	})
+			return true
+		})
+	}
 
+	end := of[pos]
 	if !end.IsValid() {
 		return min(offset+1, fset.File(pos).Size())
 	}
@@ -267,6 +276,7 @@ func Analyze(
 	)
 
 	fset := v.Workspace.FileSet
+	ends := exprEnds{}
 
 	opts = append([]analyzers.Option{analyzers.WithShared(analyzers.NewShared())}, opts...)
 
@@ -294,7 +304,7 @@ func Analyze(
 			if d.End.IsValid() {
 				end = fset.PositionFor(d.End, false).Offset
 			} else {
-				end = endAt(fset, fileOf(pkg, at.Filename), d.Pos)
+				end = ends.at(fset, fileOf(pkg, at.Filename), d.Pos)
 			}
 
 			found = append(found, finding{Diagnostic{
