@@ -131,7 +131,13 @@ func (e *DefaultEngine) AddTest(ws *types.Workspace, path string, offset int) (*
 
 	slices.Sort(specs)
 
-	source, err := format.Source([]byte("package " + ev.pkg.Name + "\n\nimport (\n\t" + strings.Join(specs, "\n\t") + "\n)\n\n" + text))
+	head := ""
+	// The test is built when the function it calls is.
+	if expr := analysis.ConstraintOf(sourceOfFile(ev.file)).Expr; expr != nil {
+		head = "//go:build " + expr.String() + "\n\n"
+	}
+
+	source, err := format.Source([]byte(head + "package " + ev.pkg.Name + "\n\nimport (\n\t" + strings.Join(specs, "\n\t") + "\n)\n\n" + text))
 	if err != nil {
 		return nil, fmt.Errorf("format the new test file: %w", err)
 	}
@@ -154,6 +160,10 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 
 	sig := fn.Signature()
 	taken := map[string]bool{"name": true}
+
+	// The names of the test must not hide the function it calls.
+	hidden := map[string]bool{fn.Name(): sig.Recv() == nil}
+	testingT, one, all := unused("t", hidden), unused("tt", hidden), unused("tests", hidden)
 
 	var fields, args []string
 
@@ -179,7 +189,7 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 			return "", err
 		}
 
-		called = "tt." + receiver + "." + called
+		called = one + "." + receiver + "." + called
 	case fn.Pkg().Path() != packagePathToImportPath(imports.ws, imports.target.Path):
 		called = imports.qualifier(fn.Pkg()) + "." + called
 	}
@@ -191,7 +201,7 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 			if version != "" && goversion.Compare(version, "go1.24") < 0 {
 				args = append(args, qualified("context", "context")+"Background()")
 			} else {
-				args = append(args, "t.Context()")
+				args = append(args, testingT+".Context()")
 			}
 
 			continue
@@ -207,7 +217,7 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 			return "", err
 		}
 
-		arg := "tt." + name
+		arg := one + "." + name
 		if sig.Variadic() && i == sig.Params().Len()-1 {
 			arg += "..."
 		}
@@ -232,6 +242,19 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 
 		t := sig.Results().At(i).Type()
 
+		// A func is only comparable to nil, and go vet refuses one that is printed.
+		if _, function := t.Underlying().(*gotypes.Signature); function {
+			wantNil := unused("wantNil"+suffix, taken)
+			taken[wantNil] = true
+			fields = append(fields, wantNil+" bool")
+			name := "got" + suffix
+			got = append(got, name)
+			checks = append(checks, fmt.Sprintf("if (%s == nil) != %s.%s {\n%s.Errorf(\"%s() %s == nil is %%v, want %%v\", %s == nil, %s.%s)\n}\n",
+				name, one, wantNil, testingT, fn.Name(), name, name, one, wantNil))
+
+			continue
+		}
+
 		want, err := field("want"+suffix, t)
 		if err != nil {
 			return "", err
@@ -240,12 +263,13 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 		name := "got" + suffix
 		got = append(got, name)
 
-		differs := name + " != tt." + want
+		differs := name + " != " + one + "." + want
 		if _, basic := t.Underlying().(*gotypes.Basic); !basic {
-			differs = "!" + qualified("reflect", "reflect") + "DeepEqual(" + name + ", tt." + want + ")"
+			differs = "!" + qualified("reflect", "reflect") + "DeepEqual(" + name + ", " + one + "." + want + ")"
 		}
 
-		checks = append(checks, fmt.Sprintf("if %s {\nt.Errorf(\"%s() %s = %%v, want %%v\", %s, tt.%s)\n}\n", differs, fn.Name(), name, name, want))
+		checks = append(checks, fmt.Sprintf("if %s {\n%s.Errorf(\"%s() %s = %%v, want %%v\", %s, %s.%s)\n}\n",
+			differs, testingT, fn.Name(), name, name, one, want))
 	}
 
 	if fails {
@@ -254,7 +278,8 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 		fields = append(fields, wantErr+" bool")
 		got = append(got, "err")
 		checks = slices.Insert(checks, 0, fmt.Sprintf(
-			"if (err != nil) != tt.%s {\nt.Fatalf(\"%s() error = %%v, wantErr %%v\", err, tt.%s)\n}\n", wantErr, fn.Name(), wantErr))
+			"if (err != nil) != %s.%s {\n%s.Fatalf(\"%s() error = %%v, wantErr %%v\", err, %s.%s)\n}\n",
+			one, wantErr, testingT, fn.Name(), one, wantErr))
 	}
 
 	call := called + "(" + strings.Join(args, ", ") + ")"
@@ -264,20 +289,20 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 
 	testing := qualified("testing", "testing")
 
-	text := fmt.Sprintf(`func %s(t *%sT) {
-	tests := []struct {
+	text := fmt.Sprintf(`func %[1]s(%[2]s *%[3]sT) {
+	%[4]s := []struct {
 		name string
-		%s
+		%[5]s
 	}{
 		// TODO: Add test cases.
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *%sT) {
-			%s
-			%s})
+	for _, %[6]s := range %[4]s {
+		%[2]s.Run(%[6]s.name, func(%[2]s *%[3]sT) {
+			%[7]s
+			%[8]s})
 	}
 }
-`, testName, testing, strings.Join(fields, "\n"), testing, call, strings.Join(checks, ""))
+`, testName, testingT, testing, all, strings.Join(fields, "\n"), one, call, strings.Join(checks, ""))
 
 	source, err := format.Source([]byte(text))
 	if err != nil {
