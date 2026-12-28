@@ -28,8 +28,8 @@ func checkShadowedAtReferences(ws *types.Workspace, symbol *types.Symbol, refs [
 			continue
 		}
 
-		_, obj := scope.LookupParent(newName, ref.Position)
-		if obj == nil || obj.Parent() == pkg.TypesPkg.Scope() || obj.Parent() == gotypes.Universe {
+		obj := hiding(scope, ref.Position, newName, pkg.TypesPkg.Scope())
+		if obj == nil {
 			continue
 		}
 
@@ -49,6 +49,28 @@ func checkShadowedAtReferences(ws *types.Workspace, symbol *types.Symbol, refs [
 	}
 
 	return nil
+}
+
+// hiding returns what name refers to at pos, looked up from scope, when that is
+// declared below outer: it would hide a declaration of name made in outer.
+func hiding(scope *gotypes.Scope, pos token.Pos, name string, outer *gotypes.Scope) gotypes.Object {
+	declaredIn, obj := scope.LookupParent(name, pos)
+	if declaredIn == outer || !encloses(outer, declaredIn) {
+		return nil
+	}
+
+	return obj
+}
+
+// encloses reports whether inner is outer or lies within it.
+func encloses(outer, inner *gotypes.Scope) bool {
+	for ; inner != nil; inner = inner.Parent() {
+		if inner == outer {
+			return true
+		}
+	}
+
+	return false
 }
 
 // relPos formats pos as root-relative file:line.

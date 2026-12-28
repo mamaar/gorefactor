@@ -141,6 +141,14 @@ func (e *DefaultEngine) RenameSymbolAcrossConfigs(req types.RenameSymbolRequest)
 	return e.planAcrossConfigs(&renameSymbolPlanner{req: req})
 }
 
+// RenameLocalAcrossConfigs renames a name declared inside a file: a local
+// variable, constant or type, a parameter, result, receiver, type parameter,
+// label or import name. It plans under every build configuration that includes
+// the file. The error is ErrNotLocal when there is no such name at the offset.
+func (e *DefaultEngine) RenameLocalAcrossConfigs(req types.RenameLocalRequest) (*types.RefactoringPlan, error) {
+	return e.planAcrossConfigs(&renameLocalPlanner{req: req})
+}
+
 // RenamePackage implements package renaming
 func (e *DefaultEngine) RenamePackage(ws *types.Workspace, req types.RenamePackageRequest) (*types.RefactoringPlan, error) {
 	run := &typesRun{}

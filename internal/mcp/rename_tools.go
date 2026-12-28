@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -14,7 +16,10 @@ import (
 type RenameSymbolInput struct {
 	Symbol  string `json:"symbol" jsonschema:"current symbol name"`
 	NewName string `json:"new_name" jsonschema:"new name for the symbol"`
-	Package string `json:"package,omitempty" jsonschema:"package path (empty for workspace-wide)"`
+	Package string `json:"package,omitempty" jsonschema:"package path (empty for workspace-wide); not with file and line"`
+	File    string `json:"file,omitempty" jsonschema:"with line: the file that writes a local name to rename"`
+	Line    int    `json:"line,omitempty" jsonschema:"with file: a line that writes the local name, from 1"`
+	Column  int    `json:"column,omitempty" jsonschema:"column of the local name, from 1, in bytes; needed when the line has two locals of that name"`
 	DryRun  bool   `json:"dry_run,omitempty" jsonschema:"preview the changes without writing them - returns full before/after diffs for review; run again with dry_run=false to apply"`
 }
 
@@ -49,7 +54,7 @@ type RenameFieldInput struct {
 func registerRenameTools(s *mcpsdk.Server, state *MCPServer) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "rename_symbol",
-		Description: "Rename a symbol (function, type, variable, constant) across the workspace. All references are updated, under every build configuration (GOOS/GOARCH variants, custom build tags) that covers the workspace; a declaration with the same name in several configurations is renamed in all of them. Only package-level symbols are addressable; function-local constants, types and variables are not. A method, named Type.Method or bare, is renamed the way rename_method renames it.",
+		Description: "Rename a symbol (function, type, variable, constant) across the workspace. All references are updated, under every build configuration (GOOS/GOARCH variants, custom build tags) that covers the workspace; a declaration with the same name in several configurations is renamed in all of them. A method, named Type.Method or bare, is renamed the way rename_method renames it. With file and line it renames the name declared inside that file that the line writes: a local variable, constant or type, a parameter, result, receiver, type parameter, label or import name; a new name that would be shadowed or would capture another use is refused. Without file and line only package-level symbols and methods are addressable.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in RenameSymbolInput) (*mcpsdk.CallToolResult, any, error) {
 		// The read lock stays held until the merged plan exists: a watcher
 		// batch takes the write lock and may drop a view being planned in.
@@ -196,6 +201,10 @@ func planRenameSymbol(state *MCPServer, in RenameSymbolInput) (*types.Refactorin
 		return nil, fmt.Errorf("plan rename symbol: %w", err)
 	}
 
+	if in.File != "" || in.Line != 0 || in.Column != 0 {
+		return planRenameLocal(state, ws, in)
+	}
+
 	scope := types.WorkspaceScope
 
 	pkg := in.Package
@@ -210,6 +219,27 @@ func planRenameSymbol(state *MCPServer, in RenameSymbolInput) (*types.Refactorin
 		Package:    pkg,
 		Scope:      scope,
 	})
+}
+
+// planRenameLocal plans the rename of the local name that in points at. The
+// caller holds the read lock.
+func planRenameLocal(state *MCPServer, ws *types.Workspace, in RenameSymbolInput) (*types.RefactoringPlan, error) {
+	if in.File == "" || in.Line == 0 {
+		return nil, errors.New("plan rename symbol: a local name takes both file and line")
+	}
+
+	if in.Package != "" {
+		return nil, errors.New("plan rename symbol: package does not go with file and line")
+	}
+
+	file := filepath.Clean(resolveFile(ws, in.File))
+
+	offset, err := state.GetEngine().LocalAt(file, in.Line, in.Column, in.Symbol)
+	if err != nil {
+		return nil, fmt.Errorf("plan rename symbol: %w", err)
+	}
+
+	return state.GetEngine().RenameLocalAcrossConfigs(types.RenameLocalRequest{File: file, Offset: offset, NewName: in.NewName})
 }
 
 // planRenameMethod plans in under every build configuration. The caller holds

@@ -62,6 +62,13 @@ type RenameSymbolRequest struct {
 	Scope      RenameScope
 }
 
+// RenameLocalRequest renames the local name written at Offset, in bytes, of File.
+type RenameLocalRequest struct {
+	File    string // absolute
+	Offset  int
+	NewName string
+}
+
 // RenamePackageRequest represents renaming a package
 type RenamePackageRequest struct {
 	OldPackageName string
