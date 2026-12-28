@@ -197,7 +197,7 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 	for i := range sig.Params().Len() {
 		p := sig.Params().At(i)
 
-		if isContext(p.Type()) {
+		if analysis.IsContextType(p.Type()) {
 			if version != "" && goversion.Compare(version, "go1.24") < 0 {
 				args = append(args, qualified("context", "context")+"Background()")
 			} else {
@@ -310,10 +310,4 @@ func (g *generator) tableTest(testName string, fn *gotypes.Func, imports *interf
 	}
 
 	return string(source), nil
-}
-
-func isContext(t gotypes.Type) bool {
-	named, ok := gotypes.Unalias(t).(*gotypes.Named)
-
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
 }

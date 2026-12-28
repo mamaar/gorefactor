@@ -209,37 +209,6 @@ func nameable(t gotypes.Type, imports *interfaceImports) error {
 	return walk(t)
 }
 
-// zeroValue writes the zero value of t.
-func zeroValue(t gotypes.Type, imports *interfaceImports) (string, error) {
-	if _, param := gotypes.Unalias(t).(*gotypes.TypeParam); param {
-		text, err := typeText(t, imports)
-
-		return "*new(" + text + ")", err
-	}
-
-	switch u := t.Underlying().(type) {
-	case *gotypes.Basic:
-		switch {
-		case u.Info()&gotypes.IsBoolean != 0:
-			return "false", nil
-		case u.Info()&gotypes.IsString != 0:
-			return `""`, nil
-		case u.Info()&gotypes.IsNumeric != 0:
-			return "0", nil
-		case u.Kind() == gotypes.UnsafePointer:
-			return "nil", nil
-		}
-
-		return "", refuseGenerating("a type here is not known: does the code compile?")
-	case *gotypes.Struct, *gotypes.Array:
-		text, err := typeText(t, imports)
-
-		return text + "{}", err
-	}
-
-	return "nil", nil
-}
-
 // insert adds text at offset of file.
 func (g *generator) insert(file *types.File, offset int, text, what string) {
 	g.changes = append(g.changes, types.Change{File: file.Path, Start: offset, End: offset, NewText: text, Description: what})

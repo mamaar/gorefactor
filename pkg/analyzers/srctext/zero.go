@@ -47,7 +47,7 @@ func IsZeroExpr(info *types.Info, e ast.Expr) bool {
 // ZeroExpr returns an expression for the zero value of t. render spells the
 // types it has to name.
 func ZeroExpr(t types.Type, render func(types.Type) (string, error)) (string, error) {
-	_, ok := t.(*types.TypeParam)
+	_, ok := types.Unalias(t).(*types.TypeParam)
 	if ok {
 		s, err := render(t)
 		return "*new(" + s + ")", err
@@ -62,6 +62,8 @@ func ZeroExpr(t types.Type, render func(types.Type) (string, error)) (string, er
 			return `""`, nil
 		case u.Info()&types.IsNumeric != 0:
 			return "0", nil
+		case u.Kind() == types.Invalid:
+			return render(t) // which has nothing to name, and can say so
 		}
 
 		return "nil", nil

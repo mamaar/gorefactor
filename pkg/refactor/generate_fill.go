@@ -12,6 +12,7 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
+	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -53,7 +54,7 @@ func (e *DefaultEngine) FillStruct(ws *types.Workspace, path string, offset int)
 	for _, field := range fields {
 		value := variableFor(scope, lit, field)
 		if value == "" {
-			value, err = zeroValue(field.Type(), imports)
+			value, err = srctext.ZeroExpr(field.Type(), func(t gotypes.Type) (string, error) { return typeText(t, imports) })
 			if err != nil {
 				return nil, err
 			}
@@ -163,21 +164,13 @@ func (e *DefaultEngine) FillSwitch(ws *types.Workspace, path string, offset int)
 	return nil, refuseGenerating("there is no switch here")
 }
 
-// addCases writes cases before the default of body, or at its end.
+// addCases writes cases at the end of body, which has no default.
 func (g *generator) addCases(ev *evaluator, body *ast.BlockStmt, cases []string) (*types.RefactoringPlan, error) {
 	if len(cases) == 0 {
 		return nil, refuseGenerating("the switch has every case")
 	}
 
-	before := g.offset(body.Rbrace)
-
-	for _, s := range body.List {
-		if clause, ok := s.(*ast.CaseClause); ok && clause.List == nil {
-			before = g.offset(clause.Pos())
-		}
-	}
-
-	at, indent, ownLine := g.ownLine(ev.file, before)
+	at, indent, ownLine := g.ownLine(ev.file, g.offset(body.Rbrace))
 
 	text := indent + "case " + strings.Join(cases, ":\n"+indent+"case ") + ":\n"
 	if !ownLine {
