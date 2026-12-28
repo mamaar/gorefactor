@@ -11,7 +11,8 @@ import (
 // tell a copy of it from obj itself: obj is captured by a closure or has its
 // address kept, and may get another value.
 //
-// A call given &x, and a pointer method, are taken to keep the address.
+// A call given &x, and a pointer method, are taken to keep the address, which
+// matters only to a block that can change obj meanwhile.
 func (a *analyzer) aliased(obj gotypes.Object) bool {
 	var pointed, captured, changes, within bool
 
@@ -33,7 +34,7 @@ func (a *analyzer) aliased(obj gotypes.Object) bool {
 		kept, handed, written := a.useOf(stack, obj)
 		closure := a.capturedBy(stack, obj)
 		held := kept || closure
-		pointed = pointed || kept || handed && a.holdsDuringBlock(obj, id)
+		pointed = pointed || kept || handed && a.holdsDuringBlock(obj, id) && a.blockMayWrite(obj)
 		captured = captured || closure
 		within = within || held && id.Pos() >= a.blockStart && id.Pos() < a.blockEnd
 		changes = changes || written
@@ -125,6 +126,54 @@ func (a *analyzer) blockRunsCode() bool {
 				found = true
 			case *ast.UnaryExpr:
 				found = found || n.Op == token.ARROW
+			}
+
+			return !found
+		})
+	}
+
+	return found
+}
+
+// blockMayWrite reports whether obj can get another value while the block
+// runs: it runs code, or writes obj or what a reference leads to.
+func (a *analyzer) blockMayWrite(obj gotypes.Object) bool {
+	if a.blockRunsCode() {
+		return true
+	}
+
+	found := false
+	note := func(written ast.Expr) {
+		base := baseIdent(written)
+		found = found || base == nil || a.objectOf(base) == obj || a.mutationVisibleToCaller(written)
+	}
+
+	for _, s := range a.stmts {
+		ast.Inspect(s, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for _, l := range n.Lhs {
+					note(l)
+				}
+			case *ast.IncDecStmt:
+				note(n.X)
+			case *ast.RangeStmt:
+				if n.Tok == token.ASSIGN {
+					note(n.Key)
+
+					if n.Value != nil {
+						note(n.Value)
+					}
+				}
+			case *ast.CallExpr:
+				id, ok := ast.Unparen(n.Fun).(*ast.Ident)
+				if ok {
+					// These write into what they are given.
+					switch a.info.Uses[id] {
+					case gotypes.Universe.Lookup("append"), gotypes.Universe.Lookup("clear"), gotypes.Universe.Lookup("copy"):
+						found = true
+					}
+				}
 			}
 
 			return !found

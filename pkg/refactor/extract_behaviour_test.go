@@ -309,6 +309,28 @@ func main() { println(f()) }`},
 	_ = xs[n] // end
 	println(n)
 }`},
+		{"a callee keeps the address and the block writes through it", `type T struct{ n int }
+
+var held *T
+
+func keep(t *T) { held = t }
+
+func main() {
+	var t T
+	keep(&t)
+	held.n = 1 // start
+	println(t.n) // end
+}`},
+		{"a callee keeps the address and the block copies over its array", `var held []int
+
+func keep(a *[1]int) { held = a[:] }
+
+func main() {
+	var a [1]int
+	keep(&a)
+	copy(held, []int{1}) // start
+	println(a[0]) // end
+}`},
 		{"a raw string", "func main() {\n\tif true {\n\t\tprintln(0) // start\n\t\ts := `a\n\t\tb\n\tc`\n\t\tprintln(s) // end\n\t}\n}"},
 		{"a comment of three slashes before a declaration", `func main() {
 	println(0) // start
@@ -392,4 +414,38 @@ func goRun(t *testing.T, dir string) string {
 	printed, _, _ := strings.Cut(string(out), "\ngoroutine ")
 
 	return printed
+}
+
+func TestExtractFunctionPassesByValueWhatTheBlockOnlyReads(t *testing.T) {
+	src := `package main
+
+type T struct{ n int }
+
+func fill(t *T) { t.n = 1 }
+
+func main() {
+	var doc T
+	fill(&doc)
+	n := doc.n // start
+	println(n + doc.n) // end
+}
+`
+	eng, ws := writeExtractWorkspace(t, map[string]string{"main.go": src, "go.mod": "module example.com/x\n\ngo 1.25\n"})
+	start, end := markedLines(src)
+
+	plan, err := eng.ExtractFunction(ws, types.ExtractFunctionRequest{
+		SourceFile: filepath.Join(ws.RootPath, "main.go"), StartLine: start, EndLine: end, NewFunctionName: "extracted",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := NewSerializer().ApplyChangesToContent([]byte(src), plan.Changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(after), "func extracted(doc T)") {
+		t.Errorf("not passed by value:\n%s", after)
+	}
 }
