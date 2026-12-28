@@ -231,6 +231,16 @@ func (t *SourceTree) Remove(path string) {
 	t.byDir[f.Dir] = files
 }
 
+// Forget drops from the file set the trees of records that Replace or Remove
+// have taken out. Call it once no view or reader holds them.
+func (t *SourceTree) Forget(files []*SourceFile) {
+	for _, f := range files {
+		if f.AST != nil {
+			t.fset.RemoveFile(t.fset.File(f.AST.FileStart))
+		}
+	}
+}
+
 func compareFileName(f *SourceFile, name string) int { return strings.Compare(f.Name, name) }
 
 func (t *SourceTree) readFile(dir, name string) *SourceFile {

@@ -45,14 +45,22 @@ func (u *WorkspaceUpdater) HandleChanges(events []ChangeEvent) {
 	start := time.Now()
 
 	changes := make([]syncedChange, 0, len(events))
+
+	var replaced []*analysis.SourceFile
+
 	for _, ev := range events {
 		action := actionName(ev.Op)
+		before := u.set.Sources().File(ev.Path)
 		src, err := u.set.SyncSource(ev.Path)
 
 		absent := errors.Is(err, analysis.ErrSkippedSource) || errors.Is(err, analysis.ErrSourceRemoved)
 		if err != nil && !absent {
 			u.logger.Error(action+": source sync failed", "file", ev.Path, "err", err)
 			continue
+		}
+
+		if before != nil && before != src {
+			replaced = append(replaced, before)
 		}
 
 		changes = append(changes, syncedChange{dir: filepath.Dir(ev.Path), path: ev.Path, action: action, present: src != nil})
@@ -75,6 +83,9 @@ func (u *WorkspaceUpdater) HandleChanges(events []ChangeEvent) {
 		v.InvalidateReferenceIndex()
 		v.InvalidateDerived()
 	}
+
+	// Every view now holds the new trees.
+	u.set.Sources().Forget(replaced)
 
 	u.logger.Info("batch complete",
 		"files", len(events),

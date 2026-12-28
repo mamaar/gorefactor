@@ -2,6 +2,7 @@ package navigation
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -138,5 +139,43 @@ func TestEdit_OfADependencyInAnotherModuleIsTakenInWithoutLoading(t *testing.T) 
 
 	if loads != 1 {
 		t.Errorf("%d loads after a new import, want one", loads)
+	}
+}
+
+func TestEdit_LeavesNoParseBehind(t *testing.T) {
+	p := load(t, map[string]string{
+		"lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+		"lib/a.go":   "package lib\n\nfunc F() {}\n",
+		"app/go.mod": "module example.com/app\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n",
+		"app/app.go": "package app\n\nimport \"example.com/lib\"\n\nvar _ = lib.‸F\n",
+	})
+
+	// The trees each module holds after an edit of the file in one and the file
+	// of the other it depends on.
+	held := func(body string) []int {
+		p.edit("lib/a.go", "package lib\n\nfunc F() { "+body+" }\n")
+		p.edit("app/app.go", "package app\n\nimport \"example.com/lib\"\n\nvar _ = lib.‸F // "+body+"\n")
+		p.definition(t, "app/app.go")
+
+		var counts []int
+
+		for _, m := range p.nav.modules {
+			n := 0
+			for range m.set.Primary().Workspace.FileSet.Iterate {
+				n++
+			}
+
+			counts = append(counts, n)
+		}
+
+		return counts
+	}
+
+	first := held("")
+
+	held("_ = 1")
+
+	if last := held("_ = 2"); !slices.Equal(first, last) {
+		t.Errorf("files in the file sets: %v after one edit, %v after three", first, last)
 	}
 }
