@@ -81,7 +81,9 @@ func deletions(t *testing.T, dir string, nth int) ([]deletion, map[string]string
 const (
 	completionMedian = 150 * time.Millisecond
 	completionSlow   = 800 * time.Millisecond // the collector's threads count too
-	completionHits   = 80                     // percent with the name in the first five
+	// Waiting takes no processor time, so the faster answers are also timed.
+	completionElapsed = 300 * time.Millisecond
+	completionHits    = 80 // percent with the name in the first five
 )
 
 func TestServe_CompletionFindsTheDeletedName(t *testing.T) {
@@ -203,6 +205,10 @@ func TestServe_CompletionFindsTheDeletedName(t *testing.T) {
 	}
 
 	// The race detector makes everything several times slower.
+	if !raceDetected() && times[len(times)/10] > completionElapsed {
+		t.Errorf("nine answers in ten took over %v, want at most %v", times[len(times)/10], completionElapsed)
+	}
+
 	if !raceDetected() && (processor > completionMedian || processor95 > completionSlow) {
 		t.Errorf("a median of %v and a 95th percentile of %v of processor time, want at most %v and %v",
 			processor, processor95, completionMedian, completionSlow)

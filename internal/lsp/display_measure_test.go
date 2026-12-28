@@ -11,11 +11,13 @@ import (
 )
 
 // What an editor asks for at every edit or move of the cursor has to stay far
-// below what is noticed, in the processor time of this process, which other
-// programs do not take from.
+// below what is noticed. Each limit is some ten times what the method takes, in
+// the processor time of this process, which other programs do not take from.
+// Waiting takes none, so the fastest round is also held to fasterThan of them.
 const (
-	displayMedian = 60 * time.Millisecond
-	rechecked     = 3 * time.Second // checking the package again, the collector included
+	rechecked  = 3 * time.Second // checking the package again, the collector included
+	unchecked  = 200 * time.Millisecond
+	fasterThan = 5
 )
 
 func TestServe_DisplayKeepsUpOnTheLargestFiles(t *testing.T) {
@@ -66,16 +68,17 @@ func TestServe_DisplayKeepsUpOnTheLargestFiles(t *testing.T) {
 		here := map[string]any{"textDocument": document, "position": at}
 
 		for _, request := range []struct {
-			method string
-			params map[string]any
+			method            string
+			params            map[string]any
+			median, afterEdit time.Duration
 		}{
-			{"textDocument/documentHighlight", name},
-			{"textDocument/signatureHelp", here},
-			{"textDocument/foldingRange", whole},
-			{"textDocument/selectionRange", map[string]any{"textDocument": document, "positions": []position{at}}},
-			{"textDocument/documentLink", whole},
-			{"textDocument/inlayHint", whole},
-			{"textDocument/semanticTokens/full", whole},
+			{"textDocument/documentHighlight", name, 10 * time.Millisecond, rechecked},
+			{"textDocument/signatureHelp", here, 20 * time.Millisecond, rechecked},
+			{"textDocument/foldingRange", whole, 25 * time.Millisecond, unchecked},
+			{"textDocument/selectionRange", map[string]any{"textDocument": document, "positions": []position{at}}, 15 * time.Millisecond, unchecked},
+			{"textDocument/documentLink", whole, 40 * time.Millisecond, unchecked},
+			{"textDocument/inlayHint", whole, 25 * time.Millisecond, rechecked},
+			{"textDocument/semanticTokens/full", whole, 120 * time.Millisecond, rechecked},
 		} {
 			ask := func() (time.Duration, time.Duration) {
 				start, wall := processorTime(t), time.Now()
@@ -119,9 +122,13 @@ func TestServe_DisplayKeepsUpOnTheLargestFiles(t *testing.T) {
 				elapsed[len(elapsed)/2].Round(100*time.Microsecond), median.Round(100*time.Microsecond))
 
 			// The race detector makes everything several times slower.
-			if !raceDetected() && (median > displayMedian || first > rechecked) {
+			if !raceDetected() && (median > request.median || first > request.afterEdit) {
 				t.Errorf("%s of %s took %v after an edit and then %v of processor time, want at most %v and %v",
-					request.method, file, first, median, rechecked, displayMedian)
+					request.method, file, first, median, request.afterEdit, request.median)
+			}
+
+			if !raceDetected() && elapsed[0] > fasterThan*request.median {
+				t.Errorf("%s of %s took %v at its fastest, want at most %v", request.method, file, elapsed[0], fasterThan*request.median)
 			}
 		}
 	}
