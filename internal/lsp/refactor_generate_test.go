@@ -592,3 +592,28 @@ func TestServe_ImportsThePackageOfAnUndefinedName(t *testing.T) {
 
 	compiles(t, editedFiles(t, actions[0], root, files))
 }
+
+func TestServe_AddingTagsNeverGivesTwoFieldsOneName(t *testing.T) {
+	for _, tc := range []struct{ name, fields, reason string }{
+		{"two names in snake case", "ID, _ int\n\tId int", "share a tag"},
+		{"two fields", "ID int\n\tId int", `ID and Id would both be "id" in json`},
+		{"a tag that has the name", "Name string\n\tOther string `json:\"name\"`", `both be "name"`},
+		{"two names on a line", "A int\n\tName, Other string", "Name and Other share a tag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, within := markedSelection(t, "package a\n\ntype |T struct {\n\t"+tc.fields+"\n}\n")
+			root := writeFiles(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text})
+			c := generateClient(t, root)
+
+			actions := refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, "refactor.rewrite.addTags")
+			if len(actions) != 1 {
+				t.Fatalf("offered %v", titles(actions))
+			}
+
+			r := c.ask(t, "codeAction/resolve", actions[0])
+			if r.Error == nil || !strings.Contains(r.Error.Message, tc.reason) {
+				t.Errorf("resolve = %+v %s", r.Error, r.Result)
+			}
+		})
+	}
+}
