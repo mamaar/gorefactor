@@ -66,13 +66,21 @@ var intended = []struct {
 	{
 		"calls through an interface without a name count, as for any interface the method satisfies",
 		func(d disagreement) bool {
-			// pointer.Elem satisfies interface{ Elem() types.Type }, which these two call.
+			// pointer.Elem satisfies interface{ Elem() types.Type }, and TypeName's
+			// holder interface{ Obj() *types.TypeName }, which these call.
 			extra := slices.DeleteFunc(slices.Clone(d.ours), func(l string) bool {
-				return strings.HasPrefix(l, "pkg/analysis/field_reads.go:") || strings.HasPrefix(l, "pkg/refactor/change_signature_constant.go:")
+				return throughUnnamed(l) && !slices.Contains(d.theirs, l)
 			})
 
-			return d.method == "textDocument/references" && d.identifier == "Elem" &&
+			return d.method == "textDocument/references" && (d.identifier == "Elem" || d.identifier == "Obj") &&
 				subset(extra, d.theirs) && subset(inModule(d.theirs), d.ours)
+		},
+	},
+	{
+		"gopls lists none of the uses of a generic method of the standard library",
+		func(d disagreement) bool {
+			return d.method == "textDocument/references" && (d.identifier == "Load" || d.identifier == "Store") &&
+				len(inModule(d.theirs)) == 0 && subset(d.theirs, d.ours)
 		},
 	},
 	{
@@ -116,12 +124,10 @@ var intended = []struct {
 		func(d disagreement) bool {
 			// The callers the entry for references is about.
 			d.ours = slices.DeleteFunc(slices.Clone(d.ours), func(l string) bool {
-				unnamed := strings.HasPrefix(l, "pkg/analysis/field_reads.go:") || strings.HasPrefix(l, "pkg/refactor/change_signature_constant.go:")
-
-				return unnamed && !slices.ContainsFunc(d.theirs, func(t string) bool { return anyCaller(t) == anyCaller(l) })
+				return throughUnnamed(l) && !slices.ContainsFunc(d.theirs, func(t string) bool { return anyCaller(t) == anyCaller(l) })
 			})
 
-			return d.identifier == "Elem" && sameCalls(noCallInModule)(d)
+			return (d.identifier == "Elem" || d.identifier == "Obj") && sameCalls(noCallInModule)(d)
 		},
 	},
 	{
@@ -152,6 +158,19 @@ var intended = []struct {
 		},
 	},
 	{
+		"a constant: we show what is written and its value, gopls the value alone",
+		func(d disagreement) bool {
+			if d.method != "textDocument/hover" || len(d.ours) != 1 || len(d.theirs) != 1 {
+				return false
+			}
+
+			declared, value, ok := strings.Cut(d.theirs[0], " = ")
+
+			return ok && strings.HasPrefix(declared, "const ") &&
+				strings.HasPrefix(d.ours[0], declared+" = ") && strings.HasSuffix(d.ours[0], " // "+value)
+		},
+	},
+	{
 		"gopls writes the method of error as no Go declaration does",
 		rewritten(errorMethod, "(error) Error"),
 	},
@@ -167,7 +186,8 @@ var intended = []struct {
 		func(d disagreement) bool {
 			return d.method == "textDocument/hover" && subset(d.theirs, d.ours) &&
 				!slices.ContainsFunc(d.ours, func(l string) bool {
-					return !slices.Contains(d.theirs, l) && l != "" && !strings.HasPrefix(strings.TrimSpace(l), "//")
+					return !slices.Contains(d.theirs, l) && l != "" && !strings.HasPrefix(strings.TrimSpace(l), "//") &&
+						!strings.HasPrefix(strings.TrimSpace(l), "/*")
 				})
 		},
 	},
@@ -175,7 +195,7 @@ var intended = []struct {
 
 var (
 	layout      = regexp.MustCompile(` // size=[^\n]*`)
-	through     = regexp.MustCompile(` // through [^\n]*`)
+	through     = regexp.MustCompile(` // through \*?[\w.]+(, \*?[\w.]+)*`)
 	trailing    = regexp.MustCompile(`\t// [^\n]*`)
 	variadicInt = regexp.MustCompile(`\.\.\.int\b`)
 	errorMethod = regexp.MustCompile(`\(error\)\.Error`)
@@ -191,6 +211,18 @@ func rewritten(old *regexp.Regexp, with string) func(disagreement) bool {
 }
 
 var detailPackage = regexp.MustCompile(`"[^"]* • `)
+
+// throughUnnamed reports whether line is in a file that calls through an
+// interface without a name.
+func throughUnnamed(line string) bool {
+	return slices.ContainsFunc([]string{
+		"pkg/analysis/field_reads.go:",
+		"pkg/analysis/fieldlinks.go:",
+		"pkg/refactor/change_signature_constant.go:",
+		"pkg/refactor/rename_clash.go:",
+		"pkg/refactor/rename_instances.go:",
+	}, func(file string) bool { return strings.HasPrefix(line, file) })
+}
 
 // sameCalls matches incoming calls that agree but for the package in an item's
 // detail and what ignore drops of gopls's.
