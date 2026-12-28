@@ -1651,7 +1651,10 @@ func (a *analyzer) pointerEdits() []edit {
 
 			switch p := parent.(type) {
 			case *ast.SelectorExpr:
-				if p.X == id {
+				// A pointer to a struct reaches its fields, one to a pointer
+				// or an interface does not.
+				t := a.info.Uses[id].Type()
+				if p.X == id && !isPointer(t) && !gotypes.IsInterface(t) {
 					return true
 				}
 			case *ast.UnaryExpr:

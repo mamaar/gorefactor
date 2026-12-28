@@ -111,6 +111,15 @@ func main() {
 	s[0] = 1
 	println(a[0])
 }`},
+		{"a pointer that a closure holds", `type c struct{ n int }
+
+func main() {
+	p := &c{}
+	show := func() { println(p.n) }
+	p = &c{n: 1} // start
+	p.n++
+	show() // end
+}`},
 		{"carriage returns", "func main() {\r\n\ta := 1\r\n\tprintln(a) // start end\r\n}"},
 	}
 
@@ -146,7 +155,8 @@ func main() {
 				t.Errorf("prints %q, printed %q\n%s", got, before, after)
 			}
 
-			if strings.Contains(src, "keep:") && !strings.Contains(string(after), src[strings.Index(src, "keep:"):][:9]) {
+			_, kept, marked := strings.Cut(src, "keep:")
+			if marked && !strings.Contains(string(after), "keep:"+kept[:4]) {
 				t.Errorf("a comment is lost:\n%s", after)
 			}
 
