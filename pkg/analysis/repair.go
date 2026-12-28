@@ -256,8 +256,16 @@ func closeBrackets(src []byte) {
 			}
 
 			// What was opened inside and not closed is left unfinished.
-			for _, open := range stack[i+1:] {
-				if !insert(src, lineEnd(src, open.at), at, closers[open.kind]) {
+			for _, open := range slices.Backward(stack[i+1:]) {
+				// A block ends before what closes the one around it, the rest
+				// with their line.
+				from := last
+
+				if open.kind != token.LBRACE {
+					from = lineEnd(src, open.at)
+				}
+
+				if !insert(src, from, at, closers[open.kind]) {
 					blank(src, open.line, lineEnd(src, open.line))
 				}
 			}
@@ -318,7 +326,7 @@ func insert(src []byte, from, limit int, closer byte) bool {
 		}
 
 		switch {
-		case limit == len(src):
+		case limit == len(src), i+1 == limit && strings.IndexByte(")]}", src[limit]) >= 0:
 			src[i] = closer
 		case i+1 < limit && isSpace(src[i+1]):
 			src[i], src[i+1] = closer, '\n'
