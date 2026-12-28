@@ -269,6 +269,17 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 
 	files, err := s.plan(ctx, req)
 
+	// A change on disk that nothing has told of yet: both workspaces take it in.
+	stale, ok := errors.AsType[staleError](err)
+	if ok {
+		err = s.changed([]string{stale.path})
+		if err != nil {
+			return nil, err
+		}
+
+		return nil, rpcError{Code: codeContentModified, Message: stale.path + " changed on disk"}
+	}
+
 	switch {
 	case unchanged.Err() != nil:
 		return nil, rpcError{Code: codeContentModified, Message: "the text changed while renaming"}
@@ -382,6 +393,35 @@ type fileEdit struct {
 	changes []types.Change // by start
 }
 
+// staleError reports a file whose text is no longer the one a plan was made from.
+type staleError struct{ path string }
+
+func (e staleError) Error() string { return e.path + " changed on disk" }
+
+// outdated returns a staleError for the first file that a plan or a use of the
+// target is in and that reads otherwise than what set holds.
+func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) error {
+	paths := make([]string, 0, len(files)+len(req.refs))
+	for _, f := range files {
+		paths = append(paths, f.path)
+	}
+
+	for _, ref := range req.refs {
+		paths = append(paths, ref.Path)
+	}
+
+	for _, path := range slices.Compact(paths) {
+		content, err := req.open.ReadFile(path)
+		loaded := set.Sources().File(path)
+
+		if err != nil || loaded != nil && !bytes.Equal(content, loaded.Content) {
+			return staleError{path}
+		}
+	}
+
+	return nil
+}
+
 // plan returns the edits of req, per file.
 func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, error) {
 	r := s.refactorer
@@ -425,12 +465,11 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, erro
 			return nil, refused(fmt.Errorf("cannot rename %s: the generated file %s would change", req.target.Name, f.path))
 		}
 
-		// A change on disk that nothing has told of yet.
-		onDisk, err := r.overlay.ReadFile(f.path)
-		if err != nil || !bytes.Equal(onDisk, f.content) {
-			r.changed(f.path)
-			return nil, rpcError{Code: codeContentModified, Message: f.path + " changed on disk"}
-		}
+	}
+
+	err = outdated(set, req, files)
+	if err != nil {
+		return nil, err
 	}
 
 	err = checkComplete(set, req, plan, files)

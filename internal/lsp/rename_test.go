@@ -651,3 +651,43 @@ func TestServe_RenameRefusesAnInterfaceDeclaredInAFunction(t *testing.T) {
 	refusal(t, renameAt(t, c, where, "Has"), "interface declared inside a function")
 	refusal(t, renameAt(t, c, cursor(t, a, texts["a.go"], "(T) I"), "Has"), "the interface declared inside a function at a.go:8")
 }
+
+// A client that says it watches the files, and does not tell of this change.
+func TestServe_RenameTakesInADiskChangeItWasNotToldOf(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(path string) error
+	}{
+		{"changed", func(path string) error {
+			return os.WriteFile(path, []byte("package a\n\n// Moved.\n\nfunc b() { Old(); Old() }\n"), 0o600)
+		}},
+		{"deleted", os.Remove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeFiles(t, map[string]string{
+				"go.mod": goModFile, "a.go": "package a\n\nfunc Old() {}\n", "b.go": "package a\n\nfunc b() { Old() }\n",
+			})
+			c, _ := watchingClient(t, root, map[string]any{})
+			a, b := filepath.Join(root, "a.go"), filepath.Join(root, "b.go")
+
+			rename := func() reply { return renameAt(t, c, at(a, 2, 5), "New") }
+			if r := rename(); r.Error != nil {
+				t.Fatal(r.Error.Message)
+			}
+
+			err := tc.change(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			r := rename()
+			if r.Error == nil || r.Error.Code != codeContentModified {
+				t.Fatalf("reply %s %+v, want content modified", r.Result, r.Error)
+			}
+
+			if r := rename(); r.Error != nil {
+				t.Fatal(r.Error.Message)
+			}
+		})
+	}
+}
