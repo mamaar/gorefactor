@@ -5,6 +5,7 @@ import (
 	"context"
 	"go/format"
 	"slices"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
 	"github.com/mamaar/gorefactor/pkg/navigation"
@@ -144,6 +145,13 @@ func (s *server) editOfChanges(
 
 		if refactor.IsGeneratedSource(path, content) {
 			return nil, nil //nolint:nilnil // not to be edited
+		}
+
+		// A file with CRLF line ends gets its new lines with them.
+		if bytes.Contains(content, []byte("\r\n")) {
+			for i := range of {
+				of[i].NewText = strings.ReplaceAll(strings.ReplaceAll(of[i].NewText, "\r\n", "\n"), "\n", "\r\n")
+			}
 		}
 
 		after, err := refactor.NewSerializer().ApplyChangesToContent(content, of)

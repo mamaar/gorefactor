@@ -353,3 +353,21 @@ func TestServe_QuickFixesOfASelectionAreBounded(t *testing.T) {
 		t.Errorf("got %d fixes, want %d", len(got), maxQuickFixes)
 	}
 }
+
+func TestServe_QuickFixEndsItsLinesAsTheFileDoes(t *testing.T) {
+	text := strings.ReplaceAll(fixable, "\n", "\r\n")
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "a.go": text})
+	path := filepath.Join(root, "a.go")
+	c := connect(t)
+	c.start(t, root)
+
+	got := result[[]codeAction](t, actionsAt(t, c, path, text, "if n > 0", quickFix))
+	if len(got) != 1 {
+		t.Fatalf("got %+v", got)
+	}
+
+	after := edited(t, utf16Encoding, text, got[0].Edit.Changes[uriOf(path)])
+	if strings.Count(after, "\n") != strings.Count(after, "\r\n") {
+		t.Errorf("mixed line ends:\n%q", after)
+	}
+}
