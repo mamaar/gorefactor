@@ -177,17 +177,12 @@ func (s *Snapshot) Selections(path string, offsets []int) ([][]Location, error) 
 		for _, node := range nodes {
 			from, to := src.tok.Offset(node.Pos()), min(src.tok.Offset(node.End()), len(src.content))
 
-			// The tree of the file starts at its package clause and ends with
-			// what parsed, but every position is in the file.
-			if _, whole := node.(*ast.File); whole {
-				from, to = 0, len(src.content)
-			}
-
 			if from <= offset && offset <= to {
 				out[i] = append(out[i], Location{Path: path, Offset: from, End: to})
 			}
 		}
 
+		// The tree starts at the package clause and ends with what parsed.
 		if len(out[i]) == 0 {
 			out[i] = []Location{{Path: path, End: len(src.content)}}
 		}

@@ -272,6 +272,7 @@ func throughUnnamed(line string) bool {
 		"pkg/analysis/field_reads.go:",
 		"pkg/analysis/fieldlinks.go:",
 		"pkg/refactor/change_signature_constant.go:",
+		"pkg/refactor/generate.go:",
 		"pkg/refactor/rename_clash.go:",
 		"pkg/refactor/rename_instances.go:",
 	}, func(file string) bool { return strings.HasPrefix(line, file) })
