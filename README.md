@@ -203,7 +203,7 @@ Generating and extracting refuse, naming the file, to declare what a file that t
 | `refactor.rewrite.invertIf` | an `if` with an `else` block, not `else if`, outside its condition | the negated condition, with `==` and `!=` turned around, and with `<` and the other ordering operators turned around for integers and strings only, as NaN is unordered; `&&` and `||` by De Morgan, the order of evaluation kept. The blocks swap. Refused where a comment lies in the condition |
 | `refactor.rewrite.splitLines` | the arguments of a call, the parameters or results of a function, or the elements of a literal, on one line with two or more | each one on a line of its own, with a trailing comma |
 | `refactor.rewrite.joinLines` | the same lists, laid out over lines | all of them on one line. Refused where a comment lies in the list |
-| `refactor.rewrite.changeQuote` | a string literal, not an import path | backquotes, or quotes for a raw one; a string that a raw literal cannot hold (a backquote, a carriage return, NUL, a byte order mark, not UTF-8) stays as it is |
+| `refactor.rewrite.changeQuote` | a string literal, not an import path | backquotes, or quotes for a raw one; a string that a raw literal cannot hold (a backquote, a carriage return, not UTF-8) or would show nothing of (control characters, a space of no width, a change of the writing direction) stays as it is |
 | `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files, and has the build line of the function's file. A result that is a func is compared with nil |
 
 The MCP tool `implement_interface` does what `quickfix.stubMethods` does, for a named type and interface, generic ones

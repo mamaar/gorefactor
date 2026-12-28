@@ -266,7 +266,8 @@ func ChangeQuoteChanges(fset *token.FileSet, file *ast.File, path string, conten
 	switch {
 	case lit.Value[0] == '`':
 		newText = strconv.Quote(value)
-	case utf8.ValidString(value) && !strings.ContainsAny(value, "`\r\x00\uFEFF"):
+	// A raw literal writes each character as it is, which has to be seen.
+	case utf8.ValidString(value) && !strings.ContainsRune(value, '`') && !strings.ContainsFunc(value, hidden):
 		newText = "`" + value + "`"
 	default:
 		return nil
@@ -279,6 +280,8 @@ func ChangeQuoteChanges(fset *token.FileSet, file *ast.File, path string, conten
 		NewText: newText, Description: "Change the quotes of the string",
 	}}
 }
+
+func hidden(r rune) bool { return r != '\n' && r != '\t' && !strconv.IsPrint(r) }
 
 // stringAt returns the string literal that holds the offsets from and to, unless it is an import path.
 func stringAt(fset *token.FileSet, file *ast.File, from, to int) *ast.BasicLit {
