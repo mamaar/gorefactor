@@ -51,6 +51,9 @@ func (o Overlay) ReadFile(path string) ([]byte, error) {
 type SourceTree struct {
 	fset    *token.FileSet
 	overlay Overlay
+	// repair makes the trees of files with syntax errors those of repaired
+	// text, for looking code up.
+	repair bool
 
 	mu     sync.RWMutex
 	byDir  map[string][]*SourceFile // sorted by name
@@ -239,7 +242,14 @@ func (t *SourceTree) readFile(dir, name string) *SourceFile {
 	}
 
 	// Without AllErrors the parser returns an empty file after ten errors.
-	f.AST, f.Err = parser.ParseFile(t.fset, f.Path, f.Content, parser.ParseComments|parser.AllErrors)
+	const mode = parser.ParseComments | parser.AllErrors
+
+	if t.repair {
+		f.AST, f.Err = ParseRepaired(t.fset, f.Path, f.Content, mode)
+	} else {
+		f.AST, f.Err = parser.ParseFile(t.fset, f.Path, f.Content, mode)
+	}
+
 	f.Generated = f.AST != nil && ast.IsGenerated(f.AST)
 
 	return f

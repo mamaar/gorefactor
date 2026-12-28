@@ -38,8 +38,8 @@ func DeclarationAt(v *analysis.View, at token.Position, name string) (Declaratio
 
 	fset := token.NewFileSet()
 
-	// A file with errors still yields the declarations that parsed.
-	file, _ := parser.ParseFile(fset, path, content, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
+	// A file with errors still yields its declarations.
+	file, _ := analysis.ParseRepaired(fset, path, content, parser.ParseComments|parser.SkipObjectResolution)
 	if file == nil {
 		return Declaration{}, false
 	}

@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 
+	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
 )
 
@@ -59,8 +60,8 @@ func (s *server) documentSymbol(_ context.Context, snap *navigation.Snapshot, pa
 
 	fset := token.NewFileSet()
 
-	// What parsed of a file with errors is outlined.
-	file, err := parser.ParseFile(fset, path, content, parser.AllErrors|parser.SkipObjectResolution)
+	// A file with errors is outlined as far as it can be repaired.
+	file, err := analysis.ParseRepaired(fset, path, content, parser.SkipObjectResolution)
 	if file == nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}

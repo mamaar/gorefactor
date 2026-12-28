@@ -195,6 +195,7 @@ func within(dir, path string) bool {
 func LoadNavigationSet(root string, primary BuildConfig, overlay Overlay, logger *slog.Logger) (*WorkspaceSet, error) {
 	tree := NewSourceTree(token.NewFileSet())
 	tree.overlay = overlay
+	tree.repair = true
 
 	return (&WorkspaceSet{tree: tree, partial: true}).load(root, primary, tree.LoadModule, logger)
 }
