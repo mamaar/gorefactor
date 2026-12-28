@@ -61,6 +61,9 @@ type typeArgument struct {
 	arg   gotypes.Type
 	at    token.Pos
 	file  *types.File
+	// instance holds the arguments of the whole instantiation, which the
+	// constraint of param may name.
+	instance map[*gotypes.TypeParam]gotypes.Type
 }
 
 func (b *conversionCollector) enter(t gotypes.Type, reason string) {
@@ -116,8 +119,11 @@ func (b *conversionCollector) instantiated(id *ast.Ident) {
 		params = t.TypeParams()
 	}
 
+	instance := make(map[*gotypes.TypeParam]gotypes.Type)
+
 	for i := range min(params.Len(), inst.TypeArgs.Len()) {
-		b.typeArgs = append(b.typeArgs, typeArgument{params.At(i), inst.TypeArgs.At(i), b.at, b.file})
+		instance[params.At(i)] = inst.TypeArgs.At(i)
+		b.typeArgs = append(b.typeArgs, typeArgument{params.At(i), inst.TypeArgs.At(i), b.at, b.file, instance})
 	}
 }
 

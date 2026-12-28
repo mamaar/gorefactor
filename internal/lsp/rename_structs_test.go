@@ -94,6 +94,23 @@ func f() {
 var a L[struct{ «name» int }]
 var b L[struct{ «name» int }]
 func f() { a = b }`},
+		{"spread into a variadic call", `func g(...struct{ «name» int }) {}
+var kv []struct{ «name» int }
+var o []struct{ «name» int }
+func f() {
+	g(kv...)
+	o = append(o, kv...)
+}`},
+		{"a constraint that names another", `func has[S ~[]E, E any](S, E) {}
+func f() {
+	kv := []struct{ «name» int }{{1}}
+	has(kv, struct{ «name» int }{1})
+}`},
+		{"a constraint that names a later one", `func each[E any, S ~[]E](S, func(E)) {}
+func f() {
+	kv := []struct{ «name» int }{{1}}
+	each(kv, func(v struct{ «name» int }) { _ = v.«name» })
+}`},
 		{"asserted to an interface", `type I interface{ M(struct{ «name» int }) }
 type S struct{}
 func (S) M(v struct{ «name» int }) {}

@@ -16,6 +16,7 @@ type FieldLinks struct {
 	fields map[token.Pos]*gotypes.Var // one of the fields declared there
 
 	seen     map[[2]gotypes.Type]bool
+	instance map[*gotypes.TypeParam]gotypes.Type // the type arguments being checked
 	boxed    []gotypes.Type // types a value of which becomes an interface value
 	asserted []gotypes.Type // types an interface value is asserted to
 }
@@ -45,9 +46,16 @@ func LinkFields(ws *types.Workspace) *FieldLinks {
 		}
 	}
 
+	// What passes to a constraint depends on the instance, so it is not to be
+	// remembered for another.
+	seen := l.seen
+
 	for _, a := range b.typeArgs {
+		l.seen, l.instance = make(map[[2]gotypes.Type]bool), a.instance
 		l.instantiate(a.arg, a.param.Constraint())
 	}
+
+	l.seen, l.instance = seen, nil
 
 	l.unbox()
 
@@ -161,6 +169,11 @@ func (l *FieldLinks) pass(src, dst gotypes.Type) {
 	}
 
 	src, dst = gotypes.Unalias(src), gotypes.Unalias(dst)
+
+	if param, ok := dst.(*gotypes.TypeParam); ok && l.instance[param] != nil {
+		dst = l.instance[param]
+	}
+
 	if src == dst || l.seen[[2]gotypes.Type{src, dst}] {
 		return
 	}

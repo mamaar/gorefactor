@@ -509,10 +509,14 @@ func (b *conversionCollector) call(call *ast.CallExpr) {
 	param := func(i int) gotypes.Type {
 		switch {
 		case sig.Variadic() && i >= params.Len()-1:
-			slice, ok := params.At(params.Len() - 1).Type().(*gotypes.Slice)
-			if ok && !call.Ellipsis.IsValid() {
-				return slice.Elem()
+			last := params.At(params.Len() - 1).Type()
+
+			slice, ok := last.(*gotypes.Slice)
+			if !ok || call.Ellipsis.IsValid() {
+				return last
 			}
+
+			return slice.Elem()
 		case i < params.Len():
 			return params.At(i).Type()
 		}

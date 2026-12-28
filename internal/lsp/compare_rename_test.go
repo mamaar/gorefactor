@@ -333,7 +333,7 @@ func TestCompareRenameWithGopls(t *testing.T) {
 		p.open(files)
 	}
 
-	var same, comments, receivers int
+	var same, comments, receivers, structs int
 
 	for i, p := range places {
 		// Every other one from a use of the name.
@@ -378,6 +378,11 @@ func TestCompareRenameWithGopls(t *testing.T) {
 			case kinds[i] == "receiver" && len(inCode) > 0 && partOf(t, files, ourTexts, theirTexts):
 				receivers++
 
+			// gopls leaves behind the identical unnamed structs that values pass
+			// between, which then do not compile.
+			case kinds[i] == "unnamed field" && len(inCode) > 0 && partOf(t, files, theirTexts, ourTexts):
+				structs++
+
 			case len(inCode) > 0:
 				t.Errorf("%s %s %s: code differs\n  %s", kinds[i], p.name, p.identifier, strings.Join(inCode, "\n  "))
 			case len(inComments) > 0:
@@ -389,8 +394,8 @@ func TestCompareRenameWithGopls(t *testing.T) {
 	}
 
 	t.Logf("%d renames: %d alike, %d alike but for comments, which gopls rewrites too, %d receivers, "+
-		"of which gopls renames those of the type's other methods too",
-		len(places), same, comments, receivers)
+		"of which gopls renames those of the type's other methods too, %d unnamed structs, of which gopls leaves some behind",
+		len(places), same, comments, receivers, structs)
 }
 
 // partOf reports whether every line ours changes, theirs changes the same way.
