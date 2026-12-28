@@ -22,7 +22,7 @@ import (
 const sourceAddTest = "source.addTest"
 
 var (
-	lacksMethods = regexp.MustCompile(`(\S+) does not implement (\S+) \(missing method `)
+	lacksMethods = regexp.MustCompile(`(?:.*: )?(\S.*?) does not implement (.+) \(missing method `)
 	lacksName    = regexp.MustCompile(`^undefined: (\w+)$|\.(\w+) undefined \(type .* has no field or method `)
 )
 

@@ -272,6 +272,20 @@ var generateCases = []generateCase{
 		want: []string{"func load() (any, any) {"},
 	},
 	{
+		name: "stub for an interface with two type arguments", kind: "quickfix.stubMethods", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\ntype M[K comparable, V any] interface{ Get(K) V }\n\ntype S struct{}\n\nvar _ M[string, int] = |&S{}\n",
+		},
+		want: []string{"func (s *S) Get(string) int {"},
+	},
+	{
+		name: "stub for an interface written as a literal", kind: "quickfix.stubMethods", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\ntype S struct{}\n\nvar _ interface{ Get(n int) (string, error) } = |&S{}\n",
+		},
+		want: []string{"func (s *S) Get(n int) (string, error) {"},
+	},
+	{
 		name: "invert an if with an else, its comparisons and and", kind: "refactor.rewrite.invertIf", marked: "a.go",
 		files: map[string]string{
 			"a.go": "package a\n\nfunc f(n int, s string) int {\n\tif |n < 1 && s != \"\" {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
