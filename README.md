@@ -325,6 +325,13 @@ If `gorefactor-lint` prints `analysis skipped due to errors in package` for the 
 | `analyze_symbol` | Analyze a symbol's doc comment, usage, references, and dependencies |
 | `find_implementations` | For an interface, the workspace types that implement it; for any other type, the interfaces it satisfies, from the workspace and from packages the workspace imports directly or whose interfaces its code mentions. Without `package` the type name must be declared in one package; an alias of that name counts only when no package declares it as a type. Matched by go/types, with `pointer_receiver` set when only `*T` satisfies the interface; `method` reports the matching methods instead. Runs under every build configuration |
 | `call_hierarchy` | Who calls a function or method (`direction` `incoming`), or what it calls (`outgoing`), following the calls `depth` levels deep (default 1), under every build configuration. `symbol` is a name or `Type.Method`, interface methods included. Calls through interfaces are counted as in the language server: those through an interface declared outside the workspace, such as `io.Writer` or `error`, count only in the method's own package. Uses that are no calls are not listed, and a function listed before is marked `repeated`. A `symbol` that names several functions is refused with their places: narrow it with `package`, `Type.Method`, or `file` and `line` |
+| `call_graph` | The `callers` or `callees` of a function, `depth` levels deep, with interface calls, function values, closures and callbacks resolved to the functions they may run. See [Semantic analysis](#semantic-analysis), as for the six below |
+| `function_summary` | What a function does, its callees included: fields, globals, maps, slices, pointers and channels it reads and changes, where its results come from, what it lets escape, and what it hands to code with unknown effects |
+| `value_flow` | Follow a parameter, result or field `forward` to where it goes, or `backward` to where it comes from, across functions and packages |
+| `object_mutations` | The places that change objects of a struct type, or of one `field` of it |
+| `field_usage` | The fields of a struct type that each function given one uses, its callees included |
+| `shared_state` | Globals changed after initialization, objects a goroutine shares with the function that starts it, and objects held in several fields and changed through one |
+| `call_structure` | Fan-out, reach and depth of each function, recursive groups, calls between packages, and packages that are called back by one they call |
 | `package_outline` | List what each `.go` file of a package declares, with lines, fields and interface methods nested under their type. Test files and files that build constraints leave out are included, and files that do not type-check are listed as far as they parse |
 | `search_symbols` | Find declarations in the workspace by the letters of their name, ranked as workspace symbols are in the language server; `Type.Name` for a field or method. At most 100 are returned, with `truncated` and `total` when there are more |
 | `analyze_dependencies` | Analyze package dependency structure |
@@ -395,6 +402,39 @@ The score is the share of mutants that made a test fail or run on (`killed`, `ti
 All mutants of a run are built into the test binaries at once and switched on one at a time, through `go test -overlay`, so source files stay as they are. The tests themselves run in their real folders with the permissions of the server, and on code that is wrong on purpose: **do not run this on code that deletes files or talks to real services.** A package's own tests come first, and what they miss is tried with the tests of packages that import it, unless `own_tests_only` is set. Mutants share processes; `isolate` gives each its own, for tests that depend on global state, and `parallel: 1` keeps tests that share files or ports apart. Only `TestXxx` functions count. Those that fail without any mutant are listed in `unusable_tests`, which includes tests that rely on `t.Name()`, as they run as subtests.
 
 A mutant marked `leaves_unused` only differs from code that compiles by a variable or import that is no longer used, so making the edit by hand takes removing that too.
+
+## Semantic analysis
+
+`call_graph`, `function_summary`, `value_flow`, `object_mutations`, `field_usage`, `shared_state` and `call_structure` answer from the [SSA form](https://pkg.go.dev/golang.org/x/tools/go/ssa) of the workspace. They return facts with the places that show them, and no judgement of the code. The Go package behind them is `pkg/semantics`.
+
+**Certainty.** A `proven` fact holds whenever the code at its position runs. A `potential` one is one of several possibilities: a callee among several, a value merged from two branches or with a constant, an element of a container, something only some instances of a generic function do. Neither says that the code does run.
+
+**Names.** Functions have ids such as `example.com/m/billing.Invoice.Charge`, with `$1` for the first closure in one. Every tool that takes a `symbol` accepts an id. Objects are named by where a function gets them: `receiver.db`, `parameter[0].Items[*].Price`, `captured total`, a global variable, or the place that allocates them. `[*]` stands for any element, `[key]` for any key of a map, and a trailing `...` for any fields that follow.
+
+```
+billing.Charge
+  read   parameter[0].Total
+  write  parameter[0].Status
+  write  parameter[0].Account.Balance   via billing.Account.Debit
+```
+
+**What is followed.** Calls are resolved exactly when static, by the flow of values for function values and interface calls, and by the implementations in the workspace when no value is seen to flow. Effects are propagated through calls, recursive ones included, so asking for a summary does not walk the call chain again. Values are followed through local variables, parameters, results, fields, pointers, interface conversions, phis and closures. Instances of a generic function are analysed separately and reported as one.
+
+**Build configurations.** A query is answered under one configuration: `build_config`, or the first one that declares what is asked about. Test files are left out unless `include_tests` is set.
+
+**Performance.** The SSA form is built on the first query and kept until a source file changes; summaries are computed for the functions a query reaches, and kept too. On this repository (180,000 lines, 7,000 functions) building takes 0.6 s, resolving all calls 0.3 s, and most queries less than a second after that. The summaries of the whole workspace take about 17 s, and with them the analysis holds some 400 MB. Functions that all call each other, as in a decoder, cost more than others of their size. What is kept for a build configuration other than the first is dropped after each query. A cancelled query stops, and keeps the summaries it has computed. `go test ./pkg/semantics -run - -bench .` measures all three.
+
+**Limitations.**
+
+- Code outside the workspace is not analysed: calls into it have unknown effects, and callbacks it is handed as interface values are not known to be called. Function values it is handed count as called from there.
+- Packages that do not type-check, or that use cgo types, are listed in `unanalyzed_packages`.
+- Parameters, global variables, results of unknown code, and different fields of one of them are taken not to point to the same object.
+- The order of statements counts only for telling whether a stored value is the one read. A write that is always overwritten still counts.
+- The elements of a container are not told apart. Recursive data is followed for one round, then summarised with `...`.
+- Reflection, `unsafe` and assembly are not followed.
+- Sizes are bounded: values with more than 24 origins, objects with more than 100 stores, functions with more than 300 effects and calls with more than 16 possible callees are taken together or counted as unknown. A summary that lost stores to a bound is marked `incomplete`.
+- `unknown` in a summary names every such call of the function itself, but of those further down only one for each object handed over.
+- `shared_state` does not know about locks. Goroutines are those started by a `go` statement, `sync.WaitGroup.Go`, `errgroup.Group.Go` and `time.AfterFunc`. One started by a callee that waits for a group or receives from a channel is taken to have ended when the callee returns.
 
 ## Build configurations
 

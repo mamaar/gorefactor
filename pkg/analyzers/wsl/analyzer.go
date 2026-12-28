@@ -133,7 +133,8 @@ func (c *checker) trailing(block *ast.BlockStmt) {
 		return
 	}
 
-	if before := c.line(block.Rbrace) - 1; before > c.line(block.List[len(block.List)-1].End()-1) && c.blank(before) {
+	before := c.line(block.Rbrace) - 1
+	if before > c.line(block.List[len(block.List)-1].End()-1) && c.blank(before) {
 		c.unnecessary(before, "trailing-whitespace")
 	}
 }
@@ -194,7 +195,8 @@ func (c *checker) statements(list []ast.Stmt) {
 // labeledAssign returns the assignment a label is on, or stmt. A block or call
 // may stand on it, another assignment may not.
 func labeledAssign(stmt ast.Stmt) ast.Stmt {
-	if l, ok := stmt.(*ast.LabeledStmt); ok && assigns(l.Stmt) {
+	l, ok := stmt.(*ast.LabeledStmt)
+	if ok && assigns(l.Stmt) {
 		return l.Stmt
 	}
 
@@ -360,7 +362,8 @@ func (c *checker) assignment(prev, stmt ast.Stmt, name string) {
 		return
 	}
 
-	if _, expr := prev.(*ast.ExprStmt); !expr || !overlap(c.header(prev), c.header(stmt)) {
+	_, expr := prev.(*ast.ExprStmt)
+	if !expr || !overlap(c.header(prev), c.header(stmt)) {
 		c.missing(stmt, "invalid statement above %s", name)
 	}
 }
