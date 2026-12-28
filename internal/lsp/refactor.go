@@ -282,7 +282,7 @@ func (s *server) planRefactoring(
 
 	err = checkPlan(req.root, planned)
 	if err != nil {
-		return nil, nil, refused(err)
+		return nil, nil, planRefused(req.root, err)
 	}
 
 	files, err := editsOf(set, planned)

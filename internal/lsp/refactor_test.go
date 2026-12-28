@@ -398,3 +398,23 @@ func TestServe_ChangingASignatureSaysWhichGeneratedFilesItEdits(t *testing.T) {
 		t.Errorf("message %s, want one that names gen.go", shown.Params)
 	}
 }
+
+func TestServe_ARefusalByTheTypeCheckReadsAsOneLine(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nimport \"example.com/a/b\"\n\nvar v = b.T{}.|N()\n")
+	root := writeTree(t, map[string]string{
+		"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text,
+		"b/b.go": "package b\n\ntype T struct{ n int }\n\nfunc (t T) N() int { return t.n }\n",
+	})
+	c := refactorClient(t, root, true)
+	action := refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, "refactor.inline.call")[0]
+
+	r := c.ask(t, "codeAction/resolve", action)
+	if r.Error == nil {
+		t.Fatalf("not refused: %s", r.Result)
+	}
+
+	first, _, _ := strings.Cut(r.Error.Message, "\n")
+	if strings.Contains(first, root) || !strings.Contains(first, "a.go:5:") {
+		t.Errorf("message starts %q", first)
+	}
+}
