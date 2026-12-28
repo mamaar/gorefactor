@@ -520,7 +520,15 @@ func packageProblems(out []byte, file *modfile.File, siblings []string) ([]probl
 // failedProblem places what a failed go command said of the go.mod file at path
 // on the requirement it names, else on the module line.
 func failedProblem(c *goCopy, path string, file *modfile.File, failed *goFailure) problem {
-	message := strings.TrimPrefix(strings.ReplaceAll(failed.said, filepath.Join(c.dir, modName), path), "go: ")
+	// go names the copy in full, or from the folder it runs in.
+	copied := filepath.Join(c.dir, modName)
+	said := strings.ReplaceAll(failed.said, copied, path)
+
+	if relative, err := filepath.Rel(c.in, copied); err == nil {
+		said = strings.ReplaceAll(said, relative, path)
+	}
+
+	message := strings.TrimPrefix(said, "go: ")
 
 	line := file.Module.Syntax
 
@@ -690,7 +698,8 @@ func parsedMod(doc moduleDocument) *modfile.File {
 // private returns the patterns of GOPRIVATE, whose modules pkg.go.dev has no
 // page of.
 func private(ctx context.Context, dir string) (string, error) {
-	c := &goCopy{in: dir, env: offline()}
+	// go env needs no newer toolchain than this one, which the folder may ask for.
+	c := &goCopy{in: dir, env: append(offline(), "GOTOOLCHAIN=local")}
 
 	out, err := c.run(ctx, []string{"env"}, "GOPRIVATE")
 	if err != nil {

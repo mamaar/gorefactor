@@ -3,22 +3,22 @@ package lsp
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
+	"io"
+	"log/slog"
+	"os/exec"
+	"time"
 )
 
 // moduleProxy serves the modules example.com/dep and example.com/other from the
@@ -590,6 +590,52 @@ func TestServe_AdvertisesTidyBesideTheOtherActions(t *testing.T) {
 	}
 }
 
+// Some editors show the first line of a failure only.
+func TestServe_AFailedTidyStartsWithItsReason(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": "package a\n\nimport _ \"example.com/nowhere\"\n"})
+	c := moduleEditor(t, root)
+
+	_, r := c.run(t, pick(t, c.actionsAt(t, filepath.Join(root, "go.mod"), span{}), "Run go mod tidy"))
+	if r.Error == nil {
+		t.Fatal("tidy did not fail")
+	}
+
+	first, _, _ := strings.Cut(r.Error.Message, "\n")
+	if strings.Contains(first, "finding module") || strings.Contains(first, "downloading") || !strings.Contains(first, "example.com/nowhere") {
+		t.Errorf("message starts %q", first)
+	}
+}
+
+func TestServe_AGoVersionTooNewIsSaidInTheTermsOfTheModule(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": usesDep})
+	mod := filepath.Join(root, "go.mod")
+
+	c := moduleEditor(t, root)
+	c.openText(t, mod, "go.mod", text)
+	newer := strings.Replace(text, "go 1.22", "go 1.99", 1)
+	c.change(t, mod, newer)
+
+	p := c.publishedFor(t, mod, mentions("1.99"))
+
+	if got := strings.Join(lines(p.Diagnostics), "\n"); strings.Contains(got, "gorefactor-mod") {
+		t.Errorf("diagnostics name the copy: %s", got)
+	}
+
+	// Saved, so that the folder itself asks for the newer toolchain.
+	write(t, mod, newer)
+
+	r := c.ask(t, "textDocument/hover", at(mod, 4, 14))
+	if r.Error != nil {
+		t.Errorf("hover: %s", r.Error.Message)
+	}
+}
+
 // go build takes a vendor folder, so what is not in the module cache is no error.
 func TestServe_AVendoredRequirementIsFoundInTheVendorFolder(t *testing.T) {
 	moduleProxy(t)
@@ -674,24 +720,5 @@ func TestServe_LeavingStopsGoCommandsAndRemovesTheirCopies(t *testing.T) {
 	left, err := filepath.Glob(filepath.Join(temp, "gorefactor-mod-*"))
 	if err != nil || len(left) > 0 {
 		t.Errorf("left behind: %v %v", left, err)
-	}
-}
-
-// Some editors show the first line of a failure only.
-func TestServe_AFailedTidyStartsWithItsReason(t *testing.T) {
-	moduleProxy(t)
-
-	text := "module example.com/a\n\ngo 1.22\n"
-	root := writeTree(t, map[string]string{"go.mod": text, "a.go": "package a\n\nimport _ \"example.com/nowhere\"\n"})
-	c := moduleEditor(t, root)
-
-	_, r := c.run(t, pick(t, c.actionsAt(t, filepath.Join(root, "go.mod"), span{}), "Run go mod tidy"))
-	if r.Error == nil {
-		t.Fatal("tidy did not fail")
-	}
-
-	first, _, _ := strings.Cut(r.Error.Message, "\n")
-	if strings.Contains(first, "finding module") || strings.Contains(first, "downloading") || !strings.Contains(first, "example.com/nowhere") {
-		t.Errorf("message starts %q", first)
 	}
 }
