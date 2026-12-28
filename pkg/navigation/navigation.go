@@ -14,6 +14,7 @@ import (
 	gotypes "go/types"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -139,6 +140,14 @@ func (n *Navigator) Close(path string) {
 	if err != nil || !bytes.Equal(saved, text) {
 		n.edited = append(n.edited, path)
 	}
+}
+
+// Unsaved returns the text of the files that Edit holds.
+func (n *Navigator) Unsaved() analysis.Overlay {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	return maps.Clone(n.open)
 }
 
 // Snapshot is a navigator held up to date and unchanged: whatever would change

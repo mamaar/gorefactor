@@ -37,7 +37,8 @@ type codeAction struct {
 	Title       string        `json:"title"`
 	Kind        string        `json:"kind"`
 	Diagnostics []diagnostic  `json:"diagnostics,omitempty"`
-	Edit        workspaceEdit `json:"edit"`
+	Edit        workspaceEdit `json:"edit,omitzero"`
+	Command     *command      `json:"command,omitempty"`
 }
 
 // formatting is gofmt. A file with a syntax error stays as it is, which the
@@ -188,6 +189,13 @@ func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, para
 	}
 
 	actions = append(actions, fixes...)
+
+	requires, err := s.requireActions(path, content, p.Range, p.Context.Only)
+	if err != nil {
+		return nil, err
+	}
+
+	actions = append(actions, requires...)
 
 	if !wanted(p.Context.Only, organizeImports) {
 		return actions, nil
