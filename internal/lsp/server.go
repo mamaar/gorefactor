@@ -1,8 +1,8 @@
 // Package lsp serves completion, go to definition, type definition and implementations,
 // find references, rename, hover, call and type hierarchies, symbols,
-// diagnostics, quick fixes, formatting and organized imports over the Language Server Protocol. It answers
-// for the text of open documents. Edits to other files it learns from the
-// client, or else by watching the folders.
+// diagnostics, quick fixes, formatting and organized imports over the Language Server Protocol, and checks,
+// formats and tidies go.mod and go.work. It answers for the text of open documents. Edits to other files it
+// learns from the client, or else by watching the folders.
 package lsp
 
 import (
@@ -41,6 +41,7 @@ func answerClient(in io.Reader, out io.Writer, logger *slog.Logger) (wait func()
 	s := &server{conn: newConn(out, logger), encoding: utf16Encoding, unwatch: func() {}}
 	s.diagnosis = newDiagnosis(s.ctx)
 	s.refactorer = newRefactorer(logger)
+	s.moduleDocs = newModuleDocuments(s.ctx)
 	queue := make(chan message, queued)
 
 	defer s.stop(nil)
@@ -100,6 +101,9 @@ type server struct {
 	documentChanges bool
 	resolvesActions bool // the client asks for the edit of a code action later
 	publishes       bool // the client takes diagnostics unasked
+	moduleDocs      *moduleDocuments
+	appliesEdits    bool // the client applies edits when asked
+	createsFiles    bool // and creates files
 	completions     completionSupport
 
 	folders          []string
@@ -127,6 +131,7 @@ var methods = map[string]method{
 	"textDocument/completion":           (*server).completion,
 	"textDocument/definition":           (*server).definition,
 	"textDocument/diagnostic":           (*server).diagnostic,
+	"textDocument/documentLink":         (*server).documentLink,
 	"textDocument/documentSymbol":       (*server).documentSymbol,
 	"textDocument/formatting":           (*server).formatting,
 	"textDocument/hover":                (*server).hover,
@@ -196,6 +201,14 @@ func (s *server) handle(m message) {
 // start answers the request m on a goroutine of its own, from the text as it
 // is now.
 func (s *server) start(m message) error {
+	if s.nav != nil {
+		apart, ok := s.apartFromPackages(m)
+		if ok {
+			s.answerApart(m.request, apart)
+			return nil
+		}
+	}
+
 	answer, ok := methods[m.Method]
 	if !ok {
 		return rpcError{Code: codeMethodNotFound, Message: "unsupported method " + m.Method}
@@ -247,6 +260,23 @@ func (s *server) start(m message) error {
 	})
 
 	return nil
+}
+
+// answerApart answers r with what answer returns, on a goroutine of its own.
+func (s *server) answerApart(r *request, answer func(context.Context) (any, error)) {
+	if r.ctx.Err() != nil {
+		return // answered when it was cancelled
+	}
+
+	s.requests.Go(func() {
+		var result any
+
+		err := s.recovered(func() (err error) {
+			result, err = answer(r.ctx)
+			return err
+		})
+		s.finish(r, result, err)
+	})
 }
 
 // whileUnchanged returns ctx, ended with epoch as well. Analyzing takes long
@@ -301,6 +331,7 @@ func (s *server) initialized() {
 	if s.publishes {
 		s.background.Go(s.diagnoseChanges)
 		s.background.Go(s.checkModules)
+		s.background.Go(s.checkModuleFiles)
 	}
 
 	if len(s.folders) > 0 {
@@ -546,6 +577,7 @@ func (s *server) changed(paths []string) error {
 
 	s.diagnosis.change(s.ctx, paths...)
 	defer s.diagnosis.change(s.ctx, paths...)
+	defer s.moduleDocs.recheck(s.ctx)
 
 	s.refactorer.changed(paths...)
 
@@ -602,6 +634,10 @@ func (s *server) useFolders(folders []string) {
 	s.prepare()
 }
 
+type contentChange struct {
+	Text string `json:"text"`
+}
+
 // documentChanged follows the text of an open document, which each change
 // brings in full.
 func (s *server) documentChanged(m message) error {
@@ -611,9 +647,7 @@ func (s *server) documentChanged(m message) error {
 			Text    string `json:"text"` // set by didOpen
 			Version int    `json:"version"`
 		} `json:"textDocument"`
-		ContentChanges []struct {
-			Text string `json:"text"`
-		} `json:"contentChanges"`
+		ContentChanges []contentChange `json:"contentChanges"`
 	}
 
 	err := json.Unmarshal(m.Params, &p)
@@ -626,10 +660,21 @@ func (s *server) documentChanged(m message) error {
 		return nil // a document that is no file is in no package
 	}
 
+	if analysis.IsModuleFile(path) && m.Method != "textDocument/didSave" {
+		s.moduleFileChanged(m.Method, path, p.TextDocument.Text, p.TextDocument.Version, p.ContentChanges)
+
+		if m.Method == "textDocument/didOpen" {
+			s.serveAround(path)
+		}
+
+		return nil
+	}
+
 	d := s.diagnosis
 
 	switch {
 	case m.Method == "textDocument/didSave":
+		s.moduleDocs.recheck(s.ctx)
 		d.saved(moduleRoot(path))
 	case m.Method == "textDocument/didClose":
 		d.change(s.ctx, path)
@@ -639,16 +684,21 @@ func (s *server) documentChanged(m message) error {
 	case m.Method == "textDocument/didOpen":
 		s.edit(path, []byte(p.TextDocument.Text), p.TextDocument.Version)
 
-		// Without a folder, the first file opened says what to serve.
-		if len(s.folders) == 0 {
-			s.clientWatches = false // it was asked about its own folders only
-			s.useFolders([]string{moduleRoot(path)})
-		}
+		s.serveAround(path)
 	case len(p.ContentChanges) > 0:
 		s.edit(path, []byte(p.ContentChanges[len(p.ContentChanges)-1].Text), p.TextDocument.Version)
 	}
 
 	return nil
+}
+
+// serveAround serves the module around the file at path, which is opened, if
+// there is no folder to say what to serve.
+func (s *server) serveAround(path string) {
+	if len(s.folders) == 0 {
+		s.clientWatches = false // it was asked about its own folders only
+		s.useFolders([]string{moduleRoot(path)})
+	}
 }
 
 // edit takes in the text of the open document at path.
@@ -718,8 +768,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				WorkDoneProgress bool `json:"workDoneProgress"`
 			} `json:"window"`
 			Workspace struct {
+				ApplyEdit     bool `json:"applyEdit"`
 				WorkspaceEdit struct {
-					DocumentChanges bool `json:"documentChanges"`
+					DocumentChanges    bool     `json:"documentChanges"`
+					ResourceOperations []string `json:"resourceOperations"`
 				} `json:"workspaceEdit"`
 				DidChangeWatchedFiles struct {
 					DynamicRegistration    bool `json:"dynamicRegistration"`
@@ -757,6 +809,8 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.relativePatterns = p.Capabilities.Workspace.DidChangeWatchedFiles.RelativePatternSupport
 	s.documentChanges = p.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
 	s.resolvesActions = slices.Contains(p.Capabilities.TextDocument.CodeAction.ResolveSupport.Properties, "edit")
+	s.appliesEdits = p.Capabilities.Workspace.ApplyEdit
+	s.createsFiles = slices.Contains(p.Capabilities.Workspace.WorkspaceEdit.ResourceOperations, "create")
 
 	if p.Capabilities.Window.WorkDoneProgress {
 		s.nav.Loading = s.loading
@@ -764,6 +818,11 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 
 	if slices.Contains(p.Capabilities.General.PositionEncodings, utf8Encoding) {
 		s.encoding = utf8Encoding
+	}
+
+	kinds := []string{quickFix, sourceFixAll, organizeImports, refactorExtract, refactorInline, refactorRewrite}
+	if s.appliesEdits {
+		kinds = append(kinds, tidyKind)
 	}
 
 	capabilities := map[string]any{
@@ -783,14 +842,16 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"renameProvider":                  map[string]any{"prepareProvider": true},
 		"documentFormattingProvider":      true,
 		"documentRangeFormattingProvider": true,
-		"codeActionProvider": map[string]any{
-			"codeActionKinds": []string{quickFix, sourceFixAll, organizeImports, refactorExtract, refactorInline, refactorRewrite},
-			"resolveProvider": s.resolvesActions,
-		},
+		"codeActionProvider":              map[string]any{"codeActionKinds": kinds, "resolveProvider": s.resolvesActions},
+		"documentLinkProvider":            map[string]any{},
 
 		"workspace": map[string]any{
 			"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
 		},
+	}
+
+	if s.appliesEdits {
+		capabilities["executeCommandProvider"] = map[string]any{"commands": []string{tidyCommand, addRequirementCommand}}
 	}
 
 	// A client that takes pushes and pulls too shows each diagnostic twice.

@@ -30,7 +30,7 @@ func TestRandomRefactorings(t *testing.T) {
 	seed, _ := strconv.ParseUint(os.Getenv("REFACTOR_SEED"), 10, 64)
 	perKind, _ := strconv.Atoi(os.Getenv("REFACTOR_N"))
 	random := rand.New(rand.NewPCG(seed, 1))
-	root, mirror := copyModule(t, source), copyModule(t, source)
+	root, mirror := copySources(t, source), copySources(t, source)
 
 	sites := randomSites(t, root)
 	c := refactorClient(t, root, true)
@@ -106,7 +106,7 @@ func shortReason(message string) string {
 	return strings.Join(words[:min(len(words), 12)], " ")
 }
 
-func copyModule(t *testing.T, source string) string {
+func copySources(t *testing.T, source string) string {
 	t.Helper()
 
 	root := t.TempDir()

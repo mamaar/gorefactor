@@ -40,7 +40,8 @@ The types of dependencies come from the Go build cache. The first load after a G
 
 `gorefactor-lsp` answers completion, go to definition, go to type definition, go to implementations, find references, hover, call
 hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, quick fixes, rename, formatting and organizing
-imports over the Language Server Protocol on stdio, for editors and viewers.
+imports over the Language Server Protocol on stdio, for editors and viewers. It also checks, formats and tidies
+[`go.mod` and `go.work`](#gomod-and-gowork).
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
@@ -189,6 +190,25 @@ Edits are for the text of open documents, saved or not, and name their versions 
   name cannot be loaded.
 - Renaming a package changes its package clauses and the qualified uses, but not the directory or the import paths.
   Comments are not changed, and renaming a receiver changes that method only.
+
+### go.mod and go.work
+
+Open `go.mod` and `go.work` files get their errors, the formatting of the `go` command and, in a `go.mod`, hover and a
+pkg.go.dev link on each requirement. The other features answer nothing for them.
+
+- Errors are those of the syntax, replacements and `use` lines that name a folder without a `go.mod`, and what `go list`
+  says of loading the module without the network: imports that no requirement provides, modules that are not
+  downloaded, missing `go.sum` entries. They are worked out from the unsaved text, again after a change to the file, a
+  save or a change on disk. Packages are loaded from the saved `go.mod`.
+- Hover gives the version, what `go mod why` says and the link; on a `use` line of a `go.work`, the module there. The
+  link is to what replaces a requirement. `GOPRIVATE` modules get none.
+- "Run go mod tidy" (kind `source.tidy`), and the quick fix "Add ... to go.mod" at the `go.mod` diagnostic or at the
+  import in a Go file, use the network as `GOPROXY` and `GOPRIVATE` say, and only when picked. They run on copies of
+  `go.mod` and `go.sum`, with the unsaved text of Go files, and ask the client to apply the changes. They are offered to
+  a client with `workspace.applyEdit`; one that cannot create files is refused when there is no `go.sum` yet. A module
+  is tidied on its own, without its `go.work`.
+- Nothing else done for these files reaches the network or writes a file: the `go` commands run with `GOPROXY=off`,
+  `GONOPROXY=none`, and write to copies.
 
 ### Diagnostics
 

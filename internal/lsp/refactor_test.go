@@ -88,8 +88,8 @@ func kinds(actions []codeAction) []string {
 	return out
 }
 
-// appliedEdit returns the files that the edit of a changes, by path below root.
-func appliedEdit(t *testing.T, a codeAction, root string, texts map[string]string) map[string]string {
+// refactored returns the files that the edit of a changes, by path below root.
+func refactored(t *testing.T, a codeAction, root string, texts map[string]string) map[string]string {
 	t.Helper()
 
 	if a.Edit == nil {
@@ -222,7 +222,7 @@ func TestServe_RefactorsWhatIsSelected(t *testing.T) {
 			}
 
 			resolved := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[i]))
-			changed := appliedEdit(t, resolved, root, files)
+			changed := refactored(t, resolved, root, files)
 
 			all := strings.Join(slices.Collect(maps.Values(changed)), "\n")
 			for _, want := range tc.want {
@@ -262,7 +262,7 @@ func TestServe_RefactorsTheUnsavedTextOfEveryFile(t *testing.T) {
 		}
 	}
 
-	changed := appliedEdit(t, resolved, root, texts)
+	changed := refactored(t, resolved, root, texts)
 	if !strings.Contains(changed["b.go"], "F(1)") {
 		t.Errorf("b.go = %q", changed["b.go"])
 	}
@@ -317,7 +317,7 @@ func TestServe_RefactorActionsGiveTheirReason(t *testing.T) {
 			t.Fatalf("offered %v", kinds(actions))
 		}
 
-		appliedEdit(t, actions[0], root, map[string]string{"a.go": text})
+		refactored(t, actions[0], root, map[string]string{"a.go": text})
 	})
 }
 
@@ -355,7 +355,7 @@ func TestServe_RefactorKeepsCarriageReturns(t *testing.T) {
 
 	action := refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, "refactor.extract.function")[0]
 	resolved := result[codeAction](t, c.ask(t, "codeAction/resolve", action))
-	got := appliedEdit(t, resolved, root, map[string]string{"a.go": text})["a.go"]
+	got := refactored(t, resolved, root, map[string]string{"a.go": text})["a.go"]
 
 	if strings.Count(got, "\n") != strings.Count(got, "\r\n") || !strings.Contains(got, "\textracted(n)\r\n") {
 		t.Errorf("got %q", got)

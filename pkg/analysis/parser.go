@@ -1312,8 +1312,8 @@ func (imp *workspaceImporter) listIn(dir string, paths map[string]bool) ([]*pack
 		Mode: mode,
 		Dir:  dir,
 		Fset: imp.fset,
-		// GOPROXY=off, from externalLoadSettings, keeps a cold module cache from
-		// turning an MCP request into a download.
+		// externalLoadSettings keeps a cold module cache from turning a request
+		// into a download: GOPROXY=off alone lets GOPRIVATE modules past.
 		Env:        append(os.Environ(), env...),
 		BuildFlags: flags,
 		Overlay:    imp.parser.sources.overlay,
@@ -1379,7 +1379,7 @@ func externalLoadSettings(cfg BuildConfig, hostOS, hostArch string) (env, flags 
 		cgo = "1"
 	}
 
-	env = []string{"GOPROXY=off", "GOOS=" + cfg.GOOS, "GOARCH=" + cfg.GOARCH, "CGO_ENABLED=" + cgo}
+	env = []string{"GOPROXY=off", "GONOPROXY=none", "GOOS=" + cfg.GOOS, "GOARCH=" + cfg.GOARCH, "CGO_ENABLED=" + cgo}
 
 	tags := normalizeTags(cfg.Tags)
 	if len(tags) > 0 {
