@@ -329,6 +329,18 @@ func TestServe_RefactorActionsGiveTheirReason(t *testing.T) {
 	})
 }
 
+func TestServe_InliningAConversionToATypeParameterKeepsWhatItRead(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nfunc f[S ~string](b []byte) S {\n\t|key := S(b)\n\tb[0] = 'z'\n\treturn key\n}\n")
+	root := writeFiles(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text})
+	c := refactorClient(t, root, true)
+
+	for _, action := range refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, "refactor.inline") {
+		if r := c.ask(t, "codeAction/resolve", action); r.Error == nil {
+			t.Errorf("%s is accepted: %s", action.Title, r.Result)
+		}
+	}
+}
+
 func TestServe_ActionsAreOfferedOnlyWhereTheyApply(t *testing.T) {
 	cases := []struct {
 		name, src string

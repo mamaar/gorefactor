@@ -41,6 +41,10 @@ func TestRefactoringTools_KeepWhatTheProgramPrints(t *testing.T) {
 			"package main\n\nfunc main() {\n\tb := []byte(\"a\")\n\tkey := string(b)\n\tb[0] = 'z'\n\tprintln(key)\n}\n",
 		},
 		{
+			"a conversion to a type parameter", "inline_variable",
+			"package main\n\nfunc f[S ~string](b []byte) S {\n\tkey := S(b)\n\tb[0] = 'z'\n\treturn key\n}\n\nfunc main() {\n\tprintln(f[string]([]byte(\"abc\")))\n}\n",
+		},
+		{
 			"a raw string", "extract_function",
 			"package main\n\nfunc main() {\n\tif true {\n\t\t// from\n\t\ts := `a\n\t\tb`\n\t\tprintln(s)\n\t\t// to\n\t}\n}\n",
 		},

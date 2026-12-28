@@ -29,6 +29,36 @@ func TestInlineKeepsWhatAConversionRead(t *testing.T) {
 	b[0] = 'z'
 	println(key)
 }`, variable},
+		{"a type parameter of a string", `func f[S ~string](b []byte) S {
+	key := S(b)
+	b[0] = 'z'
+	return key
+}
+
+func main() { println(f[string]([]byte("abc"))) }`, variable},
+		{"a type parameter of strings and bytes", `func f[S ~string | ~[]byte](b []byte) S {
+	key := S(b)
+	b[0] = 'z'
+	return key
+}
+
+func main() { println(f[string]([]byte("abc"))) }`, variable},
+		{"a type parameter converted to another", `func f[S ~[]byte | ~string, B ~[]byte | ~string](b B) S {
+	key := S(b)
+	if bytes, ok := any(b).([]byte); ok {
+		bytes[0] = 'z'
+	}
+	return key
+}
+
+func main() { println(f[string]([]byte("abc"))) }`, variable},
+		{"a type parameter of slices made from a string", `func f[S ~[]byte](s string) {
+	key := S(s)
+	key[0] = 'z'
+	println(string(key))
+}
+
+func main() { f[[]byte]("abc") }`, variable},
 		{"an array of a slice", `func main() {
 	b := []int{1, 2}
 	key := [2]int(b)

@@ -213,8 +213,11 @@ func (e *evaluator) callEffect(call *ast.CallExpr) (eff effect, ok bool) {
 		// string(b) and [2]int(b) read the elements of b.
 		switch gotypes.Unalias(e.info.TypeOf(call.Args[0])).Underlying().(type) {
 		case *gotypes.Slice, *gotypes.Interface:
-			_, boxes := fun.Type.Underlying().(*gotypes.Interface)
-			return reads, !boxes
+			// The underlying type of a type parameter is its constraint,
+			// which is an interface that boxes nothing.
+			_, param := gotypes.Unalias(fun.Type).(*gotypes.TypeParam)
+
+			return reads, param || !gotypes.IsInterface(fun.Type)
 		}
 
 		return creates, false
