@@ -137,7 +137,7 @@ func (s *server) completionList(content []byte, found *navigation.Completions) c
 
 		if c.Import != nil {
 			p := at(c.Import.Offset)
-			item.AdditionalTextEdits = []textEdit{{Range: span{p, p}, NewText: c.Import.Text}}
+			item.AdditionalTextEdits = []textEdit{{Range: span{p, p}, NewText: ended(content, c.Import.Text)}}
 		}
 
 		out.Items[i] = item

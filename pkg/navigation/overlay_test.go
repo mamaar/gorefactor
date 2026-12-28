@@ -2,6 +2,7 @@ package navigation
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,5 +99,83 @@ func TestClose_OfUnchangedTextReloadsNothing(t *testing.T) {
 
 	if p.nav.modules[0] != loaded {
 		t.Error("looking at a dependency loaded the module again")
+	}
+}
+
+// Loading a module again takes seconds in a large one, so an edit to a package
+// of another must not.
+func TestEdit_OfADependencyInAnotherModuleIsTakenInWithoutLoading(t *testing.T) {
+	p := load(t, map[string]string{
+		"lib/go.mod":  "module example.com/lib\n\ngo 1.22\n",
+		"lib/a/a.go":  "package a\n\ntype T struct{ Name string }\n\nfunc New() T { return T{} }\n",
+		"lib/b/b.go":  "package b\n\nimport \"example.com/lib/a\"\n\nfunc Get() a.T { return a.New() }\n",
+		"app/go.mod":  "module example.com/app\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n",
+		"app/app.go":  "package app\n\nimport \"example.com/lib/b\"\n\nvar _ = b.Get().‸Name\n",
+		"app/at.go":   "package app\n\nimport \"example.com/lib/a\"\n\nvar _ = a.‸New\n",
+		"app/in/i.go": "package in\n\nimport _ \"example.com/app\"\n",
+	})
+	expect(t, "definition through a dependency", p.definition(t, "app/app.go"), "lib/a/a.go:3:Name")
+	expect(t, "definition", p.definition(t, "app/at.go"), "lib/a/a.go:5:New")
+
+	loads := 0
+	p.nav.Loading = func() func() {
+		loads++
+		return func() {}
+	}
+
+	p.edit("lib/a/a.go", "package a\n\n// Moved down.\ntype T struct{ Name, Other string }\n\nfunc New() T {\n\treturn T{}\n}\n")
+	p.edit("app/app.go", "package app\n\nimport \"example.com/lib/b\"\n\nvar _ = b.Get().‸Other\n")
+	expect(t, "a new field through a package that imports the edited one", p.definition(t, "app/app.go"), "lib/a/a.go:4:Other")
+	expect(t, "a moved function", p.definition(t, "app/at.go"), "lib/a/a.go:6:New")
+
+	if loads != 0 {
+		t.Errorf("%d loads after an edit of a body and a type, want none", loads)
+	}
+
+	// A new import changes what there is to list.
+	p.edit("lib/a/a.go", "package a\n\nimport \"container/list\"\n\ntype T struct{ Name string }\n\nfunc New() *list.List { return nil }\n")
+	p.edit("app/at.go", "package app\n\nimport \"example.com/lib/a\"\n\nvar _ = a.New().‸Len\n")
+	expect(t, "definition through a new import", unnumbered(p.definition(t, "app/at.go")), "container/list/list.go Len")
+
+	if loads != 1 {
+		t.Errorf("%d loads after a new import, want one", loads)
+	}
+}
+
+func TestEdit_LeavesNoParseBehind(t *testing.T) {
+	p := load(t, map[string]string{
+		"lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+		"lib/a.go":   "package lib\n\nfunc F() {}\n",
+		"app/go.mod": "module example.com/app\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n",
+		"app/app.go": "package app\n\nimport \"example.com/lib\"\n\nvar _ = lib.‸F\n",
+	})
+
+	// The trees each module holds after an edit of the file in one and the file
+	// of the other it depends on.
+	held := func(body string) []int {
+		p.edit("lib/a.go", "package lib\n\nfunc F() { "+body+" }\n")
+		p.edit("app/app.go", "package app\n\nimport \"example.com/lib\"\n\nvar _ = lib.‸F // "+body+"\n")
+		p.definition(t, "app/app.go")
+
+		var counts []int
+
+		for _, m := range p.nav.modules {
+			n := 0
+			for range m.set.Primary().Workspace.FileSet.Iterate {
+				n++
+			}
+
+			counts = append(counts, n)
+		}
+
+		return counts
+	}
+
+	first := held("")
+
+	held("_ = 1")
+
+	if last := held("_ = 2"); !slices.Equal(first, last) {
+		t.Errorf("files in the file sets: %v after one edit, %v after three", first, last)
 	}
 }

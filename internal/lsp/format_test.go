@@ -78,13 +78,14 @@ func TestServe_FormatsTheUnsavedTextWithEditsOfTheLinesThatChange(t *testing.T) 
 		text, want string
 		edits      int
 	}{
-		"apart":            {"package a\n\nvar  x=1\n" + tail + "\nvar  y=2\n", "package a\n\nvar x = 1\n" + tail + "\nvar y = 2\n", 2},
-		"no last newline":  {"package a\n\nvar x=1", "package a\n\nvar x = 1\n", 1},
-		"blank lines":      {"package a\n\n\n\n\nvar x = 1\n\n\n", "package a\n\nvar x = 1\n", 2},
-		"formatted":        {"package a\n" + tail, "package a\n" + tail, 0},
-		"syntax error":     {"package a\n\nfunc f( {\n  x:=1\n", "package a\n\nfunc f( {\n  x:=1\n", 0},
-		"imports stay":     {"package a\n\nimport (\n\t\"example.com/a/b\"\n\t\"os\"\n)\n", "package a\n\nimport (\n\t\"example.com/a/b\"\n\t\"os\"\n)\n", 0},
-		"windows newlines": {"package a\r\n\r\nvar x=1\r\n", "package a\n\nvar x = 1\n", 1},
+		"apart":             {"package a\n\nvar  x=1\n" + tail + "\nvar  y=2\n", "package a\n\nvar x = 1\n" + tail + "\nvar y = 2\n", 2},
+		"no last newline":   {"package a\n\nvar x=1", "package a\n\nvar x = 1\n", 1},
+		"blank lines":       {"package a\n\n\n\n\nvar x = 1\n\n\n", "package a\n\nvar x = 1\n", 2},
+		"formatted":         {"package a\n" + tail, "package a\n" + tail, 0},
+		"syntax error":      {"package a\n\nfunc f( {\n  x:=1\n", "package a\n\nfunc f( {\n  x:=1\n", 0},
+		"imports stay":      {"package a\n\nimport (\n\t\"example.com/a/b\"\n\t\"os\"\n)\n", "package a\n\nimport (\n\t\"example.com/a/b\"\n\t\"os\"\n)\n", 0},
+		"windows newlines":  {"package a\r\n\r\nvar x=1\r\n", "package a\r\n\r\nvar x = 1\r\n", 1},
+		"formatted windows": {"package a\r\n\r\nvar x = 1\r\n", "package a\r\n\r\nvar x = 1\r\n", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, _ := writeModule(t, "package a\n")

@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,7 +131,14 @@ func (l completed) labels() []string {
 func completing(t *testing.T, capabilities map[string]any) func(t *testing.T, file, text string) (completed, string, string) {
 	t.Helper()
 
-	root := writeFiles(t, completionModule)
+	return completingIn(t, completionModule, capabilities)
+}
+
+// completingIn is completing over the files of module.
+func completingIn(t *testing.T, module map[string]string, capabilities map[string]any) func(t *testing.T, file, text string) (completed, string, string) {
+	t.Helper()
+
+	root := writeFiles(t, module)
 	c := connect(t)
 	r := c.ask(t, "initialize", map[string]any{"rootUri": uriOf(root), "capabilities": capabilities})
 
@@ -315,6 +323,17 @@ func TestServe_Completion(t *testing.T) {
 		{name: "a name typed in full", text: inF("id := n\n\tidx := 2\n\tprintln(idx, idx)\n\tx := id‸"), first: []string{"id", "idx"}, result: "x := id"},
 		{name: "a type typed in full", text: "package a\n\ntype Item struct{}\n\ntype ItemList []Item\n\nvar _, _ ItemList\n\nfunc g(i Item‸) {}\n", first: []string{"Item"}},
 		{name: "a keyword typed in full", text: inF("returns := n\n\treturn‸"), first: []string{"return"}},
+		{name: "case in an empty switch", text: inF("switch n {\n\tca‸\n\t}"), first: []string{"case"}, lacks: []string{"cap", "clear"}},
+		{name: "case in an empty select", text: inF("select {\n\tca‸\n\t}"), first: []string{"case"}, lacks: []string{"cap"}},
+		{name: "default in an empty type switch", text: inF("var a any\n\tswitch a.(type) {\n\tde‸\n\t}"), first: []string{"default"}, lacks: []string{"delete"}},
+		{name: "a name in the first clause", text: inF("switch n {\n\tcase 1:\n\t\tca‸\n\t}"), has: []string{"cap"}},
+		{name: "a member above an unclosed call", text: inF("x := strings.ToUp‸\n\ty := newConfig("), first: []string{"ToUpper"}},
+		{name: "a dot above an unclosed call", text: inF("x := strings.‸\n\ty := newConfig("), has: []string{"ToUpper"}},
+		{name: "a dot above an unfinished if", text: inF("x := strings.‸\n\tif err"), has: []string{"ToUpper"}},
+		{name: "a dot above an unfinished statement", text: inF("x := strings.‸\n\ty :="), has: []string{"ToUpper"}},
+		{name: "a dot above an unfinished selector", text: inF("x := c.‸\n\ty := c."), has: []string{"Name"}},
+		{name: "a member above lines that take it with them", text: inF("for {\n\t\tswitch {\n\t\tcase true:\n\t\t\tx := strings.ToUp‸\n\t\t\t:= 1"), first: []string{"ToUpper"}},
+		{name: "a member above two unfinished lines", text: inF("x := strings.ToUp‸\n\ty := c.\n\t.Foo()"), first: []string{"ToUpper"}},
 		{name: "nothing in a comment", text: inF("// c.‸"), first: []string{}},
 		{name: "nothing in a block comment", text: inF("/* c.‸ */"), first: []string{}},
 		{name: "nothing in a string", text: inF("_ = \"c.‸\""), first: []string{}},
@@ -363,6 +382,81 @@ func TestServe_Completion(t *testing.T) {
 			got := accepted(t, text, list.Items[0])
 			if !slices.Contains(strings.Split(got, "\n"), tc.result) && !strings.Contains(got, "\t"+tc.result+"\n") {
 				t.Errorf("taking %q gives\n%s\nwant the line %q", list.Items[0].Label, got, tc.result)
+			}
+		})
+	}
+}
+
+func TestServe_CompletionFuncLiteralIsRightByItself(t *testing.T) {
+	completionModule := maps.Clone(completionModule)
+	completionModule["does/does.go"] = `package does
+
+import (
+	"context"
+	"net/url"
+)
+
+type opts struct{}
+
+type Public struct{}
+
+func Do(f func(ctx context.Context) error) {}
+
+func Configure(f func(o *opts)) {}
+
+func Get(f func(u *url.URL)) {}
+
+func Both(f func(context.Context, *url.URL)) {}
+
+func Own(f func(p []map[string]Public)) {}
+`
+	ask := completingIn(t, completionModule, map[string]any{})
+	in := func(body string) string {
+		return "package a\n\nimport \"example.com/a/does\"\n\nfunc f() {\n\t" + body + "\n}\n"
+	}
+
+	for name, tt := range map[string]struct {
+		body    string
+		literal string // none when empty
+		imports string
+	}{
+		"imports what its types name":      {"does.Do(‸", "func(ctx context.Context) error {}", "import \"context\""},
+		"a type of the imported package":   {"does.Own(‸", "func(p []map[string]does.Public) {}", ""},
+		"none for an unexported type":      {"does.Configure(‸", "", ""},
+		"none where the name is shadowed":  {"url := 1\n\t_ = url\n\tdoes.Get(‸", "", ""},
+		"none that needs several imports":  {"does.Both(‸", "", ""},
+		"imports under the package's name": {"does.Get(‸", "func(u *url.URL) {}", "import \"net/url\""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			list, _, text := ask(t, "c.go", in(tt.body))
+
+			var literals []completedItem
+
+			for _, item := range list.Items {
+				if strings.HasPrefix(item.Label, "func(") {
+					literals = append(literals, item)
+				}
+			}
+
+			if tt.literal == "" {
+				if len(literals) > 0 {
+					t.Fatalf("got %q, want no literal", literals[0].Label)
+				}
+
+				return
+			}
+
+			if len(literals) != 1 || literals[0].Label != tt.literal {
+				t.Fatalf("got %q, want %q first", head5(list.labels()), tt.literal)
+			}
+
+			got := accepted(t, text, literals[0])
+			if tt.imports != "" && !strings.Contains(got, "\n"+tt.imports+"\n") {
+				t.Errorf("taking it gives\n%s\nwant the line %q", got, tt.imports)
+			}
+
+			if tt.imports == "" && len(literals[0].Additional) > 0 {
+				t.Errorf("adds %v", literals[0].Additional)
 			}
 		})
 	}

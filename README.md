@@ -83,11 +83,15 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
 
+An edit in a module that another one builds against is taken in by checking the edited packages and their importers
+again. The other module is loaded anew only when the edit changes which files and imports there are to list.
+
 ### Completion
 
 `textDocument/completion` offers names in scope, fields and methods after a dot (promoted ones too), what a package
 declares, the fields a struct literal has not set, keywords, labels, import paths, package clauses, packages that are
-not imported yet and a `func` literal where a function is wanted. Nothing is offered in comments, strings and numbers,
+not imported yet and a `func` literal where a function is wanted and its types can be written, with the one import that
+takes. Nothing is offered in comments, strings and numbers,
 or where a new name is being declared.
 
 - The file need not parse: the rest of the statement is closed and unfinished parts elsewhere are passed over, as for
@@ -124,7 +128,8 @@ or where a new name is being declared.
 selected lines, and none when these alone would not be formatted as the whole file is, as with imports that move.
 
 The code action `source.organizeImports` removes the imports the file does not use, adds those it lacks and groups them
-as the MCP tool `touch` does. A file that is gofmt'ed stays so. A file with a syntax error and a generated file get no
+as the MCP tool `touch` does. A file that is gofmt'ed stays so, and one with CRLF line ends keeps them, here as in
+formatting, completion and quick fixes. A file with a syntax error and a generated file get no
 edits.
 
 - An import is kept when its package cannot be read, as a module that is not downloaded, and so are blank, dot and `C`

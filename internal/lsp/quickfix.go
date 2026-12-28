@@ -3,7 +3,6 @@ package lsp
 import (
 	"bytes"
 	"context"
-	"go/format"
 	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/analyzers"
@@ -155,26 +154,4 @@ func (s *server) editOfChanges(
 	edit := s.editOfFiles(edits, versions)
 
 	return &edit, nil
-}
-
-// keptFormatted returns after, gofmted when before is.
-func keptFormatted(before, after []byte, crlf bool) ([]byte, error) {
-	if crlf {
-		before = bytes.ReplaceAll(before, []byte("\r\n"), []byte("\n"))
-		after = bytes.ReplaceAll(after, []byte("\r\n"), []byte("\n"))
-	}
-
-	formatted, err := format.Source(before)
-	if err == nil && bytes.Equal(formatted, before) {
-		after, err = format.Source(after)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	if crlf {
-		after = bytes.ReplaceAll(after, []byte("\n"), []byte("\r\n"))
-	}
-
-	return after, nil
 }

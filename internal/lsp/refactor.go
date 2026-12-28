@@ -1,11 +1,11 @@
 package lsp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/format"
 	"go/token"
 	"maps"
 	"path/filepath"
@@ -413,21 +413,16 @@ func (r *refactorer) holding(dirs []string) *refactor.DefaultEngine {
 // rewritten returns the edits that make changes to content. A file that gofmt
 // left as it is stays formatted, and one with CRLF line ends keeps them.
 func (s *server) rewritten(content []byte, changes []types.Change) ([]textEdit, error) {
-	crlf := bytes.Contains(content, []byte("\r\n"))
-	if crlf {
-		for i := range changes {
-			changes[i].NewText = strings.ReplaceAll(strings.ReplaceAll(changes[i].NewText, "\r\n", "\n"), "\n", "\r\n")
-		}
-	}
-
 	after, err := refactor.NewSerializer().ApplyChangesToContent(content, changes)
 	if err != nil {
 		return nil, err
 	}
 
-	after, err = keptFormatted(content, after, crlf)
-	if err != nil {
-		return nil, err
+	if keptByGofmt(content) {
+		after, err = format.Source(after)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return s.lineEdits(content, string(after)), nil

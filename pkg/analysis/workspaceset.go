@@ -496,8 +496,8 @@ func (s *WorkspaceSet) SyncSource(path string) (*SourceFile, error) {
 }
 
 // DependsOn reports whether a built view resolved an import to the package in
-// dir, which is outside the workspace, or asked for it by importPath. The set
-// does not follow changes to such a package: load it again.
+// dir, which is outside the workspace, or asked for it by importPath. SyncSource
+// does not follow changes to such a package: see SyncDependencies.
 func (s *WorkspaceSet) DependsOn(dir, importPath string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -210,7 +210,8 @@ func ImportRemovals(
 				end = c.End()
 			}
 
-			removals = append(removals, removalRange(path, offset(gd.Pos()), offset(end), slices.Concat(changes, removals))...)
+			from, to := joined(content, offset(gd.Pos()), offset(end), removals)
+			removals = append(removals, removalRange(path, from, to, slices.Concat(changes, removals))...)
 
 			continue
 		}
@@ -232,11 +233,31 @@ func ImportRemovals(
 				start = nl
 			}
 
-			removals = append(removals, removalRange(path, start, offset(end), slices.Concat(changes, removals))...)
+			from, to := joined(content, start, offset(end), removals)
+			removals = append(removals, removalRange(path, from, to, slices.Concat(changes, removals))...)
 		}
 	}
 
 	return removals
+}
+
+// joined widens [a, b) by the semicolon that joins it to what follows on its
+// line, or else to what comes before, unless one of removals has taken that.
+func joined(content []byte, a, b int, removals []types.Change) (int, int) {
+	rest := bytes.TrimLeft(content[b:], " \t")
+	if after, ok := bytes.CutPrefix(rest, []byte(";")); ok {
+		return a, len(content) - len(bytes.TrimLeft(after, " \t"))
+	}
+
+	before := bytes.TrimRight(content[:a], " \t")
+	at := len(before) - 1
+
+	taken := slices.ContainsFunc(removals, func(c types.Change) bool { return c.Start <= at && at < c.End })
+	if bytes.HasSuffix(before, []byte(";")) && !taken {
+		return at, b
+	}
+
+	return a, b
 }
 
 // insertedInside reports whether a change of file inserts strictly inside [a, b).

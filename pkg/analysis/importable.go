@@ -92,6 +92,9 @@ type ImportScope struct {
 	self   string // import path of the directory, "" without a go.mod
 	goLine string // the Go version of its go.mod, as "go1.22", or ""
 	roots  []moduleRoot
+	// borrowed are the modules that only others of the go.work require: what the
+	// module imports of them builds, but taking more would change its go.mod.
+	borrowed []moduleRoot
 
 	missing ImportRank                         // the preferred of the requirements not downloaded
 	listed  map[string]map[string][]Importable // as PackageIndex.listings, for what can change
@@ -198,7 +201,28 @@ func (s *ImportScope) addModules(mod string) error {
 		s.roots = append(s.roots, root)
 	}
 
+	for path, release := range selected {
+		if !slices.ContainsFunc(s.roots, func(root moduleRoot) bool { return root.path == path }) {
+			s.borrow(replaced, module.Version{Path: path, Version: release})
+		}
+	}
+
 	return nil
+}
+
+// borrow adds m, which another module requires, to those read but not listed.
+func (s *ImportScope) borrow(replaced map[module.Version]moduleRoot, m module.Version) {
+	root, ok := replaced[m]
+	if !ok {
+		root, ok = replaced[module.Version{Path: m.Path}]
+	}
+
+	if !ok {
+		root = s.cached(m)
+	}
+
+	root.path = m.Path
+	s.borrowed = append(s.borrowed, root)
 }
 
 func (s *ImportScope) addWork(work, own string, replaced map[module.Version]moduleRoot, selected map[string]string) error {
@@ -297,7 +321,7 @@ func (s *ImportScope) dirOf(importPath string) string {
 
 	rest := ""
 
-	for i, root := range s.roots {
+	for _, root := range slices.Concat(s.roots, s.borrowed) {
 		after, ok := strings.CutPrefix(importPath, root.path)
 		standard := root.path == ""
 		below := ok && (after == "" || after[0] == '/')
@@ -308,7 +332,7 @@ func (s *ImportScope) dirOf(importPath string) string {
 		}
 
 		if below && (best == nil || len(root.path) > len(best.path)) {
-			best, rest = &s.roots[i], after
+			best, rest = &root, after
 		}
 	}
 

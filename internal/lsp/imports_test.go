@@ -123,6 +123,34 @@ func TestServe_OrganizeImportsAddsAndRemoves(t *testing.T) {
 			text: "package a\n\nimport (\n)\n\nfunc f() { fmt.Println() }\n",
 			want: "package a\n\nimport (\n\t\"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
 		},
+		"removes the second of a line": {
+			text: "package a\n\nimport \"fmt\"; import \"os\"\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+		},
+		"removes the first of a line": {
+			text: "package a\n\nimport \"os\"; import \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+		},
+		"removes both of a line": {
+			text: "package a\n\nimport \"os\"; import \"fmt\" // gone\n\nfunc f() {}\n",
+			want: "package a\n\n\n\nfunc f() {}\n",
+		},
+		"removes one on the line of the package": {
+			text: "package a; import \"os\"\n\nfunc f() {}\n",
+			want: "package a\n\nfunc f() {}\n",
+		},
+		"removes one before other code": {
+			text: "package a\n\nimport \"os\"; func f() {}\n",
+			want: "package a\n\nfunc f() {}\n",
+		},
+		"removes the second of a line, not formatted": {
+			text: "package a\n\nimport \"fmt\"; import \"os\"\n\nvar  x = fmt.Sprint\n",
+			want: "package a\n\nimport \"fmt\"\n\nvar  x = fmt.Sprint\n",
+		},
+		"removes one of a line in a block": {
+			text: "package a\n\nimport (\n\t\"os\"; \"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport (\"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
+		},
 		"removes the last one": {
 			text: "package a\n\nimport \"os\" // gone\n\nfunc f() {}\n",
 			want: "package a\n\nfunc f() {}\n",
@@ -357,6 +385,42 @@ func TestServe_OrganizeImportsReadsTheVersionThatGoWorkSelects(t *testing.T) {
 	}
 }
 
+func TestServe_OrganizeImportsAddsWhatOnlyAnotherModuleRequires(t *testing.T) {
+	modcache := writeTree(t, map[string]string{
+		"example.com/dep@v1.0.0/go.mod":   "module example.com/dep\n\ngo 1.22\n",
+		"example.com/dep@v1.0.0/pkg/p.go": "package pkg\n\nfunc F() {}\n",
+	})
+	t.Setenv("GOMODCACHE", modcache)
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.work":  "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod": "module example.com/a\n\ngo 1.22\n",
+		"a/a.go":   "package a\n",
+		"a/x.go":   "package a\n",
+		"b/go.mod": "module example.com/b\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n",
+		"b/b.go":   "package b\n",
+	})
+	path := filepath.Join(root, "a", "a.go")
+	text := "package a\n\nfunc f() { pkg.F() }\n"
+
+	c := connect(t)
+	c.start(t, root)
+	open(t, c, path, text)
+
+	// Nothing of the module imports it: taking it would need a change of go.mod.
+	if got := organizedText(t, c, path, text); got != text {
+		t.Errorf("without a file that imports it: got %q", got)
+	}
+
+	open(t, c, filepath.Join(root, "a", "x.go"), "package a\n\nimport \"example.com/dep/pkg\"\n\nvar _ = pkg.F\n")
+
+	want := "package a\n\nimport \"example.com/dep/pkg\"\n\nfunc f() { pkg.F() }\n"
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
 func TestServe_OrganizeImportsReadsWhatIsVendored(t *testing.T) {
 	t.Setenv("GOMODCACHE", t.TempDir())
 	t.Setenv("GOWORK", "")
@@ -380,6 +444,81 @@ func TestServe_OrganizeImportsReadsWhatIsVendored(t *testing.T) {
 	}
 }
 
+func TestServe_OrganizeImportsKeepsWindowsLineEnds(t *testing.T) {
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.mod":     "module example.com/a\n\ngo 1.22\n",
+		"a.go":       "package a\n",
+		"gen/gen.go": "package gen\n\nfunc F() {}\n",
+	})
+	path := filepath.Join(root, "a.go")
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	text := crlf("package a\n\nimport \"os\"\n\nfunc f() { fmt.Println(os.Args); gen.F() }\n")
+
+	c := connect(t)
+	c.start(t, root)
+	open(t, c, path, text)
+
+	want := crlf("package a\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/a/gen\"\n)\n\nfunc f() { fmt.Println(os.Args); gen.F() }\n")
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+
+	// The import a completion brings ends its lines the same way.
+	r := c.ask(t, "textDocument/completion", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)}, "position": position{Line: 4, Character: len("func f() { fmt.Println(os.Args); gen.F")},
+	})
+
+	var list completed
+
+	err := json.Unmarshal(r.Result, &list)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(list.Items) == 0 || len(list.Items[0].Additional) != 1 || list.Items[0].Additional[0].NewText != crlf("\nimport \"example.com/a/gen\"") {
+		t.Errorf("got %s, want an import with CRLF", r.Result)
+	}
+}
+
+func TestServe_OrganizeImportsNamesTheVersionItEdits(t *testing.T) {
+	root, path := writeModule(t, "package a\n")
+	c := connect(t)
+
+	r := c.ask(t, "initialize", map[string]any{
+		"rootUri":      uriOf(root),
+		"capabilities": map[string]any{"workspace": map[string]any{"workspaceEdit": map[string]any{"documentChanges": true}}},
+	})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	open(t, c, path, "package a\n\nimport \"os\"\n")
+
+	r = c.ask(t, "textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"range":        span{},
+		"context":      map[string]any{"diagnostics": []any{}, "only": []string{organizeImports}},
+	})
+
+	var actions []codeAction
+
+	err := json.Unmarshal(r.Result, &actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(actions) != 1 || len(actions[0].Edit.DocumentChanges) != 1 || actions[0].Edit.Changes != nil {
+		t.Fatalf("got %s, want one edit of a document", r.Result)
+	}
+
+	version := actions[0].Edit.DocumentChanges[0].TextDocument.Version
+	if version == nil || *version != 1 {
+		t.Errorf("got %s, want version 1", r.Result)
+	}
+}
+
 func TestServe_RangeFormattingChangesOnlyTheLinesSelected(t *testing.T) {
 	text := "package a\n\nvar  x=1\nvar  y=2\n\n// \U0001F600\nfunc f[T any]( v T ) {}\n"
 
@@ -396,6 +535,9 @@ func TestServe_RangeFormattingChangesOnlyTheLinesSelected(t *testing.T) {
 		"imports that move": {
 			"package a\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n", position{3, 0}, position{3, 2},
 			"package a\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n",
+		},
+		"windows newlines": {
+			"package a\r\n\r\nvar  x=1\r\nvar  y=2\r\n", position{3, 0}, position{3, 5}, "package a\r\n\r\nvar  x=1\r\nvar y = 2\r\n",
 		},
 		"syntax error": {"package a\n\nvar  x=(\n", position{2, 0}, position{2, 3}, "package a\n\nvar  x=(\n"},
 	} {
