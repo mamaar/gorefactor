@@ -676,3 +676,22 @@ func TestServe_LeavingStopsGoCommandsAndRemovesTheirCopies(t *testing.T) {
 		t.Errorf("left behind: %v %v", left, err)
 	}
 }
+
+// Some editors show the first line of a failure only.
+func TestServe_AFailedTidyStartsWithItsReason(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": "package a\n\nimport _ \"example.com/nowhere\"\n"})
+	c := moduleEditor(t, root)
+
+	_, r := c.run(t, pick(t, c.actionsAt(t, filepath.Join(root, "go.mod"), span{}), "Run go mod tidy"))
+	if r.Error == nil {
+		t.Fatal("tidy did not fail")
+	}
+
+	first, _, _ := strings.Cut(r.Error.Message, "\n")
+	if strings.Contains(first, "finding module") || strings.Contains(first, "downloading") || !strings.Contains(first, "example.com/nowhere") {
+		t.Errorf("message starts %q", first)
+	}
+}

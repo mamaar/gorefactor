@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -75,7 +76,7 @@ func (c *goCopy) run(ctx context.Context, verb []string, args ...string) ([]byte
 
 	_, exited := errors.AsType[*exec.ExitError](err)
 	if exited {
-		return nil, &goFailure{said: strings.TrimSpace(stderr.String())}
+		return nil, &goFailure{said: reason(stderr.String())}
 	}
 
 	if err != nil {
@@ -84,6 +85,21 @@ func (c *goCopy) run(ctx context.Context, verb []string, args ...string) ([]byte
 
 	return stdout.Bytes(), nil
 }
+
+// reason is what a failed go command said without the progress before it, as
+// some editors show the first line only.
+func reason(said string) string {
+	lines := strings.Split(strings.TrimSpace(said), "\n")
+
+	for len(lines) > 1 && progress.MatchString(lines[0]) {
+		lines = lines[1:]
+	}
+
+	// The first line may end where the reason starts, on indented lines.
+	return strings.ReplaceAll(strings.Join(lines, "\n"), "\n\t", " ")
+}
+
+var progress = regexp.MustCompile(`^go: (downloading|finding module for package|found|added|upgraded|removed) `)
 
 // goFailure is a go command that ran and failed.
 type goFailure struct{ said string }
