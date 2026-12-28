@@ -315,6 +315,9 @@ type Change struct {
 	// KeepImports leaves the imports of the file in the order the plan gives
 	// them, instead of grouping them the usual way.
 	KeepImports bool
+	// InGenerated marks an edit a rename makes in a generated file, whose own
+	// declaration is hand-written. Such a file is otherwise never edited.
+	InGenerated bool
 	// Mode is the permission bits a newly created file gets; zero means 0644.
 	// A file that already exists keeps its own mode.
 	Mode os.FileMode

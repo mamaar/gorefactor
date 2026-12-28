@@ -1056,8 +1056,12 @@ func (op *RenameSymbolOperation) planSymbols(ws *types.Workspace, resolver *anal
 		Reversible:    true,
 	}
 
+	declared := make([]string, 0, len(targetSymbols))
+
 	// Process each symbol
 	for _, symbol := range targetSymbols {
+		declared = append(declared, symbol.File)
+
 		// Find all references to this symbol
 		references := resolver.FindReferences(symbol)
 
@@ -1084,6 +1088,11 @@ func (op *RenameSymbolOperation) planSymbols(ws *types.Workspace, resolver *anal
 				plan.AffectedFiles = append(plan.AffectedFiles, ref.File)
 			}
 		}
+	}
+
+	err := allowGeneratedUses(ws, op.Request.SymbolName, declared, plan.Changes)
+	if err != nil {
+		return nil, err
 	}
 
 	return plan, nil
@@ -1235,6 +1244,11 @@ func (op *RenamePackageOperation) Execute(ws *types.Workspace) (*types.Refactori
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate import updates: %w", err)
 		}
+	}
+
+	err = allowGeneratedUses(ws, oldName, nil, plan.Changes)
+	if err != nil {
+		return nil, err
 	}
 
 	return markRelocation(plan), nil
@@ -2298,7 +2312,11 @@ func (op *RenameMethodOperation) Execute(ws *types.Workspace) (*types.Refactorin
 	var changes []types.Change
 	var affectedFiles []string
 
+	declared := make([]string, 0, len(members))
+
 	for _, member := range members {
+		declared = append(declared, member.File)
+
 		definition, err := op.generateMethodDefinitionChange(ws, member, member)
 		if err != nil {
 			return nil, err
@@ -2323,6 +2341,11 @@ func (op *RenameMethodOperation) Execute(ws *types.Workspace) (*types.Refactorin
 			})
 			affectedFiles = append(affectedFiles, ref.File)
 		}
+	}
+
+	err = allowGeneratedUses(ws, op.Request.MethodName, declared, changes)
+	if err != nil {
+		return nil, err
 	}
 
 	return &types.RefactoringPlan{

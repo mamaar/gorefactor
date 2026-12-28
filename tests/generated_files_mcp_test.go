@@ -60,56 +60,52 @@ func UseOld() int { return Old() }
 	})
 }
 
-func TestGeneratedFile_RenameDryRunReportsBlockingIssue(t *testing.T) {
-	dir := renameWorkspace(t)
-	before := readTree(t, dir)
+func TestGeneratedFile_RenameRewritesUsesAndListsTheFiles(t *testing.T) {
+	for _, dryRun := range []bool{true, false} {
+		dir := renameWorkspace(t)
 
-	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
-	defer sess.Close()
+		sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
 
-	res := callTool(t, sess, "rename_symbol", map[string]any{
-		"symbol": "Old", "new_name": "New", "package": "lib", "dry_run": true,
-	})
+		res := callTool(t, sess, "rename_symbol", map[string]any{
+			"symbol": "Old", "new_name": "New", "package": "lib", "dry_run": dryRun,
+		})
 
-	out := decodePlanResult(t, res)
-	if out.Success {
-		t.Errorf("success = true, want false")
-	}
+		out := decodePlanResult(t, res)
+		if !out.Success || len(out.GeneratedFiles) != 1 || !strings.HasSuffix(out.GeneratedFiles[0], "lib_gen.go") {
+			t.Errorf("dry run %v: result = %+v, want success naming lib_gen.go", dryRun, out)
+		}
 
-	if !strings.Contains(out.BlockingIssue, "lib_gen.go") {
-		t.Errorf("blocking_issue = %q, want it to name lib_gen.go", out.BlockingIssue)
-	}
+		got := readTree(t, dir)["lib/lib_gen.go"]
+		if strings.Contains(got, "New()") == dryRun {
+			t.Errorf("dry run %v: lib_gen.go:\n%s", dryRun, got)
+		}
 
-	if len(out.Diffs) == 0 {
-		t.Errorf("diffs are empty, want the planned changes")
-	}
-
-	after := readTree(t, dir)
-	if !equalTrees(before, after) {
-		t.Errorf("dry run modified the workspace")
+		sess.Close()
 	}
 }
 
-func TestGeneratedFile_RenameApplyRefusedAndWritesNothing(t *testing.T) {
-	dir := renameWorkspace(t)
+func TestGeneratedFile_RenameOfAGeneratedDeclarationRefused(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"go.mod":         genModule,
+		"lib/lib.go":     "package lib\n\ntype Runner interface{ Run() }\n\nfunc Use(r Runner) { r.Run() }\n",
+		"lib/lib_gen.go": genHeader + "package lib\n\ntype mock struct{}\n\nfunc (mock) Run() {}\n\nfunc Made() { Use(mock{}) }\n",
+	})
 	before := readTree(t, dir)
 
 	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
 	defer sess.Close()
 
-	res := callTool(t, sess, "rename_symbol", map[string]any{
-		"symbol": "Old", "new_name": "New", "package": "lib",
-	})
-	if !res.IsError {
-		t.Fatalf("expected an error result, got: %s", errText(res))
+	for tool, args := range map[string]map[string]any{
+		"rename_symbol": {"symbol": "Made", "new_name": "Built", "package": "lib"},
+		"rename_method": {"type_name": "Runner", "method_name": "Run", "new_method_name": "Go"},
+	} {
+		res := callTool(t, sess, tool, args)
+		if !res.IsError || !strings.Contains(errText(res), "lib_gen.go") {
+			t.Errorf("%s: %s, want a refusal naming lib_gen.go", tool, errText(res))
+		}
 	}
 
-	if !strings.Contains(errText(res), "lib_gen.go") {
-		t.Errorf("error = %q, want it to name lib_gen.go", errText(res))
-	}
-
-	after := readTree(t, dir)
-	if !equalTrees(before, after) {
+	if !equalTrees(before, readTree(t, dir)) {
 		t.Errorf("workspace changed after a refused rename")
 	}
 }

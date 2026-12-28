@@ -38,6 +38,10 @@ type PlanResult struct {
 	// the erroring code may be missing from the plan.
 	TypeErrors []TypeErrorInfo `json:"type_errors,omitempty"`
 
+	// GeneratedFiles lists the generated files a rename edits. Their generator's
+	// input needs the same change.
+	GeneratedFiles []string `json:"generated_files,omitempty"`
+
 	// DryRun is true when the plan was previewed rather than applied. Nothing
 	// was written to disk and ModifiedFiles is empty.
 	DryRun bool `json:"dry_run,omitempty"`
@@ -172,6 +176,7 @@ func previewPlan(state *MCPServer, plan *types.RefactoringPlan, desc string) *Pl
 		BuildConfigs:  planBuildConfigs(plan),
 		Diffs:         buildDiffs(plan.Changes),
 	}
+	res.GeneratedFiles = refactor.EditedGeneratedFiles(plan.Changes)
 	res.UncoveredFiles = planUncoveredFiles(state, plan)
 	res.TypeErrors = planTypeErrors(plan)
 
@@ -229,6 +234,7 @@ func executePlan(state *MCPServer, plan *types.RefactoringPlan, desc string, dry
 		AffectedFiles:  plan.AffectedFiles,
 		ChangeCount:    len(plan.Changes),
 		ModifiedFiles:  plan.AffectedFiles,
+		GeneratedFiles: refactor.EditedGeneratedFiles(plan.Changes),
 		Success:        true,
 		SkippedSites:   plan.SkippedSites,
 		Warnings:       plan.Warnings,

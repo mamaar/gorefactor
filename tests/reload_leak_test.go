@@ -121,7 +121,7 @@ func TestLoadWorkspace_FailedLoadKeepsTheWatcherWithoutLeaking(t *testing.T) {
 	}
 
 	for range reloadCount {
-		_, err = s.LoadWorkspace(dir+"/does-not-exist")
+		_, err = s.LoadWorkspace(dir + "/does-not-exist")
 		if err == nil {
 			t.Fatal("expected load of a missing path to fail")
 		}

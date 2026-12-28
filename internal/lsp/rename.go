@@ -267,7 +267,7 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 
 	snap.Release()
 
-	files, err := s.plan(ctx, req)
+	files, generated, err := s.plan(ctx, req)
 
 	// A change on disk that nothing has told of yet: both workspaces take it in.
 	stale, ok := errors.AsType[staleError](err)
@@ -286,6 +286,8 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 	case err != nil:
 		return nil, err
 	}
+
+	s.warnOfGenerated(req.root, generated)
 
 	return s.workspaceEditOf(files, versions), nil
 }
@@ -422,8 +424,32 @@ func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) 
 	return nil
 }
 
-// plan returns the edits of req, per file.
-func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, error) {
+// warnOfGenerated tells the user which generated files a rename changes.
+func (s *server) warnOfGenerated(root string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+
+	names := make([]string, len(paths))
+	for i, path := range paths {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			rel = path
+		}
+
+		names[i] = rel
+	}
+
+	const warning = 2 // MessageType
+
+	s.notify("window/showMessage", map[string]any{
+		"type":    warning,
+		"message": "The rename changes generated files, whose source needs the same change: " + strings.Join(names, ", "),
+	})
+}
+
+// plan returns the edits of req, per file, and the generated files among them.
+func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, []string, error) {
 	r := s.refactorer
 
 	r.mu.Lock()
@@ -431,14 +457,14 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, erro
 
 	err := ctx.Err()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	r.sync(req.open)
 
 	engine, err := r.engine(req.dirs, s.nav.Loading)
 	if err != nil {
-		return nil, refused(err)
+		return nil, nil, refused(err)
 	}
 
 	set := engine.WorkspaceSet()
@@ -446,38 +472,31 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, erro
 	if req.target.Kind != navigation.LocalName {
 		err := checkSyntaxErrors(set, req)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	plan, err := planRename(engine, req)
 	if err != nil {
-		return nil, refused(err)
+		return nil, nil, refused(err)
 	}
 
 	files, err := editsOf(set, plan)
 	if err != nil {
-		return nil, err
-	}
-
-	for _, f := range files {
-		if refactor.IsGeneratedSource(f.path, f.content) {
-			return nil, refused(fmt.Errorf("cannot rename %s: the generated file %s would change", req.target.Name, f.path))
-		}
-
+		return nil, nil, err
 	}
 
 	err = outdated(set, req, files)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	err = checkComplete(set, req, plan, files)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return files, checkStillExported(req, files)
+	return files, refactor.EditedGeneratedFiles(plan.Changes), checkStillExported(req, files)
 }
 
 // planRename picks the planner for what req renames.

@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,7 +32,7 @@ func GeneratedFileEdits(changes []refactorTypes.Change) error {
 	var offending []string
 
 	for _, change := range changes {
-		if change.Relocation || seen[change.File] || filepath.Ext(change.File) != ".go" {
+		if change.Relocation || change.InGenerated || seen[change.File] || filepath.Ext(change.File) != ".go" {
 			continue
 		}
 
@@ -59,6 +60,44 @@ func GeneratedFileEdits(changes []refactorTypes.Change) error {
 			strings.Join(offending, ", ")),
 		File: offending[0],
 	}
+}
+
+// allowGeneratedUses marks the changes of a rename that fall in generated
+// files, as gopls makes them. It refuses one whose declarations, in the files of
+// declared, include a generated one, as the generator would write it back.
+func allowGeneratedUses(ws *refactorTypes.Workspace, name string, declared []string, changes []refactorTypes.Change) error {
+	for _, path := range declared {
+		if generatedFile(ws, path) != nil {
+			return &refactorTypes.RefactorError{
+				Type: refactorTypes.InvalidOperation,
+				Message: fmt.Sprintf("cannot rename %s: it is declared in the generated file %s; change the generator's input and regenerate",
+					name, rootRelative(ws, path)),
+				File: path,
+			}
+		}
+	}
+
+	for i := range changes {
+		changes[i].InGenerated = generatedFile(ws, changes[i].File) != nil
+	}
+
+	return nil
+}
+
+// EditedGeneratedFiles returns the files of the changes that a rename makes in
+// generated files.
+func EditedGeneratedFiles(changes []refactorTypes.Change) []string {
+	var files []string
+
+	for _, c := range changes {
+		if c.InGenerated {
+			files = append(files, c.File)
+		}
+	}
+
+	slices.Sort(files)
+
+	return slices.Compact(files)
 }
 
 // generatedFile returns the file at path when the workspace loaded it as generated.

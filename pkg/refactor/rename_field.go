@@ -309,6 +309,16 @@ func (op *RenameFieldOperation) Execute(ws *types.Workspace) (*types.Refactoring
 	// A file of a package and of its test build is met twice.
 	changes = slices.CompactFunc(changes, func(a, b types.Change) bool { return a.File == b.File && a.Start == b.Start })
 
+	declaredIn := make([]string, len(linked))
+	for i, f := range linked {
+		declaredIn[i] = ws.FileSet.Position(f.Pos()).Filename
+	}
+
+	err = allowGeneratedUses(ws, op.label(), declaredIn, changes)
+	if err != nil {
+		return nil, err
+	}
+
 	var affectedFiles []string
 
 	for _, c := range changes {

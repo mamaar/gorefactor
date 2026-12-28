@@ -144,24 +144,28 @@ on disk without notice, is answered with `ContentModified`.
 `textDocument/rename` and `prepareRename` rename local names, package-level names, methods, fields of any struct
 type, and packages at their package clause. A rename covers every module of the workspace that uses the name, in one
 answer: the modules of a `go.work`, opened or not, and those a `replace` directive joins. Other modules are left alone.
-Edits are for the text of open documents, saved or not, and name
-their versions for a client that takes `documentChanges`. The server writes no file, and answers `ContentModified` when
-anything changes while it plans.
+Edits are for the text of open documents, saved or not, and name their versions for a client that takes
+`documentChanges`. The server writes no file, and answers `ContentModified` when anything changes while it plans.
 
 - They are planned as the MCP rename tools plan them, on a second workspace that the first rename of the modules
   loads, which on this repository takes about 1 s and 800 MB of memory; later ones take under 1 s.
 - Struct types that are identical are one type to Go: where values pass between two of them (assigned, passed,
   returned, converted, compared, or put in an interface and asserted back), the field is renamed in both. It is refused
   when one of them is outside the workspace.
-- Refused: builtins, `init`, a command's `main`, what the standard library and dependencies declare, generated files,
-  keywords and `_` as a new name, names that would be taken, shadowed or captured, unexporting a name another package
-  uses, and methods that an unnamed or outside interface may need.
+- Refused: builtins, `init`, a command's `main`, what the standard library and dependencies declare, what a generated
+  file declares, keywords and `_` as a new name, names that would be taken, shadowed or captured, unexporting a name
+  another package uses, methods that an unnamed or outside interface may need, and methods of interfaces declared
+  inside a function.
+- Uses in generated files are renamed too. A `window/showMessage` warning then names those files, as the input of their
+  generator needs the same change.
 - A name is taken when the package or a file of it declares or imports it, a dot-importing package has it, or a type
   that has or embeds the renamed field or method has it too. `init` names no package-level declaration, and no package
   is renamed to `main`, `init` or a `_test` name. A method stays when a type from outside the workspace is used through
   an interface that would change with it.
-- A rename that would leave a use as it is is refused: one in a test file that does not type-check, or one a file with a
-  syntax error may hold. So is one when a module that may use the name cannot be loaded.
+- A rename that would leave a use as it is is refused: one in a test file that does not type-check, one a file with a
+  syntax error may hold, or one in a file that no build includes, as a `//go:build ignore` program that imports the
+  package. A local name is renamed in a test file that does not type-check. Nothing is renamed when a module that may use the
+  name cannot be loaded.
 - Renaming a package changes its package clauses and the qualified uses, but not the directory or the import paths.
   Comments are not changed, and renaming a receiver changes that method only.
 
@@ -440,7 +444,7 @@ A file watcher keeps the workspace state current as files change on disk.
 
 A plan is written all or nothing. Every file's new content is computed before anything is written, and if a file then fails to write or delete, the files already written are restored and directories created for new files are removed. A moved file that is not Go keeps its bytes and its file mode, including when it is restored.
 
-GoRefactor does not edit a file that carries the Go generated-code header (`// Code generated ... DO NOT EDIT.` before the package clause). An operation whose plan edits one is refused before anything is written, the allow-breaking setting cannot override it, and `dry_run` returns `success: false` with a `blocking_issue` naming the files, diffs still shown. Change the generator's input and regenerate. `move_package`, `move_dir`, `move_packages` and `rename_package` still relocate generated files and rewrite their package clause and import paths, keeping the header. `touch` and `run_go_fix` skip generated files and report them as `skipped` with a reason. The analyzers report nothing in generated files, so the `fix_*` tools work on the rest and list those files in `generated_files`, and `lint` counts them in `generated_files_skipped`.
+GoRefactor does not edit a file that carries the Go generated-code header (`// Code generated ... DO NOT EDIT.` before the package clause), except that `rename_symbol`, `rename_method`, `rename_field` and `rename_package` rename the uses of a hand-written declaration there, and list those files in `generated_files`; what a generated file declares they refuse to rename. Another operation whose plan edits one is refused before anything is written, the allow-breaking setting cannot override it, and `dry_run` returns `success: false` with a `blocking_issue` naming the files, diffs still shown. Change the generator's input and regenerate. `move_package`, `move_dir`, `move_packages` and `rename_package` still relocate generated files and rewrite their package clause and import paths, keeping the header. `touch` and `run_go_fix` skip generated files and report them as `skipped` with a reason. The analyzers report nothing in generated files, so the `fix_*` tools work on the rest and list those files in `generated_files`, and `lint` counts them in `generated_files_skipped`.
 
 `fix_early_returns` covers three shapes that `fix_deep_if_else_chains` does not, since that one only fires when an `else` is present and nesting already exceeds a depth threshold. `guard_clause` is `if cond { body }` as the last statement of a function, rewritten to `if !cond { return }` followed by the body. `loop_continue` is the same shape as the last statement of a `for` or `range` body, rewritten with `continue`. `else_after_return` is `if cond { …; return } else { body }`, rewritten by dropping the `else` and dedenting its body. A single call rewrites control flow across every matching function in the workspace at once, so preview it with `dry_run` before applying.
 
