@@ -375,16 +375,26 @@ func randomSites(t *testing.T, root string) map[string][]site {
 				}
 			case *ast.CompositeLit:
 				add("refactor.rewrite.fillStruct", n.Lbrace+1, n.Lbrace+1)
+				add("refactor.rewrite.splitLines", n.Lbrace+1, n.Lbrace+1)
+				add("refactor.rewrite.joinLines", n.Lbrace+1, n.Lbrace+1)
+			case *ast.IfStmt:
+				add("refactor.rewrite.invertIf", n.Pos(), n.Pos())
 			case *ast.SwitchStmt:
 				add("refactor.rewrite.fillSwitch", n.Body.Lbrace, n.Body.Lbrace)
 			case *ast.TypeSwitchStmt:
 				add("refactor.rewrite.fillSwitch", n.Body.Lbrace, n.Body.Lbrace)
 			case *ast.BasicLit:
 				add("refactor.extract.constant", n.Pos(), n.Pos())
+
+				if n.Kind == token.STRING {
+					add("refactor.rewrite.changeQuote", n.Pos(), n.End())
+				}
 			case *ast.BinaryExpr:
 				add("refactor.extract.variable", n.Pos(), n.End())
 			case *ast.CallExpr:
 				add("refactor.extract.variable", n.Pos(), n.End())
+				add("refactor.rewrite.splitLines", n.Lparen+1, n.Lparen+1)
+				add("refactor.rewrite.joinLines", n.Lparen+1, n.Lparen+1)
 
 				switch fun := n.Fun.(type) {
 				case *ast.Ident:
@@ -398,6 +408,8 @@ func randomSites(t *testing.T, root string) map[string][]site {
 				}
 			case *ast.FuncDecl:
 				add(sourceAddTest, n.Name.Pos(), n.Name.Pos())
+				add("refactor.rewrite.splitLines", n.Type.Params.Opening+1, n.Type.Params.Opening+1)
+				add("refactor.rewrite.joinLines", n.Type.Params.Opening+1, n.Type.Params.Opening+1)
 
 				var names []*ast.Ident
 				for _, f := range n.Type.Params.List {

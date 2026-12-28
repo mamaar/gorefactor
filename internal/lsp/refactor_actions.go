@@ -47,6 +47,10 @@ var refactorings = []refactorAction{
 	{refactorRewrite + ".fillSwitch", fillSwitch},
 	{refactorRewrite + ".addTags", structTags(true, "Add json tags")},
 	{refactorRewrite + ".removeTags", structTags(false, "Remove struct tags")},
+	{refactorRewrite + ".invertIf", invertIf},
+	{refactorRewrite + ".splitLines", rewriter("Split lines", refactor.SplitLinesChanges)},
+	{refactorRewrite + ".joinLines", rewriter("Join lines", refactor.JoinLinesChanges)},
+	{refactorRewrite + ".changeQuote", rewriter("Change string quotes", refactor.ChangeQuoteChanges)},
 	{sourceAddTest, addTest},
 }
 

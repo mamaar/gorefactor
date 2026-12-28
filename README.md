@@ -195,8 +195,12 @@ needs, except a test file that is new.
 | `quickfix.stubMethods` | the error "does not implement ... (missing method ...)" | the missing methods after the type's, panicking, with the receiver name the type has. For `var _ I = (*T)(nil)` too, which is how to ask for an interface by name |
 | `quickfix.declare` | an undefined name | a function or method where it is called, else a struct field or a variable, typed by what the code around asks |
 | `refactor.rewrite.fillStruct` | a literal with fields left out | each missing field: the variable in scope of that name and type, else the zero value |
-| `refactor.rewrite.fillSwitch` | a `switch`, outside its cases | a case for each constant of the type, or each type of the workspace that implements the interface, before `default` |
+| `refactor.rewrite.fillSwitch` | a `switch` without a `default`, outside its cases | a case for each constant of the type, or each type of the workspace that implements the interface |
 | `refactor.rewrite.addTags`, `.removeTags` | a struct's name (all fields) or selected fields | `json` tags in snake case; or no tags |
+| `refactor.rewrite.invertIf` | an `if` with an `else` block, not `else if`, outside its condition | the negated condition, with `==` and `!=` turned around, and with `<` and the other ordering operators turned around for integers and strings only, as NaN is unordered; `&&` and `||` by De Morgan, the order of evaluation kept. The blocks swap. Refused where a comment lies in the condition |
+| `refactor.rewrite.splitLines` | the arguments of a call, the parameters or results of a function, or the elements of a literal, on one line with two or more | each one on a line of its own, with a trailing comma |
+| `refactor.rewrite.joinLines` | the same lists, laid out over lines | all of them on one line. Refused where a comment lies in the list |
+| `refactor.rewrite.changeQuote` | a string literal, not an import path | backquotes, or quotes for a raw one; a string that a raw literal cannot hold (a backquote, a carriage return, NUL, a byte order mark, not UTF-8) stays as it is |
 | `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files |
 
 The MCP tool `implement_interface` does what `quickfix.stubMethods` does, for a named type and interface, generic ones

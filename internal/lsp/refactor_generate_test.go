@@ -257,6 +257,83 @@ var generateCases = []generateCase{
 		},
 		want: []string{"package a\n", "func Test_twice(t *testing.T) {", "got := twice(tt.n)"},
 	},
+	{
+		name: "invert an if with an else, its comparisons and and", kind: "refactor.rewrite.invertIf", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f(n int, s string) int {\n\tif |n < 1 && s != \"\" {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
+		},
+		want: []string{"if n >= 1 || s == \"\" {\n\t\treturn 2\n\t} else {\n\t\treturn 1\n\t}"},
+	},
+	{
+		name: "invert keeps < on floats, as NaN is not ordered", kind: "refactor.rewrite.invertIf", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f(x float64) int {\n\tif |x < 1.5 {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
+		},
+		want: []string{"if !(x < 1.5) {\n\t\treturn 2\n\t} else {\n\t\treturn 1\n\t}"},
+	},
+	{
+		name: "invert a negation, a call and an or", kind: "refactor.rewrite.invertIf", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc ready(n int) bool { return n > 0 }\n\nfunc f(n int, p bool) int {\n\tif |!ready(n) || p && n == 2 {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
+		},
+		want: []string{"if ready(n) && (!p || n != 2) {"},
+	},
+	{
+		name: "split the arguments of a call onto lines", kind: "refactor.rewrite.splitLines", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc g(x, y, z int) int { return x }\n\nfunc f(a, b, c int) int {\n\treturn g(|a, b, c)\n}\n",
+		},
+		want: []string{"return g(\n\t\ta,\n\t\tb,\n\t\tc,\n\t)"},
+	},
+	{
+		name: "split the parameters of a function", kind: "refactor.rewrite.splitLines", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f(|a int, b string) {}\n",
+		},
+		want: []string{"func f(\n\ta int,\n\tb string,\n) {"},
+	},
+	{
+		name: "split the elements of a literal", kind: "refactor.rewrite.splitLines", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nvar _ = []int{|1, 2}\n",
+		},
+		want: []string{"[]int{\n\t1,\n\t2,\n}"},
+	},
+	{
+		name: "join the lines of a call", kind: "refactor.rewrite.joinLines", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc g(x, y int) int { return x }\n\nfunc f(a, b int) int {\n\treturn g(|a,\n\t\tb,\n\t)\n}\n",
+		},
+		want: []string{"return g(a, b)"},
+	},
+	{
+		name: "split a call in a file with CRLF line ends", kind: "refactor.rewrite.splitLines", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\r\n\r\nfunc g(x, y int) int { return x }\r\n\r\nfunc f(a, b int) int {\r\n\treturn g(|a, b)\r\n}\r\n",
+		},
+		want: []string{"return g(\r\n\t\ta,\r\n\t\tb,\r\n\t)"},
+	},
+	{
+		name: "join the elements of a literal", kind: "refactor.rewrite.joinLines", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\ntype T struct{ A, B int }\n\nvar _ = T{\n\t|A: 1,\n\tB: 2,\n}\n",
+		},
+		want: []string{"T{A: 1, B: 2}"},
+	},
+	{
+		name: "change a quoted string to a raw one", kind: "refactor.rewrite.changeQuote", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nvar s = |\"hi\"\n",
+		},
+		want: []string{"var s = `hi`"},
+	},
+	{
+		name: "change a raw string to a quoted one", kind: "refactor.rewrite.changeQuote", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nvar s = |`héllo`\n",
+		},
+		want: []string{"var s = \"héllo\""},
+	},
 }
 
 func TestServe_GeneratesCode(t *testing.T) {
@@ -332,6 +409,10 @@ func TestServe_GeneratingActionsAreOfferedOnlyWhereTheyApply(t *testing.T) {
 		test   = "source.addTest"
 		stub   = "quickfix.stubMethods"
 		decl   = "quickfix.declare"
+		invert = "refactor.rewrite.invertIf"
+		split  = "refactor.rewrite.splitLines"
+		join   = "refactor.rewrite.joinLines"
+		quote  = "refactor.rewrite.changeQuote"
 	)
 
 	table := []struct {
@@ -353,6 +434,24 @@ func TestServe_GeneratingActionsAreOfferedOnlyWhereTheyApply(t *testing.T) {
 		{"a generic function", test, "func F|[E any](E) {}\n", false},
 		{"code that compiles", stub, "type T struct{}\n\nvar _ = |T{}\n", false},
 		{"another method's signature", stub, "type T struct{}\n\nfunc (T) M() {}\n\ntype I interface{ M(int) }\n\nvar _ I = |T{}\n", false},
+		{"an if with an else", invert, "func f(n int) int {\n\tif |n > 1 {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n\treturn 0\n}\n", true},
+		{"an if without an else", invert, "func f(n int) int {\n\tif |n > 1 {\n\t\treturn 1\n\t}\n\treturn 0\n}\n", false},
+		{"an else if", invert, "func f(n int) int {\n\tif |n > 1 {\n\t\treturn 1\n\t} else if n < 0 {\n\t\treturn 2\n\t}\n\treturn 0\n}\n", false},
+		{"a comment in the condition", invert, "func f(n int) int {\n\tif n > /* c */ |1 {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n", false},
+		{"a call on one line", split, "func g(x, y int) {}\n\nfunc f(a, b int) {\n\tg(|a, b)\n}\n", true},
+		{"one argument", split, "func g(x int) {}\n\nfunc f(a int) {\n\tg(|a)\n}\n", false},
+		{"a call over lines to split", split, "func g(x, y int) {}\n\nfunc f(a, b int) {\n\tg(|a,\n\t\tb)\n}\n", false},
+		{"a call with a comment", split, "func g(x, y int) {}\n\nfunc f(a, b int) {\n\tg(|a, /* c */ b)\n}\n", false},
+		{"a call with dots", split, "func g(x ...int) {}\n\nfunc f(a int, b []int) {\n\tg(|a, b...)\n}\n", false},
+		{"a call over lines", join, "func g(x, y int) {}\n\nfunc f(a, b int) {\n\tg(|a,\n\t\tb,\n\t)\n}\n", true},
+		{"a call on one line to join", join, "func g(x, y int) {}\n\nfunc f(a, b int) {\n\tg(|a, b)\n}\n", false},
+		{"a call over lines with a comment", join, "func g(x, y int) {}\n\nfunc f(a, b int) {\n\tg(|a,\n\t\t// c\n\t\tb,\n\t)\n}\n", false},
+		{"a call over lines with dots", join, "func g(x ...int) {}\n\nfunc f(a int, b []int) {\n\tg(|a,\n\t\tb...)\n}\n", false},
+		{"a quoted string", quote, "var _ = |\"x\"\n", true},
+		{"a string with a backquote", quote, "var _ = |\"a`b\"\n", false},
+		{"a string with a carriage return", quote, "var _ = |\"a\\rb\"\n", false},
+		{"a string that is not UTF-8", quote, "var _ = |\"\\xff\"\n", false},
+		{"an import", quote, "import |\"fmt\"\n\nvar _ fmt.Stringer\n", false},
 		{"an undefined type", decl, "var _ |Missing\n", false},
 	}
 
