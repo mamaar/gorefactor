@@ -344,10 +344,12 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 		return nil
 	}
 
-	var edit any = s.editOfFiles(files, versions)
+	changes := s.editOfFiles(files, versions)
+
+	var edit any = changes
 
 	if len(created) > 0 {
-		for _, d := range s.editOfFiles(files, versions).DocumentChanges {
+		for _, d := range changes.DocumentChanges {
 			created = append(created, d)
 		}
 
