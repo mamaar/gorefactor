@@ -3,6 +3,7 @@ package lsp
 import (
 	"encoding/json"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"math/rand/v2"
@@ -340,6 +341,11 @@ func TestRandomStubs(t *testing.T) {
 	for version, v := range sites {
 		if offered == wanted {
 			break
+		}
+
+		// compileErrors says nothing of a file the build leaves out.
+		if built, err := build.Default.MatchFile(filepath.Dir(v.path), filepath.Base(v.path)); err != nil || !built {
+			continue
 		}
 
 		original, err := os.ReadFile(v.path)
