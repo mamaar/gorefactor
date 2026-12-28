@@ -233,6 +233,11 @@ func methodTarget(recv gotypes.Type, t *Target) error {
 		return keeps("cannot rename %s: methods of unnamed interfaces are not supported", t.Name)
 	}
 
+	decl := named.Obj()
+	if decl.Pkg() != nil && decl.Parent() != nil && decl.Parent() != decl.Pkg().Scope() {
+		return keeps("cannot rename %s: it is a method of an interface declared inside a function, which is not supported", t.Name)
+	}
+
 	t.Kind, t.Type = MethodName, named.Origin().Obj().Name()
 
 	return nil

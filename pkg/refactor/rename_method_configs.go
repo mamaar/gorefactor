@@ -225,6 +225,15 @@ func memberSymbol(ws *types.Workspace, f *gotypes.Func) (*types.Symbol, error) {
 		return nil, fmt.Errorf("%s is not a method of a named workspace type", funcLabel(f))
 	}
 
+	decl := named.Obj()
+	if decl.Parent() != nil && decl.Parent() != f.Pkg().Scope() {
+		return nil, &types.RefactorError{
+			Type: types.InvalidOperation,
+			Message: fmt.Sprintf("cannot rename %s: it must change with the method of the interface declared inside a function at %s, "+
+				"which is not supported", f.Name(), relPos(ws, decl.Pos())),
+		}
+	}
+
 	sym := symbolForKey(ws, types.SymbolKey{PkgPath: f.Pkg().Path(), Recv: named.Obj().Name(), Name: f.Name()})
 	if sym == nil || sym.Position != f.Pos() {
 		return nil, &types.RefactorError{

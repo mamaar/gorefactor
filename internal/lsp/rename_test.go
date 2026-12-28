@@ -639,3 +639,15 @@ func TestServe_RenameALocalInATestFileThatDoesNotTypeCheck(t *testing.T) {
 	got := renamed(t, renameAt(t, c, cursor(t, path, texts["a_test.go"], "\tlo"), "value"), root, texts)
 	wantTexts(t, got, replaced(texts, "loc", "value", "a_test.go"))
 }
+
+func TestServe_RenameRefusesAnInterfaceDeclaredInAFunction(t *testing.T) {
+	texts := map[string]string{"a.go": "package a\n\ntype T struct{}\n\nfunc (T) Is() bool { return true }\n\n" +
+		"func f() {\n\ttype is interface{ Is() bool }\n\tvar v is = T{}\n\t_ = v.Is()\n}\n"}
+	c, root := renaming(t, texts, false)
+	a := filepath.Join(root, "a.go")
+
+	where := cursor(t, a, texts["a.go"], "interface{ I")
+	refusal(t, c.ask(t, "textDocument/prepareRename", where), "interface declared inside a function")
+	refusal(t, renameAt(t, c, where, "Has"), "interface declared inside a function")
+	refusal(t, renameAt(t, c, cursor(t, a, texts["a.go"], "(T) I"), "Has"), "the interface declared inside a function at a.go:8")
+}
