@@ -10,6 +10,9 @@ import (
 type opened struct {
 	kind token.Token
 	ifs  bool // the brace of an if's block
+
+	after  token.Token // what comes before it
+	commas int         // directly inside it, so far
 }
 
 // lexAt reads the tokens of content up to offset.

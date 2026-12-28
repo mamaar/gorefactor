@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/url"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/mamaar/gorefactor/pkg/navigation"
@@ -140,4 +141,49 @@ func pathOf(uri string) (string, error) {
 	}
 
 	return u.Path, nil
+}
+
+// lineIndex places many offsets of one text without reading it for each.
+type lineIndex struct {
+	encoding encoding
+	content  []byte
+	starts   []int // the offset of each line
+}
+
+func (e encoding) index(content []byte) lineIndex {
+	starts := []int{0}
+
+	for i, c := range content {
+		if c == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+
+	return lineIndex{encoding: e, content: content, starts: starts}
+}
+
+func (l lineIndex) position(offset int) position {
+	line, found := slices.BinarySearch(l.starts, offset)
+	if !found {
+		line--
+	}
+
+	return position{Line: line, Character: l.width(l.content[l.starts[line]:offset])}
+}
+
+// width is what text counts as.
+func (l lineIndex) width(text []byte) int {
+	n := 0
+
+	for len(text) > 0 {
+		size, width := l.encoding.step(text)
+		text = text[size:]
+		n += width
+	}
+
+	return n
+}
+
+func (l lineIndex) span(from, to int) span {
+	return span{Start: l.position(from), End: l.position(to)}
 }

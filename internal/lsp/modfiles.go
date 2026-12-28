@@ -681,11 +681,6 @@ func parsedMod(doc moduleDocument) *modfile.File {
 	return &modfile.File{}
 }
 
-type documentLink struct {
-	Range  span   `json:"range"`
-	Target string `json:"target"`
-}
-
 // private returns the patterns of GOPRIVATE, whose modules pkg.go.dev has no
 // page of.
 func private(ctx context.Context, dir string) (string, error) {
@@ -715,11 +710,6 @@ func takenFor(file *modfile.File, r *modfile.Require) module.Version {
 
 func pageOf(m module.Version) string {
 	return "https://pkg.go.dev/mod/" + m.Path + "@" + m.Version
-}
-
-// documentLink answers for Go files, which have no links yet.
-func (s *server) documentLink(context.Context, *navigation.Snapshot, json.RawMessage) (any, error) {
-	return []documentLink{}, nil
 }
 
 func (s *server) moduleLinks(ctx context.Context, doc moduleDocument, _ json.RawMessage) (any, error) {

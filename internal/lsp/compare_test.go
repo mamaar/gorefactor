@@ -20,13 +20,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mamaar/gorefactor/pkg/navigation"
 )
 
 // comparison is a request both servers are sent at every identifier, or once
 // per file.
 type comparison struct {
-	method  string
-	perFile bool
+	method string
+	// places says where to ask, at every identifier when nil.
+	places func(root string, files map[string]string) []comparedPlace
 	// of is the request whose items method is about, where both servers have one.
 	of string
 	// answer reduces a result to strings that are equal when the servers agree.
@@ -38,11 +41,18 @@ var comparisons = []comparison{
 	{method: "textDocument/references", answer: locationAnswer},
 	{method: "textDocument/hover", answer: signatureAnswer},
 	{method: "textDocument/typeDefinition", answer: locationAnswer},
-	{method: "textDocument/documentSymbol", perFile: true, answer: symbolAnswer},
+	{method: "textDocument/documentSymbol", places: wholeFiles, answer: symbolAnswer},
 	{method: "textDocument/implementation", answer: locationAnswer},
 	{method: "textDocument/prepareCallHierarchy", answer: callAnswer},
 	{method: "callHierarchy/incomingCalls", of: "textDocument/prepareCallHierarchy", answer: callAnswer},
 	{method: "callHierarchy/outgoingCalls", of: "textDocument/prepareCallHierarchy", answer: callAnswer},
+	{method: "textDocument/documentHighlight", places: namesAndKeywords, answer: highlightAnswer},
+	{method: "textDocument/selectionRange", places: selectionPlaces, answer: selectionAnswer},
+	{method: "textDocument/signatureHelp", places: callPlaces, answer: signatureHelpAnswer},
+	{method: "textDocument/foldingRange", places: wholeFiles, answer: listAnswer},
+	{method: "textDocument/documentLink", places: wholeFiles, answer: listAnswer},
+	{method: "textDocument/inlayHint", places: wholeRanges, answer: hintAnswer},
+	{method: "textDocument/semanticTokens/full", places: wholeFiles, answer: tokenAnswer},
 }
 
 // intended lists the differences from gopls that are on purpose.
@@ -58,6 +68,22 @@ var intended = []struct {
 		},
 	},
 	{
+		"document links: only addresses with http or https; gopls also takes a bare domain, or what looks like one",
+		func(d disagreement) bool { return d.method == "textDocument/documentLink" && subset(d.ours, d.theirs) },
+	},
+	{
+		"highlights: the x of a type switch is one variable, gopls takes each clause's for its own",
+		func(d disagreement) bool {
+			return d.method == "textDocument/documentHighlight" && strings.HasPrefix(d.identifier, switched)
+		},
+	},
+	{
+		"highlights: gopls takes every _ assigned to for one name",
+		func(d disagreement) bool {
+			return d.method == "textDocument/documentHighlight" && d.identifier == "_" && subset(d.ours, d.theirs)
+		},
+	},
+	{
 		"uses in the standard library and dependencies are not listed",
 		func(d disagreement) bool {
 			return d.method == "textDocument/references" && subset(d.ours, d.theirs) && subset(inModule(d.theirs), d.ours)
@@ -66,13 +92,21 @@ var intended = []struct {
 	{
 		"calls through an interface without a name count, as for any interface the method satisfies",
 		func(d disagreement) bool {
-			// pointer.Elem satisfies interface{ Elem() types.Type }, which these two call.
+			// pointer.Elem satisfies interface{ Elem() types.Type }, and TypeName's
+			// holder interface{ Obj() *types.TypeName }, which these call.
 			extra := slices.DeleteFunc(slices.Clone(d.ours), func(l string) bool {
-				return strings.HasPrefix(l, "pkg/analysis/field_reads.go:") || strings.HasPrefix(l, "pkg/refactor/change_signature_constant.go:")
+				return throughUnnamed(l) && !slices.Contains(d.theirs, l)
 			})
 
-			return d.method == "textDocument/references" && d.identifier == "Elem" &&
+			return d.method == "textDocument/references" && (d.identifier == "Elem" || d.identifier == "Obj") &&
 				subset(extra, d.theirs) && subset(inModule(d.theirs), d.ours)
+		},
+	},
+	{
+		"gopls lists none of the uses of a generic method of the standard library",
+		func(d disagreement) bool {
+			return d.method == "textDocument/references" && (d.identifier == "Load" || d.identifier == "Store") &&
+				len(inModule(d.theirs)) == 0 && subset(d.theirs, d.ours)
 		},
 	},
 	{
@@ -116,12 +150,10 @@ var intended = []struct {
 		func(d disagreement) bool {
 			// The callers the entry for references is about.
 			d.ours = slices.DeleteFunc(slices.Clone(d.ours), func(l string) bool {
-				unnamed := strings.HasPrefix(l, "pkg/analysis/field_reads.go:") || strings.HasPrefix(l, "pkg/refactor/change_signature_constant.go:")
-
-				return unnamed && !slices.ContainsFunc(d.theirs, func(t string) bool { return anyCaller(t) == anyCaller(l) })
+				return throughUnnamed(l) && !slices.ContainsFunc(d.theirs, func(t string) bool { return anyCaller(t) == anyCaller(l) })
 			})
 
-			return d.identifier == "Elem" && sameCalls(noCallInModule)(d)
+			return (d.identifier == "Elem" || d.identifier == "Obj") && sameCalls(noCallInModule)(d)
 		},
 	},
 	{
@@ -152,6 +184,46 @@ var intended = []struct {
 		},
 	},
 	{
+		"signature help: gopls writes int for the IntegerType that builtin.go declares",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" &&
+				slices.EqualFunc(d.ours, d.theirs, func(a, b string) bool { return strings.Replace(a, "...IntegerType", "...int", 1) == b })
+		},
+	},
+	{
+		"signature help: gopls shows nothing in the len of a constant",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" && len(d.theirs) == 0 &&
+				len(d.ours) == 1 && strings.HasPrefix(d.ours[0], "len(")
+		},
+	},
+	{
+		"signature help: at the start of a literal argument gopls shows nothing, we the call",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" && d.identifier == startsLiteral && len(d.theirs) == 0
+		},
+	},
+	{
+		"signature help: gopls calls a function instantiated by name func, we by its name",
+		func(d disagreement) bool {
+			return d.method == "textDocument/signatureHelp" && len(d.ours) == 1 && len(d.theirs) == 1 &&
+				strings.HasPrefix(d.theirs[0], "func(") && strings.HasSuffix(d.ours[0], strings.TrimPrefix(d.theirs[0], "func"))
+		},
+	},
+	{
+		"a constant: we show what is written and its value, gopls the value alone",
+		func(d disagreement) bool {
+			if d.method != "textDocument/hover" || len(d.ours) != 1 || len(d.theirs) != 1 {
+				return false
+			}
+
+			declared, value, ok := strings.Cut(d.theirs[0], " = ")
+
+			return ok && strings.HasPrefix(declared, "const ") &&
+				strings.HasPrefix(d.ours[0], declared+" = ") && strings.HasSuffix(d.ours[0], " // "+value)
+		},
+	},
+	{
 		"gopls writes the method of error as no Go declaration does",
 		rewritten(errorMethod, "(error) Error"),
 	},
@@ -167,7 +239,8 @@ var intended = []struct {
 		func(d disagreement) bool {
 			return d.method == "textDocument/hover" && subset(d.theirs, d.ours) &&
 				!slices.ContainsFunc(d.ours, func(l string) bool {
-					return !slices.Contains(d.theirs, l) && l != "" && !strings.HasPrefix(strings.TrimSpace(l), "//")
+					return !slices.Contains(d.theirs, l) && l != "" && !strings.HasPrefix(strings.TrimSpace(l), "//") &&
+						!strings.HasPrefix(strings.TrimSpace(l), "/*")
 				})
 		},
 	},
@@ -175,7 +248,7 @@ var intended = []struct {
 
 var (
 	layout      = regexp.MustCompile(` // size=[^\n]*`)
-	through     = regexp.MustCompile(` // through [^\n]*`)
+	through     = regexp.MustCompile(` // through \*?[\w.]+(, \*?[\w.]+)*`)
 	trailing    = regexp.MustCompile(`\t// [^\n]*`)
 	variadicInt = regexp.MustCompile(`\.\.\.int\b`)
 	errorMethod = regexp.MustCompile(`\(error\)\.Error`)
@@ -191,6 +264,18 @@ func rewritten(old *regexp.Regexp, with string) func(disagreement) bool {
 }
 
 var detailPackage = regexp.MustCompile(`"[^"]* • `)
+
+// throughUnnamed reports whether line is in a file that calls through an
+// interface without a name.
+func throughUnnamed(line string) bool {
+	return slices.ContainsFunc([]string{
+		"pkg/analysis/field_reads.go:",
+		"pkg/analysis/fieldlinks.go:",
+		"pkg/refactor/change_signature_constant.go:",
+		"pkg/refactor/rename_clash.go:",
+		"pkg/refactor/rename_instances.go:",
+	}, func(file string) bool { return strings.HasPrefix(line, file) })
+}
 
 // sameCalls matches incoming calls that agree but for the package in an item's
 // detail and what ignore drops of gopls's.
@@ -320,12 +405,10 @@ func TestCompareWithGopls(t *testing.T) {
 		p.open(files)
 	}
 
-	perFile := wholeFiles(root, files)
-
 	for _, c := range comparisons {
 		places := places
-		if c.perFile {
-			places = perFile
+		if c.places != nil {
+			places = c.places(root, files)
 		}
 
 		t.Run(c.method, func(t *testing.T) {
@@ -815,11 +898,16 @@ func (p *peer) initialize(t *testing.T, root string) {
 	t.Helper()
 
 	r, ok := <-p.send("initialize", map[string]any{
-		"rootUri":          uriOf(root),
-		"workspaceFolders": []map[string]any{{"uri": uriOf(root), "name": "root"}},
+		"rootUri":               uriOf(root),
+		"workspaceFolders":      []map[string]any{{"uri": uriOf(root), "name": "root"}},
+		"initializationOptions": allHints,
 		"capabilities": map[string]any{"textDocument": map[string]any{
 			"hover":          map[string]any{"contentFormat": []string{"markdown"}},
 			"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
+			"semanticTokens": map[string]any{
+				"tokenTypes": navigation.TokenKinds, "tokenModifiers": navigation.TokenModifiers,
+				"formats": []string{"relative"}, "requests": map[string]any{"full": true},
+			},
 		}},
 	})
 	if !ok || r.Error != nil {

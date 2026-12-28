@@ -208,6 +208,28 @@ func (n *Navigator) goDirs() (goroot, modcache string, err error) {
 	return n.goroot, n.modcache, nil
 }
 
+// goPrivate returns the patterns of the module paths that are not public.
+func (n *Navigator) goPrivate() (string, error) {
+	n.gorootMu.Lock()
+	defer n.gorootMu.Unlock()
+
+	if n.goprivate == nil {
+		dir := ""
+		if len(n.folders) > 0 {
+			dir = n.folders[0]
+		}
+
+		patterns, err := goEnv(dir, "GOPRIVATE")
+		if err != nil {
+			return "", err
+		}
+
+		n.goprivate = &patterns
+	}
+
+	return *n.goprivate, nil
+}
+
 // GoRoot returns the GOROOT of the toolchain that the go command selects in dir.
 func GoRoot(dir string) (string, error) { return goEnv(dir, "GOROOT") }
 

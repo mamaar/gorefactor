@@ -356,7 +356,7 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 	}
 
 	// The client says in its reply whether it did, and tells the user if not.
-	err := s.ask("workspace/applyEdit", map[string]any{"label": label, "edit": edit})()
+	err := s.ask("workspace/applyEdit", map[string]any{"label": label, "edit": edit})(nil)
 	if err != nil {
 		return fmt.Errorf("apply: %w", err)
 	}
