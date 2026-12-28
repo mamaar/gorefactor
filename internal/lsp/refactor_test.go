@@ -423,3 +423,22 @@ func TestServe_ARefusalByTheTypeCheckReadsAsOneLine(t *testing.T) {
 		t.Errorf("message starts %q", first)
 	}
 }
+
+// A file that gofmt has not seen gets no line that is out of place.
+func TestServe_ExtractingFromAFileThatIsNotFormatted(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nfunc f() {\n  «println(1)»\n}\n\n")
+	root := writeTree(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text})
+	c := refactorClient(t, root, false)
+
+	actions := refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, "refactor.extract.function")
+	if len(actions) != 1 {
+		t.Fatalf("offered %v", kinds(actions))
+	}
+
+	got := refactored(t, actions[0], root, map[string]string{"a.go": text})["a.go"]
+
+	want := "package a\n\nfunc f() {\n  extracted()\n}\n\nfunc extracted() {\n\tprintln(1)\n}\n\n"
+	if got != want {
+		t.Errorf("a.go = %q, want %q", got, want)
+	}
+}
