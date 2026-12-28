@@ -79,7 +79,33 @@ func (s *server) selection(path string, content []byte, within span) (at *select
 		return nil, false, nil //nolint:nilerr // no actions on a broken file
 	}
 
+	at.leaveOutComments()
+
 	return at, true, nil
+}
+
+// leaveOutComments draws in a selection that starts or ends with comments to the
+// code between them.
+func (at *selected) leaveOutComments() {
+	var comments []*ast.Comment
+	for _, group := range at.file.Comments {
+		comments = append(comments, group.List...)
+	}
+
+	const space = " \t\r\n"
+
+	for _, c := range comments {
+		if at.from < at.to && at.offset(c.Pos()) == at.from {
+			rest := at.content[min(at.offset(c.End()), at.to):at.to]
+			at.from = at.to - len(bytes.TrimLeft(rest, space))
+		}
+	}
+
+	for _, c := range slices.Backward(comments) {
+		if at.from < at.to && at.offset(c.Pos()) >= at.from && at.offset(c.End()) == at.to {
+			at.to = at.from + len(bytes.TrimRight(at.content[at.from:at.offset(c.Pos())], space))
+		}
+	}
 }
 
 func (at *selected) offset(p token.Pos) int { return at.fset.Position(p).Offset }

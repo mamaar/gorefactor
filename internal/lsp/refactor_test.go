@@ -126,6 +126,11 @@ var refactorCases = []refactorCase{
 		[]string{"func extracted1()"},
 	},
 	{
+		"extract function from the comment above to one after", "refactor.extract.function",
+		map[string]string{"a.go": "package a\n\nfunc f() {\n\t«// above\n\tprintln(1)\n\t/* after */»\n}\n"},
+		[]string{"// above\n\textracted()\n\t/* after */", "func extracted() {\n\tprintln(1)\n}"},
+	},
+	{
 		"extract method", "refactor.extract.method",
 		map[string]string{"a.go": "package a\n\ntype T struct{ n int }\n\nfunc (t T) f() int {\n\t«t.n++»\n\n\treturn t.n\n}\n"},
 		[]string{"t = t.extracted()", "func (t T) extracted() T"},
