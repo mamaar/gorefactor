@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/fixes"
@@ -113,7 +112,7 @@ func unusedImports(scope *analysis.ImportScope, file *ast.File, used map[string]
 		switch {
 		case spec.Name == nil:
 			names = scope.DeclaredNames(importPath)
-			taken[assumedName(importPath)] = true
+			taken[analysis.AssumedName(importPath)] = true
 		case spec.Name.Name == "_" || spec.Name.Name == ".":
 			continue
 		default:
@@ -162,6 +161,8 @@ func missingImports(ctx context.Context, scope *analysis.ImportScope, path strin
 
 	var specs []string
 
+	by := provider{scope: scope, path: path, external: external}
+
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
 		if declared[name] {
 			continue
@@ -172,7 +173,7 @@ func missingImports(ctx context.Context, scope *analysis.ImportScope, path strin
 			return nil, err
 		}
 
-		found, err := provider(scope, filepath.Dir(path), name, wanted[name], external)
+		found, err := by.find(name, wanted[name])
 		if err != nil {
 			return nil, err
 		}
@@ -182,7 +183,7 @@ func missingImports(ctx context.Context, scope *analysis.ImportScope, path strin
 		}
 
 		spec := strconv.Quote(found)
-		if assumedName(found) != name {
+		if analysis.AssumedName(found) != name {
 			spec = name + " " + spec
 		}
 
@@ -192,22 +193,72 @@ func missingImports(ctx context.Context, scope *analysis.ImportScope, path strin
 	return specs, nil
 }
 
-// provider returns the path of the one package called name, of the preferred
-// rank that has any, that declares all of selected, or "". A name that no
-// package has is looked up in what the other files in dir import as it.
-// external says that the importing package is an external test, which nothing
-// imports.
-func provider(scope *analysis.ImportScope, dir, name string, selected []string, external bool) (string, error) {
-	candidates, err := scope.Named(name)
+// provider returns the path of the package that name stands for, which
+// declares all of selected, or "" when that is not clear. What the other files
+// of the package, or else of the module, import under name comes before the
+// rank.
+type provider struct {
+	scope    *analysis.ImportScope
+	path     string // of the file
+	external bool   // the file is of an external test, which nothing imports
+}
+
+func (p provider) find(name string, selected []string) (string, error) {
+	fits := func(c analysis.Importable) bool {
+		exports := p.scope.Exports(c)
+		lacks := slices.ContainsFunc(selected, func(s string) bool { return !exports[s] })
+
+		return !lacks && (p.external || !p.scope.Imports(c))
+	}
+
+	found, decided := p.imported(name, []string{filepath.Dir(p.path)}, fits)
+	if decided {
+		return found, nil
+	}
+
+	dirs, err := p.scope.ModuleDirs()
 	if err != nil {
 		return "", err
 	}
 
-	if len(candidates) == 0 {
-		alias, ok := scope.Aliased(dir, name)
-		if ok {
-			candidates = []analysis.Importable{alias}
+	found, decided = p.imported(name, dirs, fits)
+	if decided {
+		return found, nil
+	}
+
+	return p.ranked(name, fits)
+}
+
+// imported decides by what the files of dirs import under name: the one that
+// fits, or none when several do or one cannot be read. It leaves open a name
+// that nothing fitting is imported under.
+func (p provider) imported(name string, dirs []string, fits func(analysis.Importable) bool) (found string, decided bool) {
+	var fitting []string
+
+	for _, importPath := range p.scope.ImportedAs(name, dirs, p.path) {
+		c, ok := p.scope.Lookup(importPath)
+		if !ok {
+			return "", true
 		}
+
+		if fits(c) {
+			fitting = append(fitting, importPath)
+		}
+	}
+
+	if len(fitting) == 1 {
+		return fitting[0], true
+	}
+
+	return "", len(fitting) > 1
+}
+
+// ranked is the one fitting package called name of the preferred rank that has
+// any.
+func (p provider) ranked(name string, fits func(analysis.Importable) bool) (string, error) {
+	candidates, err := p.scope.Named(name)
+	if err != nil {
+		return "", err
 	}
 
 	var found []analysis.Importable
@@ -217,16 +268,13 @@ func provider(scope *analysis.ImportScope, dir, name string, selected []string, 
 			break
 		}
 
-		exports := scope.Exports(c)
-		lacks := slices.ContainsFunc(selected, func(s string) bool { return !exports[s] })
-
-		if !lacks && (external || !scope.Imports(c)) {
+		if fits(c) {
 			found = append(found, c)
 		}
 	}
 
 	found = withoutLaterVersions(found)
-	if len(found) != 1 {
+	if len(found) != 1 || p.scope.Blocked(found[0].Rank) {
 		return "", nil
 	}
 
@@ -246,29 +294,6 @@ func withoutLaterVersions(found []analysis.Importable) []analysis.Importable {
 		_, err := strconv.Atoi(strings.TrimPrefix(path.Base(p.Path), "v"))
 		return err == nil && p.Rank == analysis.FromStandardLibrary && paths[path.Dir(p.Path)]
 	})
-}
-
-// assumedName is the name a reader takes the package at importPath to have,
-// when its import gives none.
-func assumedName(importPath string) string {
-	base := path.Base(importPath)
-
-	version, ok := strings.CutPrefix(base, "v")
-	if ok && path.Dir(importPath) != "." {
-		_, err := strconv.Atoi(version)
-		if err == nil {
-			base = path.Base(path.Dir(importPath))
-		}
-	}
-
-	base = strings.TrimPrefix(base, "go-")
-
-	end := strings.IndexFunc(base, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	if end >= 0 {
-		base = base[:end]
-	}
-
-	return base
 }
 
 // insert returns the change that writes specs into file.

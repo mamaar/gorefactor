@@ -16,9 +16,6 @@ import (
 	"time"
 )
 
-// organizeTime is how long organizing may take once the server has done it.
-const organizeTime = 200 * time.Millisecond
-
 // lone matches a block of one import, which gopls writes without parentheses:
 // a block that lost all it held keeps them here.
 var lone = regexp.MustCompile(`import \(\n\t("[^"]*")\n\)`)
@@ -151,13 +148,28 @@ func TestCompareWithGoplsImports(t *testing.T) {
 		}
 	}
 
-	first, rest := times[0], slices.Max(times[1:])
-
 	t.Logf("%d imports restored that gopls leaves missing", restored)
-	t.Logf("%d texts; organizing took %v the first time, then at most %v", places, first, rest)
+	judgeTimes(t, places, times)
+}
 
-	if rest > organizeTime {
-		t.Errorf("organizing took %v, want at most %v", rest, organizeTime)
+// A save waits for organizing. A busy machine slows single answers far past
+// their usual time, so the median and the 95th percentile are held to bounds
+// and the slowest answer is only reported.
+const (
+	organizeMedian = 50 * time.Millisecond
+	organizeSlow   = 200 * time.Millisecond
+)
+
+func judgeTimes(t *testing.T, places int, times []time.Duration) {
+	t.Helper()
+
+	first, rest := times[0], slices.Sorted(slices.Values(times[1:]))
+	median, p95, most := rest[len(rest)/2], rest[len(rest)*95/100], rest[len(rest)-1]
+
+	t.Logf("%d texts; organizing took %v the first time, then median %v, 95th percentile %v, at most %v", places, first, median, p95, most)
+
+	if median > organizeMedian || p95 > organizeSlow {
+		t.Errorf("organizing took a median of %v and a 95th percentile of %v, want at most %v and %v", median, p95, organizeMedian, organizeSlow)
 	}
 }
 

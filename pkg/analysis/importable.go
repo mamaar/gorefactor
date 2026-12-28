@@ -8,13 +8,16 @@ import (
 	"go/token"
 	"go/version"
 	"io/fs"
+	"iter"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -46,6 +49,7 @@ type PackageIndex struct {
 	mu       sync.Mutex
 	listings map[string]map[string][]Importable // by directory and configuration, then name
 	exports  map[string]map[string]bool         // by directory and configuration
+	declared map[string][]string                // by directory
 }
 
 // ImportDirs says where the files of packages outside the workspace are, and
@@ -88,11 +92,15 @@ type ImportScope struct {
 	self   string // import path of the directory, "" without a go.mod
 	goLine string // the Go version of its go.mod, as "go1.22", or ""
 	roots  []moduleRoot
+
+	missing ImportRank                         // the preferred of the requirements not downloaded
+	listed  map[string]map[string][]Importable // as PackageIndex.listings, for what can change
+	named   map[string][]string                // DeclaredNames, by import path
 }
 
 // Scope returns what the files in dir can import under config.
 func (x *PackageIndex) Scope(dir string, config BuildConfig, dirs ImportDirs) (*ImportScope, error) {
-	s := &ImportScope{index: x, dirs: dirs, config: config}
+	s := &ImportScope{index: x, dirs: dirs, config: config, missing: FromIndirectRequirement}
 
 	mod := GoModFile(dir)
 	if mod != "" {
@@ -173,14 +181,19 @@ func (s *ImportScope) addModules(mod string) error {
 			root = s.cached(r.Mod)
 		}
 
-		if vendored {
-			root = moduleRoot{dir: filepath.Join(own, "vendor", filepath.FromSlash(r.Mod.Path))}
+		rank := FromRequirement
+		if r.Indirect {
+			rank = FromIndirectRequirement
 		}
 
-		root.path, root.rank = r.Mod.Path, FromRequirement
-		if r.Indirect {
-			root.rank = FromIndirectRequirement
+		// A module none of whose packages is used is not vendored.
+		if vendored {
+			root = moduleRoot{dir: filepath.Join(own, "vendor", filepath.FromSlash(r.Mod.Path))}
+		} else if _, err := os.Stat(root.dir); errors.Is(err, fs.ErrNotExist) || root.dir == "" {
+			s.missing = min(s.missing, rank)
 		}
+
+		root.path, root.rank = r.Mod.Path, rank
 
 		s.roots = append(s.roots, root)
 	}
@@ -315,57 +328,106 @@ func (s *ImportScope) dirOf(importPath string) string {
 
 // files returns the .go files of dir that are not tests, parsed as far as
 // mode asks, or further.
-func (s *ImportScope) files(dir string, mode parser.Mode) []*SourceFile {
-	var out []*SourceFile
+func (s *ImportScope) files(dir string, mode parser.Mode) iter.Seq[*SourceFile] {
+	return func(yield func(*SourceFile) bool) {
+		for f := range s.parsed(dir, mode, func(name string) bool { return !strings.HasSuffix(name, "_test.go") }) {
+			ignored := strings.HasPrefix(f.Name, "_") || strings.HasPrefix(f.Name, ".")
+			if !ignored && f.namesPackage() && !yield(f) {
+				return
+			}
+		}
+	}
+}
 
-	loaded := s.dirs.Loaded(dir)
-	if loaded == nil {
+// parsed returns the .go files of dir whose names are wanted: those loaded, or
+// else read one at a time.
+func (s *ImportScope) parsed(dir string, mode parser.Mode, wanted func(name string) bool) iter.Seq[*SourceFile] {
+	return func(yield func(*SourceFile) bool) {
+		loaded := s.dirs.Loaded(dir)
+		if loaded != nil {
+			for _, f := range loaded {
+				if f.AST != nil && wanted(f.Name) && !yield(f) {
+					return
+				}
+			}
+
+			return
+		}
+
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return nil // a package that is not there declares nothing
+			return // a package that is not there declares nothing
 		}
 
 		fset := token.NewFileSet()
 
 		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || !wanted(e.Name()) {
 				continue
 			}
 
 			f := &SourceFile{Dir: dir, Name: e.Name(), Path: filepath.Join(dir, e.Name())}
 
 			f.Content, f.Err = s.dirs.Overlay.ReadFile(f.Path)
-			if f.Err == nil {
-				f.AST, f.Err = parser.ParseFile(fset, f.Path, f.Content, mode|parser.SkipObjectResolution)
-				loaded = append(loaded, f)
+			if f.Err != nil {
+				continue
+			}
+
+			f.AST, f.Err = parser.ParseFile(fset, f.Path, f.Content, mode|parser.SkipObjectResolution)
+			if f.AST != nil && !yield(f) {
+				return
 			}
 		}
 	}
-
-	for _, f := range loaded {
-		ignored := strings.HasPrefix(f.Name, "_") || strings.HasPrefix(f.Name, ".")
-		if !ignored && !strings.HasSuffix(f.Name, "_test.go") && f.namesPackage() {
-			out = append(out, f)
-		}
-	}
-
-	return out
 }
 
 // DeclaredNames returns the names that the package at importPath goes by, in
 // any build configuration: none when there is no such package to read.
 func (s *ImportScope) DeclaredNames(importPath string) []string {
-	dir := s.dirOf(importPath)
+	names, ok := s.named[importPath]
+	if ok {
+		return names
+	}
+
+	names = s.declaredNames(s.dirOf(importPath))
+
+	if s.named == nil {
+		s.named = make(map[string][]string)
+	}
+
+	s.named[importPath] = names
+
+	return names
+}
+
+func (s *ImportScope) declaredNames(dir string) []string {
 	if dir == "" {
 		return nil
 	}
 
-	var names []string
+	fixed := strings.HasPrefix(dir, s.dirs.ModCache+string(filepath.Separator)) ||
+		strings.HasPrefix(dir, s.dirs.GoRoot+string(filepath.Separator))
 
-	for _, f := range s.files(dir, parser.PackageClauseOnly) {
+	s.index.mu.Lock()
+	defer s.index.mu.Unlock()
+
+	names, ok := s.index.declared[dir]
+	if ok {
+		return names
+	}
+
+	for f := range s.files(dir, parser.PackageClauseOnly) {
 		if !slices.Contains(names, f.AST.Name.Name) {
 			names = append(names, f.AST.Name.Name)
 		}
+	}
+
+	if fixed && len(names) > 0 {
+		if s.index.declared == nil {
+			s.index.declared = make(map[string][]string)
+		}
+
+		s.index.declared[dir] = names
 	}
 
 	return names
@@ -432,10 +494,15 @@ func (s *ImportScope) visible(importPath string) bool {
 func (s *ImportScope) listing(root moduleRoot) (map[string][]Importable, error) {
 	key := root.dir + "\x00" + root.path + "\x00" + s.config.Key()
 
+	known, ok := s.listed[key]
+	if ok {
+		return known, nil
+	}
+
 	s.index.mu.Lock()
 	defer s.index.mu.Unlock()
 
-	known, ok := s.index.listings[key]
+	known, ok = s.index.listings[key]
 	if ok {
 		return known, nil
 	}
@@ -448,6 +515,8 @@ func (s *ImportScope) listing(root moduleRoot) (map[string][]Importable, error) 
 	}
 
 	standard := root.path == ""
+
+	var found []Importable
 
 	err = WalkTree(root.dir, func(dir string, d fs.DirEntry, err error) error {
 		switch {
@@ -474,15 +543,26 @@ func (s *ImportScope) listing(root moduleRoot) (map[string][]Importable, error) 
 			return nil
 		}
 
-		name := s.nameIn(dir)
-		if name != "" && name != "main" {
-			out[name] = append(out[name], Importable{Path: path.Join(root.path, filepath.ToSlash(rel)), dir: dir, fixed: root.fixed})
-		}
+		found = append(found, Importable{Path: path.Join(root.path, filepath.ToSlash(rel)), dir: dir, fixed: root.fixed})
 
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	for i, name := range s.namesIn(found) {
+		if name != "" && name != "main" {
+			out[name] = append(out[name], found[i])
+		}
+	}
+
+	if !root.fixed {
+		if s.listed == nil {
+			s.listed = make(map[string]map[string][]Importable)
+		}
+
+		s.listed[key] = out
 	}
 
 	if root.fixed {
@@ -496,9 +576,35 @@ func (s *ImportScope) listing(root moduleRoot) (map[string][]Importable, error) 
 	return out, nil
 }
 
+// namesIn is nameIn of each of the packages, read at the same time: the first
+// listing of the standard library and large modules is what a save waits for.
+func (s *ImportScope) namesIn(packages []Importable) []string {
+	names := make([]string, len(packages))
+	next := make(chan int, len(packages))
+
+	for i := range packages {
+		next <- i
+	}
+
+	close(next)
+
+	var wg sync.WaitGroup
+	for range workerCount(len(packages)) {
+		wg.Go(func() {
+			for i := range next {
+				names[i] = s.nameIn(packages[i].dir)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	return names
+}
+
 // nameIn returns the name of the package that the configuration builds in dir.
 func (s *ImportScope) nameIn(dir string) string {
-	for _, f := range s.files(dir, parser.ImportsOnly) {
+	for f := range s.files(dir, parser.ImportsOnly) {
 		if s.config.MatchesFile(f) {
 			return f.AST.Name.Name
 		}
@@ -521,7 +627,7 @@ func (s *ImportScope) Exports(p Importable) map[string]bool {
 
 	out := make(map[string]bool)
 
-	for _, f := range s.files(p.dir, 0) {
+	for f := range s.files(p.dir, 0) {
 		if s.config.MatchesFile(f) {
 			maps.Insert(out, maps.All(declaredAtTop(f.AST, ast.IsExported)))
 		}
@@ -556,7 +662,7 @@ func (s *ImportScope) Imports(p Importable) bool {
 
 		seen[importPath] = true
 
-		for _, f := range s.files(dir, parser.ImportsOnly) {
+		for f := range s.files(dir, parser.ImportsOnly) {
 			for _, spec := range f.AST.Imports {
 				next := strings.Trim(spec.Path.Value, "`\"")
 				// Only what is in the workspace can lead back to it.
@@ -583,7 +689,7 @@ func (s *ImportScope) inWorkspace(importPath string) bool {
 func (s *ImportScope) DeclaredIn(dir, name string) map[string]bool {
 	out := make(map[string]bool)
 
-	for _, f := range s.filesIn(dir) {
+	for f := range s.parsed(dir, 0, func(string) bool { return true }) {
 		if f.namesPackage() && f.AST.Name.Name == name {
 			maps.Insert(out, maps.All(declaredAtTop(f.AST, func(string) bool { return true })))
 		}
@@ -592,59 +698,111 @@ func (s *ImportScope) DeclaredIn(dir, name string) map[string]bool {
 	return out
 }
 
-// filesIn returns every .go file of dir with what could be parsed of it.
-func (s *ImportScope) filesIn(dir string) []*SourceFile {
-	files := s.dirs.Loaded(dir)
-	if files == nil {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return nil // as in files
-		}
-
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
-				continue
-			}
-
-			content, err := s.dirs.Overlay.ReadFile(filepath.Join(dir, e.Name()))
-			if err != nil {
-				continue
-			}
-
-			f, err := parser.ParseFile(token.NewFileSet(), e.Name(), content, parser.SkipObjectResolution)
-			files = append(files, &SourceFile{AST: f, Err: err})
-		}
+// ModuleDirs returns the directories of the module of the scope, none without
+// a go.mod.
+func (s *ImportScope) ModuleDirs() ([]string, error) {
+	if s.self == "" {
+		return nil, nil
 	}
 
-	return slices.DeleteFunc(slices.Clone(files), func(f *SourceFile) bool { return f.AST == nil })
+	root := s.roots[0].dir
+
+	var out []string
+
+	err := WalkTree(root, func(dir string, d fs.DirEntry, err error) error {
+		switch {
+		case unreadable(root, dir, err):
+			return filepath.SkipDir
+		case err != nil:
+			return err
+		case !d.IsDir():
+			return nil
+		case InSkippedDir(root, dir) || dir != root && HasGoMod(dir):
+			return filepath.SkipDir
+		}
+
+		out = append(out, dir)
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("module directories: %w", err)
+	}
+
+	return out, nil
 }
 
-// Aliased returns the package that the files of dir import under name, when
-// they agree on one that can be read.
-func (s *ImportScope) Aliased(dir, name string) (Importable, bool) {
-	var found string
+// ImportedAs returns the paths that the .go files of dirs, but for the one at
+// but, import under name, in every build configuration and tests included.
+// Those the directory of the scope may not import are left out.
+func (s *ImportScope) ImportedAs(name string, dirs []string, but string) []string {
+	var out []string
 
-	for _, f := range s.filesIn(dir) {
-		for _, spec := range f.AST.Imports {
-			if spec.Name == nil || spec.Name.Name != name {
+	for _, dir := range dirs {
+		for f := range s.parsed(dir, parser.ImportsOnly, func(string) bool { return true }) {
+			if f.Path == but {
 				continue
 			}
 
-			importPath := strings.Trim(spec.Path.Value, "`\"")
-			if found != "" && found != importPath {
-				return Importable{}, false
-			}
+			for _, spec := range f.AST.Imports {
+				importPath := strings.Trim(spec.Path.Value, "`\"")
+				if importPath == "C" || slices.Contains(out, importPath) || !s.visible(importPath) {
+					continue
+				}
 
-			found = importPath
+				if s.importedAs(spec, importPath, name) {
+					out = append(out, importPath)
+				}
+			}
 		}
 	}
 
-	at := s.dirOf(found)
-	if found == "" || at == "" || !s.visible(found) {
-		return Importable{}, false
+	return out
+}
+
+func (s *ImportScope) importedAs(spec *ast.ImportSpec, importPath, name string) bool {
+	if spec.Name != nil {
+		return spec.Name.Name == name
 	}
 
-	return Importable{Path: found, dir: at}, true
+	names := s.DeclaredNames(importPath)
+	if len(names) == 0 {
+		return AssumedName(importPath) == name
+	}
+
+	return slices.Contains(names, name)
+}
+
+// Lookup returns the package at importPath, false when it cannot be read.
+func (s *ImportScope) Lookup(importPath string) (Importable, bool) {
+	return Importable{Path: importPath, dir: s.dirOf(importPath)}, len(s.DeclaredNames(importPath)) > 0
+}
+
+// Blocked reports whether a requirement that is not downloaded ranks above
+// rank: what is meant may be one of its packages.
+func (s *ImportScope) Blocked(rank ImportRank) bool { return rank > s.missing }
+
+// AssumedName is the name a reader takes the package at importPath to have,
+// when its import gives none.
+func AssumedName(importPath string) string {
+	base := path.Base(importPath)
+
+	major, ok := strings.CutPrefix(base, "v")
+	if ok && path.Dir(importPath) != "." {
+		_, err := strconv.Atoi(major)
+		if err == nil {
+			base = path.Base(path.Dir(importPath))
+		}
+	}
+
+	base = strings.TrimPrefix(base, "go-")
+
+	end := strings.IndexFunc(base, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if end >= 0 {
+		base = base[:end]
+	}
+
+	return base
 }
 
 // declaredAtTop returns the wanted names that file declares at package level.

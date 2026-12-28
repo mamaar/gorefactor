@@ -91,12 +91,15 @@ edits.
 - An import is kept when its package cannot be read, as a module that is not downloaded, and so are blank, dot and `C`
   imports. A comment on the line of a removed import goes with it.
 - A name is imported when something is selected from it that neither the file nor its package declares, from a package
-  that has every name selected: of the module or its `go.work`, else of the standard library, else of a module `go.mod`
-  requires directly, else indirectly. `go.mod` is never changed and nothing is downloaded.
-- With two such packages of one rank none is added, as for `rand.Read` or `template.New`. A later version of a standard
-  package, as `encoding/json/v2`, is taken only for what the first lacks, and no package newer than the module's `go`
-  line.
-- A name that no package has is imported as the other files of the folder import it, so aliases are found.
+  that has every name selected. `go.mod` is never changed and nothing is downloaded.
+- What the other files of the folder import under that name, tests and every build configuration included, is taken
+  first, and else what the other files of the module do. When two such packages have the names, or one of the imports
+  cannot be read, none is added.
+- A name that nothing imports is looked for in the module and its `go.work`, else the standard library, else the modules
+  `go.mod` requires directly, else indirectly. With two packages of one rank none is added, as for `rand.Read` or
+  `template.New`. A requirement that is not downloaded could hold the package meant, so nothing below its rank is added.
+- A later version of a standard package, as `encoding/json/v2`, is taken only for what the first lacks, and no package
+  newer than the module's `go` line.
 - Without a `go.mod` only the standard library is added.
 
 ### Quick fixes

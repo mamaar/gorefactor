@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -250,6 +251,68 @@ func TestServe_OrganizeImportsUsesTheModulesOfGoWork(t *testing.T) {
 	want := "package a\n\nimport \"example.com/b/lib\"\n\nfunc f() { lib.F() }\n"
 	if got := organizedText(t, c, path, text); got != want {
 		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestServe_OrganizeImportsFollowsWhatOtherFilesImport(t *testing.T) {
+	modcache := writeTree(t, map[string]string{
+		"example.com/google@v1.0.0/uuid/uuid.go":  "package uuid\n\nfunc New() {}\n",
+		"example.com/other@v1.0.0/uuid/uuid.go":   "package uuid\n\nfunc New() {}\n\nfunc Other() {}\n",
+		"example.com/below@v1.0.0/shape/shape.go": "package shape\n\nfunc Area() {}\n",
+		"example.com/below@v1.0.0/slug/slug.go":   "package slug\n\nfunc Make() {}\n",
+	})
+	t.Setenv("GOMODCACHE", modcache)
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.mod": "module example.com/a\n\ngo 1.27\n\nrequire (\n\texample.com/google v1.0.0\n\texample.com/other v1.0.0\n" +
+			"\texample.com/absent v1.0.0\n\texample.com/below v1.0.0 // indirect\n)\n",
+		"types/types.go":   "package types\n\ntype Info struct{}\n\ntype Own struct{}\n",
+		"std/a.go":         "package std\n",
+		"std/b_windows.go": "package std\n\nimport \"go/types\"\n\nvar _ types.Info\n",
+		"ids/a.go":         "package ids\n",
+		"ids/b_test.go":    "package ids_test\n\nimport \"example.com/google/uuid\"\n\nvar _ = uuid.New\n",
+		"mine/a.go":        "package mine\n",
+		"mine/b.go":        "package mine\n\nimport \"example.com/a/types\"\n\nvar _ types.Info\n",
+		"both/a.go":        "package both\n",
+		"both/b.go":        "package both\n\nimport \"example.com/a/types\"\n\nvar _ types.Info\n",
+		"both/c.go":        "package both\n\nimport \"go/types\"\n\nvar _ types.Info\n",
+		"none/a.go":        "package none\n",
+	})
+
+	c := connect(t)
+	c.start(t, root)
+
+	for name, tt := range map[string]struct {
+		file, text, spec string // no spec means nothing is added
+	}{
+		"the standard library over the workspace":   {"std/a.go", "package std\n\nvar _ types.Info\n", `"go/types"`},
+		"the workspace over the standard library":   {"mine/a.go", "package mine\n\nvar _ types.Info\n", `"example.com/a/types"`},
+		"a requirement over the standard library":   {"ids/a.go", "package ids\n\nvar _ = uuid.New\n", `"example.com/google/uuid"`},
+		"the module when the package says nothing":  {"none/a.go", "package none\n\nvar _ = uuid.New\n", `"example.com/google/uuid"`},
+		"what is imported lacks a name":             {"ids/a.go", "package ids\n\nvar _ = uuid.Other\n", `"example.com/other/uuid"`},
+		"the package imports both":                  {"both/a.go", "package both\n\nvar _ types.Info\n", ""},
+		"the module imports both":                   {"none/a.go", "package none\n\nvar _ types.Info\n", ""},
+		"only one of those imported has the name":   {"none/a.go", "package none\n\nvar _ types.Own\n", `"example.com/a/types"`},
+		"a requirement not downloaded ranks higher": {"none/a.go", "package none\n\nvar _ = slug.Make\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(root, filepath.FromSlash(tt.file))
+			open(t, c, path, tt.text)
+
+			want := tt.text
+			if tt.spec != "" {
+				clause, rest, _ := strings.Cut(tt.text, "\n")
+				want = clause + "\n\nimport " + tt.spec + "\n" + rest
+			}
+
+			if got := organizedText(t, c, path, tt.text); got != want {
+				t.Errorf("got %q\nwant %q", got, want)
+			}
+
+			c.send(t, map[string]any{"method": "textDocument/didClose", "params": map[string]any{"textDocument": map[string]any{"uri": uriOf(path)}}})
+		})
 	}
 }
 
