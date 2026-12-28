@@ -42,6 +42,9 @@ type Target struct {
 // Dir is the directory of the package that declares the target.
 func (t *Target) Dir() string { return filepath.Dir(t.Declared.Path) }
 
+// ErrNotIncluded reports a file that is of no package.
+var ErrNotIncluded = errors.New("no package includes")
+
 // ErrNotRenameable reports a name that Go, or where it is declared, keeps.
 var ErrNotRenameable = errors.New("cannot rename this")
 

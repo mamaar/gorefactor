@@ -691,3 +691,30 @@ func TestServe_RenameTakesInADiskChangeItWasNotToldOf(t *testing.T) {
 		})
 	}
 }
+
+// An editor may show the first line of a refusal only.
+func TestServe_RenameRefusalsSayWhereAndWhyOnTheirFirstLine(t *testing.T) {
+	texts := map[string]string{
+		"a.go":            "package a\n\ntype T struct{ Field int }\n\nfunc (T) Method() {}\n\nfunc f() {\n\ttype loc struct{}\n\tvar o struct{ loc }\n\t_ = o.loc\n}\n",
+		"b/b.go":          "package b\n\nimport \"example.com/a\"\n\nvar _ = a.T{}.Field\n",
+		"c_test.go":       "package a\n\nfunc g() { T{}.Method(); undefined().Method() }\n",
+		"_x/data_test.go": "package x\n\nvar Loose int\n",
+	}
+	c, root := renaming(t, texts, false)
+
+	for _, tc := range []struct{ file, before, newName, want string }{
+		{"a.go", "struct{ Fie", "field", "b/b.go:5"},
+		{"a.go", "(T) Meth", "Other", "c_test.go:3"},
+		{"a.go", "_ = o.lo", "other", "loc is embedded at a.go:9"},
+		{"_x/data_test.go", "var Loo", "Tight", "no package includes"},
+	} {
+		t.Run(tc.before, func(t *testing.T) {
+			r := renameAt(t, c, cursor(t, filepath.Join(root, tc.file), texts[tc.file], tc.before), tc.newName)
+			refusal(t, r, tc.want)
+
+			if r.Error != nil && r.Error.Code != codeRequestFailed {
+				t.Errorf("code %d", r.Error.Code)
+			}
+		})
+	}
+}

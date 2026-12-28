@@ -128,10 +128,12 @@ func refuseUnresolvedMembers(v *analysis.View, renamed types.SymbolKeySet, kind,
 		return nil
 	}
 
+	// The first line names a place, for those who see no more.
 	return &types.RefactorError{
 		Type: types.InvalidOperation,
-		Message: fmt.Sprintf("cannot rename %s %s.%s: %d use(s) could not be resolved because their files have type errors, so renaming could leave them uncompilable; fix the errors and re-run:%s",
-			kind, typeName, name, len(blockers), blockerNotes(blockers)),
+		Message: fmt.Sprintf("cannot rename %s %s.%s: fix the type errors at %s:%d first, as %d use(s) could not be resolved "+
+			"and renaming could leave them uncompilable:%s",
+			kind, typeName, name, relToRoot(v.Workspace, blockers[0].File), blockers[0].Line, len(blockers), blockerNotes(blockers)),
 	}
 }
 

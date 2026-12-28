@@ -195,7 +195,7 @@ func (s *server) renameable(ctx context.Context, snap *navigation.Snapshot, p re
 	}
 
 	target, err := snap.Renameable(ctx, path, offset)
-	if errors.Is(err, navigation.ErrNotRenameable) {
+	if errors.Is(err, navigation.ErrNotRenameable) || errors.Is(err, navigation.ErrNotIncluded) {
 		return nil, refused(err)
 	}
 
@@ -486,7 +486,16 @@ func planRename(engine *refactor.DefaultEngine, req *renameRequest) (*types.Refa
 
 	switch t.Kind {
 	case navigation.LocalName:
-		return engine.RenameLocalAcrossConfigs(types.RenameLocalRequest{File: t.At.Path, Offset: t.At.Offset, NewName: req.newName})
+		local := types.RenameLocalRequest{File: t.At.Path, Offset: t.At.Offset, NewName: req.newName}
+
+		plan, err := engine.RenameLocalAcrossConfigs(local)
+		if errors.Is(err, refactor.ErrNotLocal) {
+			// The use of an embedded type as its field: the type says why not.
+			local.Offset = t.Declared.Offset
+			return engine.RenameLocalAcrossConfigs(local)
+		}
+
+		return plan, err
 	case navigation.MethodName:
 		return engine.RenameMethodAcrossConfigs(types.RenameMethodRequest{
 			TypeName: t.Type, MethodName: t.Name, NewMethodName: req.newName, PackagePath: t.Dir(),
@@ -605,7 +614,12 @@ func checkComplete(set *analysis.WorkspaceSet, req *renameRequest, plan *types.R
 	if t.Kind != navigation.PackageName && len(plan.SkippedSites) > 0 {
 		site := plan.SkippedSites[0]
 
-		return refused(fmt.Errorf("cannot rename %s: %s:%d cannot be rewritten: %s", t.Name, site.File, site.Line, site.Reason))
+		file, err := filepath.Rel(req.root, site.File)
+		if err != nil {
+			file = site.File
+		}
+
+		return refused(fmt.Errorf("cannot rename %s: %s:%d cannot be rewritten: %s", t.Name, file, site.Line, site.Reason))
 	}
 
 	for _, ref := range req.refs {

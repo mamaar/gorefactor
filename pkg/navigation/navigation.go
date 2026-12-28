@@ -491,7 +491,7 @@ func (n *Navigator) source(ctx context.Context, path string) (src *source, done 
 
 	src = n.dependencySource(path)
 	if src == nil {
-		return nil, nil, fmt.Errorf("no package includes %s", path)
+		return nil, nil, fmt.Errorf("%w %s", ErrNotIncluded, path)
 	}
 
 	return src, n.depMu.Unlock, nil

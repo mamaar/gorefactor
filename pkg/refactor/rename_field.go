@@ -286,8 +286,8 @@ func (op *RenameFieldOperation) Execute(ws *types.Workspace) (*types.Refactoring
 			return nil, &types.RefactorError{
 				Type: types.VisibilityViolation,
 				Message: fmt.Sprintf(
-					"changing export status of field %s to %s would break references in other packages; re-run with AllowBreaking to proceed",
-					op.label(), req.NewFieldName),
+					"cannot rename field %s to %s: changing its export status would break references in other packages, as at %s",
+					op.label(), req.NewFieldName, relPos(ws, id.Pos())),
 				File: at.Filename,
 				Line: at.Line,
 			}
