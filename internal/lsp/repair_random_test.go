@@ -88,10 +88,7 @@ func TestRandomRepairs(t *testing.T) {
 
 				offered[a.Kind]++
 
-				r := c.ask(t, "codeAction/resolve", a)
-				for r.Method != "" {
-					r = c.receive(t)
-				}
+				r := c.resolve(t, a)
 
 				if r.Error != nil {
 					refusedCount[a.Kind]++

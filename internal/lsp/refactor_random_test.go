@@ -65,10 +65,7 @@ func TestRandomRefactorings(t *testing.T) {
 
 			offered++
 
-			r := c.ask(t, "codeAction/resolve", actions[i])
-			for r.Method != "" { // warnings and progress
-				r = c.receive(t)
-			}
+			r := c.resolve(t, actions[i])
 
 			if r.Error != nil {
 				refusedCount++
@@ -103,6 +100,25 @@ func TestRandomRefactorings(t *testing.T) {
 			}
 		}
 	}
+}
+
+// resolve is ask of codeAction/resolve, which warnings and progress come before.
+func (c *client) resolve(tb testing.TB, action codeAction) reply {
+	tb.Helper()
+
+	c.lastID++
+	c.send(tb, map[string]any{"id": c.lastID, "method": "codeAction/resolve", "params": action})
+
+	r := c.receive(tb)
+	for r.Method != "" {
+		r = c.receive(tb)
+	}
+
+	if r.ID != c.lastID {
+		tb.Fatalf("reply to %d, want %d", r.ID, c.lastID)
+	}
+
+	return r
 }
 
 // shortReason drops the names and places of a refusal, so that alike ones add up.
