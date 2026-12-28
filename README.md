@@ -80,6 +80,9 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
 
+An edit in a module that another one builds against is taken in by checking the edited packages and their importers
+again. The other module is loaded anew only when the edit changes which files and imports there are to list.
+
 ### Completion
 
 `textDocument/completion` offers names in scope, fields and methods after a dot (promoted ones too), what a package

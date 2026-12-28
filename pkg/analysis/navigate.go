@@ -143,9 +143,7 @@ func (d *Dependency) Inspect() (map[string]*ast.File, *gotypes.Info) {
 	}
 
 	if s.inspected != nil {
-		for _, f := range s.inspected.files {
-			s.fset.RemoveFile(s.fset.File(f.FileStart))
-		}
+		s.forgetInspected()
 	}
 
 	s.parse(n)

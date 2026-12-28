@@ -42,6 +42,7 @@ type externalPackage struct {
 	sources []string // paths of the files to check
 	imports map[string]*externalPackage
 	files   []*ast.File     // parsed and not yet checked
+	parsed  []*token.File   // those the types were checked from
 	methods func() []string // set by interfaceMethods
 
 	types    *gotypes.Package
@@ -403,6 +404,12 @@ func declaredInterfaceMethods(sources []string) []string {
 }
 
 func (s *externalSet) finish(n *externalPackage) {
+	for _, f := range n.files {
+		if f != nil {
+			n.parsed = append(n.parsed, s.fset.File(f.FileStart))
+		}
+	}
+
 	n.files = nil
 	n.checking = false
 	n.checked = true

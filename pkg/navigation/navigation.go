@@ -318,7 +318,9 @@ func (n *Navigator) changed(paths []string) error {
 
 	for i, m := range n.modules {
 		holdsError := slices.ContainsFunc(paths, func(path string) bool { return m.set.HoldsListingError(filepath.Dir(path)) })
-		if holdsError || n.dependsOn(m, paths) {
+		outside := n.dependencies(m, paths)
+
+		if holdsError || len(outside) > 0 && !m.set.SyncDependencies(outside) {
 			done := n.loading()
 			fresh, err := n.load(m.dir)
 
@@ -419,9 +421,11 @@ func filesBelow(dir string) []string {
 	return out
 }
 
-// dependsOn reports whether m uses a package that one of paths belongs to
-// and another module, or none, holds.
-func (n *Navigator) dependsOn(m *module, paths []string) bool {
+// dependencies returns those of paths that belong to a package m uses and
+// another module, or none, holds, each with its import path or "".
+func (n *Navigator) dependencies(m *module, paths []string) map[string]string {
+	found := make(map[string]string)
+
 	for _, path := range paths {
 		holder := n.moduleOf(path)
 		if holder == m || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -434,11 +438,11 @@ func (n *Navigator) dependsOn(m *module, paths []string) bool {
 		}
 
 		if m.set.DependsOn(dir, importPath) {
-			return true
+			found[path] = importPath
 		}
 	}
 
-	return false
+	return found
 }
 
 // moduleOf returns the innermost module path lies in, or nil.
