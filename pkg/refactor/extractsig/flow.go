@@ -380,6 +380,11 @@ func (a *analyzer) liveOut(obj gotypes.Object) bool {
 	}
 
 	region := a.repeatRegion(obj)
+	// The block itself is what reads it the next time round.
+	if region != nil && (a.flow.unreliable || a.flow.readBeforeWrite[obj]) {
+		return true
+	}
+
 	var stack []ast.Node
 	found := false
 
@@ -520,15 +525,22 @@ func (a *analyzer) outsideLiteral(obj gotypes.Object) bool {
 }
 
 // repeatRegion returns the outermost loop or function literal around the
-// block and inside obj's scope, whose body can run again after the block did.
-// A loop that is the whole selection does not repeat it.
+// block whose body can run again after the block did, with obj as the block
+// left it: one inside obj's scope, or a for statement that declares obj. A loop
+// that is the whole selection does not repeat it.
 func (a *analyzer) repeatRegion(obj gotypes.Object) ast.Node {
 	var region ast.Node
 
 	ast.Inspect(a.fn.Body, func(n ast.Node) bool {
 		switch n.(type) {
 		case *ast.ForStmt, *ast.RangeStmt, *ast.FuncLit:
-			if region == nil && obj.Pos() < n.Pos() && n.Pos() <= a.blockStart && a.blockEnd <= n.End() && (n.Pos() != a.blockStart || n.End() != a.blockEnd) {
+			// The next iteration of a for statement starts from the variables of this one.
+			declared := n.Pos()
+			if loop, ok := n.(*ast.ForStmt); ok {
+				declared = loop.Body.Pos()
+			}
+
+			if region == nil && obj.Pos() < declared && n.Pos() <= a.blockStart && a.blockEnd <= n.End() && (n.Pos() != a.blockStart || n.End() != a.blockEnd) {
 				region = n
 			}
 		}
