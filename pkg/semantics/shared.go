@@ -10,7 +10,7 @@ import (
 // SharedQuery asks for state that several parts of the workspace can change.
 type SharedQuery struct {
 	Scope []string // as in CallGraphQuery, of the functions looked at
-	Limit int      // most entries of each kind to return, 0 for all
+	Limit int      // most entries of each kind, and mutations of one, to return; 0 for all
 }
 
 // SharedState holds the state more than one function or goroutine can reach
@@ -205,33 +205,45 @@ func canRunAfter(a *flow, start, at ssa.Instruction) bool {
 	return start.Block() == at.Block() && a.precedes(start, at) || canFollow(start.Block(), at.Block())
 }
 
-// held notes the objects stored in several fields.
+// held notes the objects stored in several places, by more than one statement
+// of the function: what a single call does shows in the function it calls.
 func (s *sharing) held(r *recorder) {
+	type place struct {
+		object, holder loc
+	}
+
 	a := r.a
 	holders := make(map[loc][]Holder)
+	at := make(map[loc]map[ssa.Instruction]bool)
+	seen := make(map[place]bool)
 
 	var order []loc
 
 	for _, o := range a.origins {
 		for _, c := range a.cells[o] {
-			at := whole(c.loc.path)
-			if !c.stores || c.flat || at.elem.kind != elemField || at.elem.owner == nil || c.val.origin.kind == originUnknown || !c.val.pointsToObject(c) {
+			field := whole(c.loc.path).elem
+			if !c.stores || c.flat || field.kind != elemField || field.owner == nil || c.loc.path.open || seen[place{c.val.loc, c.loc}] || !c.val.isOneObject() || !c.val.pointsToObject(c) {
 				continue
 			}
 
+			seen[place{c.val.loc, c.loc}] = true
+
 			if holders[c.val.loc] == nil {
 				order = append(order, c.val.loc)
+				at[c.val.loc] = make(map[ssa.Instruction]bool)
 			}
 
+			at[c.val.loc][c.at] = true
+
 			holders[c.val.loc] = append(holders[c.val.loc], Holder{
-				Field: fieldName(at.elem), Certainty: certainty(c.may || c.valMay), Position: s.p.position(positionOf(c.at)),
+				Field: fieldName(field), Certainty: certainty(c.may || c.valMay), Position: s.p.position(positionOf(c.at)),
 			})
 		}
 	}
 
 	for _, l := range order {
 		all := holders[l]
-		if len(all) < 2 {
+		if len(at[l]) < 2 || len(all) < 2 {
 			continue
 		}
 
@@ -240,6 +252,12 @@ func (s *sharing) held(r *recorder) {
 		})
 		s.out.Held = append(s.out.Held, HeldObject{Function: s.p.idFor(a.fn), Object: s.p.name(a.fn, l, false), Holders: all})
 	}
+}
+
+// isOneObject reports whether l stands for a single object, not for any of
+// several.
+func (l loc) isOneObject() bool {
+	return l.origin.kind != originUnknown && !l.path.open && !l.path.hasIndex()
 }
 
 // pointsToObject reports whether r, stored by c, leads to an object rather
@@ -297,6 +315,11 @@ func (s *sharing) finish(limit int) *SharedState {
 
 			last = holder.Field
 		}
+
+		if limit > 0 && len(h.Mutations) > limit {
+			out.Truncated = true
+			h.Mutations = h.Mutations[:limit]
+		}
 	}
 
 	out.Held = slices.DeleteFunc(out.Held, func(h HeldObject) bool { return len(h.Mutations) == 0 })
@@ -305,7 +328,7 @@ func (s *sharing) finish(limit int) *SharedState {
 	})
 
 	if limit > 0 {
-		out.Truncated = max(len(out.Globals), len(out.Goroutines), len(out.Held)) > limit
+		out.Truncated = out.Truncated || max(len(out.Globals), len(out.Goroutines), len(out.Held)) > limit
 		out.Globals = out.Globals[:min(limit, len(out.Globals))]
 		out.Goroutines = out.Goroutines[:min(limit, len(out.Goroutines))]
 		out.Held = out.Held[:min(limit, len(out.Held))]

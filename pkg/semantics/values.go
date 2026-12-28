@@ -85,11 +85,11 @@ func (p *Program) analyze(fn *ssa.Function, group map[*ssa.Function]bool, summar
 	}
 
 	for i, param := range fn.Params {
-		a.values[param] = vals{{loc: loc{p.paths.origin(origin{kind: originParam, index: i, aggregate: isAggregate(param.Type())}), rootPath}}}
+		a.values[param] = vals{{loc: loc{p.paths.origin(paramOrigin(fn, i)), rootPath}}}
 	}
 
 	for i, v := range fn.FreeVars {
-		a.values[v] = vals{{loc: loc{p.paths.origin(origin{kind: originCapture, index: i, aggregate: isAggregate(v.Type())}), rootPath}}}
+		a.values[v] = vals{{loc: loc{p.paths.origin(captureOrigin(fn, i)), rootPath}}}
 	}
 
 	for range maxPasses {
@@ -120,7 +120,7 @@ func (a *flow) of(v ssa.Value) vals {
 }
 
 func (a *flow) globalLoc(g *ssa.Global) loc {
-	return loc{a.p.paths.origin(origin{kind: originGlobal, global: g, aggregate: isAggregate(pointee(g.Type()))}), rootPath}
+	return loc{a.p.paths.origin(origin{kind: originGlobal, global: g, typ: pointee(g.Type()), aggregate: isAggregate(pointee(g.Type()))}), rootPath}
 }
 
 func pointee(t gotypes.Type) gotypes.Type {
@@ -133,6 +133,7 @@ func pointee(t gotypes.Type) gotypes.Type {
 }
 
 func (a *flow) set(v ssa.Value, vs vals, may bool) {
+	vs = fitting(vs, v.Type())
 	if len(vs) == 0 {
 		return
 	}
@@ -156,14 +157,14 @@ func (a *flow) setTuple(v ssa.Value, i int, vs vals, may bool) {
 		a.tuples[v] = t
 	}
 
-	if t[i].addAll(vs, may) {
+	if t[i].addAll(fitting(vs, v.Type().(*gotypes.Tuple).At(i).Type()), may) {
 		a.changed = true
 	}
 }
 
 // made returns the object instr makes.
 func (a *flow) made(instr ssa.Instruction, t gotypes.Type, addr bool) vals {
-	return vals{{loc: loc{a.p.paths.origin(origin{kind: originAlloc, site: instr, aggregate: isAggregate(t)}), rootPath}, addr: addr}}
+	return vals{{loc: loc{a.p.paths.origin(origin{kind: originAlloc, site: instr, typ: t, aggregate: isAggregate(t)}), rootPath}, addr: addr}}
 }
 
 func fieldElem(t gotypes.Type, i int) elem {
@@ -216,10 +217,126 @@ func (a *flow) step(v val, e elem) locMay {
 func (a *flow) steps(vs vals, e elem) []locMay {
 	out := make([]locMay, 0, len(vs))
 	for _, v := range vs {
-		out = append(out, a.step(v, e))
+		if v.fits(e) {
+			out = append(out, a.step(v, e))
+		}
 	}
 
 	return out
+}
+
+// fits reports whether the type of l can have the step e. A place that stands
+// for many holds values of all their types.
+func (l loc) fits(e elem) bool {
+	t := l.typ()
+	if t == nil || e.kind == elemDeref {
+		return true
+	}
+
+	switch u := pointee(t).Underlying().(type) {
+	case *gotypes.Interface, *gotypes.Pointer, *gotypes.Signature:
+		return true
+	case *gotypes.Slice, *gotypes.Array, *gotypes.Map, *gotypes.Chan:
+		return e.kind == elemIndex
+	case *gotypes.Struct:
+		if e.kind != elemField {
+			return false
+		}
+
+		for f := range u.Fields() {
+			if f.Name() == e.field.Name() {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// typ returns the type of what l holds, or nil when it is not known.
+func (l loc) typ() gotypes.Type {
+	switch {
+	case l.path.open:
+		return nil
+	case l.path.parent == nil:
+		return l.origin.typ
+	case l.path.elem.kind == elemField:
+		return l.path.elem.field.Type()
+	}
+
+	outer := loc{l.origin, l.path.parent}.typ()
+	if outer == nil {
+		return nil
+	}
+
+	if l.path.elem.kind == elemDeref {
+		ptr, ok := outer.Underlying().(*gotypes.Pointer)
+		if !ok {
+			return nil
+		}
+
+		return ptr.Elem()
+	}
+
+	container, ok := pointee(outer).Underlying().(interface{ Elem() gotypes.Type })
+	if !ok {
+		return nil
+	}
+
+	return container.Elem()
+}
+
+// canBe reports whether a value, or the address of a value, of type have can be
+// in a place of type want. It errs on the side of yes.
+func canBe(have, want gotypes.Type) bool {
+	if have == nil || want == nil || have == want {
+		return true
+	}
+
+	x, y := gotypes.Unalias(pointee(have)), gotypes.Unalias(pointee(want))
+	ux, uy := x.Underlying(), y.Underlying()
+
+	if isOpaque(x) || isOpaque(y) || isOpaque(ux) || isOpaque(uy) {
+		return true
+	}
+
+	_, basicX := ux.(*gotypes.Basic)
+	_, basicY := uy.(*gotypes.Basic)
+	sx, structX := ux.(*gotypes.Struct)
+	sy, structY := uy.(*gotypes.Struct)
+
+	switch {
+	case basicX != basicY || structX != structY:
+		return false
+	case !structX:
+		return true
+	}
+
+	nx, ny := namedOf(x), namedOf(y)
+
+	return nx == nil || ny == nil || nx.Origin() == ny.Origin() || gotypes.IdenticalIgnoreTags(sx, sy) || isType(nx.Obj(), ny.Obj())
+}
+
+// isOpaque reports whether values of t can be of other types.
+func isOpaque(t gotypes.Type) bool {
+	switch t := t.(type) {
+	case *gotypes.Interface, *gotypes.TypeParam, *gotypes.Pointer, *gotypes.Tuple:
+		return true
+	case *gotypes.Basic:
+		return t.Kind() == gotypes.UnsafePointer
+	}
+
+	return false
+}
+
+// fitting returns those of vs that can be in a place of type t.
+func fitting(vs vals, t gotypes.Type) vals {
+	unfit := func(v val) bool { return !canBe(v.typ(), t) }
+	if !slices.ContainsFunc(vs, unfit) {
+		return vs
+	}
+
+	return slices.DeleteFunc(slices.Clone(vs), unfit)
 }
 
 // follow returns the locations elems lead to from vs, going through what the
@@ -271,7 +388,9 @@ func (a *flow) enter(locs []locMay, e elem, at ssa.Instruction, depth int) []loc
 		}
 
 		for _, v := range a.contents(l, at, depth) {
-			add(a.step(v, e))
+			if v.fits(e) {
+				add(a.step(v, e))
+			}
 		}
 	}
 
@@ -458,7 +577,7 @@ func (a *flow) store(locs []locMay, vs vals, at ssa.Instruction, src ssa.Value) 
 			continue
 		}
 
-		for _, v := range vs {
+		for _, v := range fitting(vs, l.typ()) {
 			c.val, c.stores, c.valMay = v.ref, true, v.may
 			a.addCell(c)
 		}
@@ -793,7 +912,7 @@ func argsOf(s *site) []ssa.Value {
 func (a *flow) setExternal(call ssa.CallInstruction, may bool) {
 	for i := range call.Common().Signature().Results().Len() {
 		t := call.Common().Signature().Results().At(i).Type()
-		a.setResult(call, i, vals{{loc: loc{a.p.paths.origin(origin{kind: originExternal, site: call, index: i, aggregate: isAggregate(t)}), rootPath}}}, may)
+		a.setResult(call, i, vals{{loc: loc{a.p.paths.origin(origin{kind: originExternal, site: call, index: i, typ: t, aggregate: isAggregate(t)}), rootPath}}}, may)
 	}
 }
 

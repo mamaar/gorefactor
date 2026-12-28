@@ -27,6 +27,7 @@ type origin struct {
 	index  int // of the parameter, capture, result, or object among those a call makes
 	global *ssa.Global
 	site   ssa.Instruction
+	typ    gotypes.Type // of the object, or nil when it stands for several
 	// aggregate is set when the object is a struct or array held in place, not
 	// a pointer or other reference.
 	aggregate bool
@@ -228,6 +229,16 @@ func (p *path) render(name string) string {
 	}
 
 	return b.String()
+}
+
+func paramOrigin(fn *ssa.Function, i int) origin {
+	t := fn.Params[i].Type()
+	return origin{kind: originParam, index: i, typ: t, aggregate: isAggregate(t)}
+}
+
+func captureOrigin(fn *ssa.Function, i int) origin {
+	t := fn.FreeVars[i].Type()
+	return origin{kind: originCapture, index: i, typ: t, aggregate: isAggregate(t)}
 }
 
 // loc is a place in memory: the part of an object a path leads to.

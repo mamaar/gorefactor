@@ -611,14 +611,14 @@ func (t *tracer) inside(a *flow, s *site, callee target, l loc) []locMay {
 
 	for i, arg := range argsOf(s) {
 		if i < len(callee.fn.Params) {
-			add(arg, origin{kind: originParam, index: i, aggregate: isAggregate(callee.fn.Params[i].Type())})
+			add(arg, paramOrigin(callee.fn, i))
 		}
 	}
 
 	mc, ok := s.instr.Common().Value.(*ssa.MakeClosure)
 	if ok && mc.Fn == callee.fn {
 		for i, b := range mc.Bindings {
-			add(b, origin{kind: originCapture, index: i, aggregate: isAggregate(callee.fn.FreeVars[i].Type())})
+			add(b, captureOrigin(callee.fn, i))
 		}
 	}
 
@@ -935,7 +935,7 @@ func (t *tracer) captureWith(it reached, a *flow, mc *ssa.MakeClosure) {
 				at = t.p.paths.add(at, e)
 			}
 
-			o := t.p.paths.origin(origin{kind: originCapture, index: i, aggregate: isAggregate(fn.FreeVars[i].Type())})
+			o := t.p.paths.origin(captureOrigin(fn, i))
 			t.capture(it, mc, i, item{loc: loc{o, at}}, v.may)
 		}
 	}

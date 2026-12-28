@@ -653,3 +653,30 @@ func TestSummary_ManyEffectsAreTakenTogetherAndNotDropped(t *testing.T) {
 		}
 	}
 }
+
+func TestSummary_ACollapsedPlaceOnlyGivesValuesOfAFittingType(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": `package a
+
+import "strings"
+
+type N struct {
+	Next *N
+	Name string
+	Kid  *K
+}
+
+type K struct{ V int }
+
+func F(n *N, k *K) {
+	n.Next.Next.Kid = k
+	n.Next.Next.Name = strings.Trim("a", "b")
+	n.Next.Next.Next.Kid.V = 1
+}
+`})
+
+	for _, e := range effectsOf(t, p, "F") {
+		if strings.Contains(e, "result of") || strings.Contains(e, "parameter[1].") && !strings.Contains(e, "parameter[1].V") {
+			t.Errorf("a value of another type is stepped into: %s", e)
+		}
+	}
+}

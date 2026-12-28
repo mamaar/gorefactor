@@ -177,7 +177,7 @@ func (tr translation) uncertain() bool {
 func (tr translation) renamed(o *origin) *origin {
 	made := origin{kind: originAlloc, site: tr.call}
 	if !tr.a.group[tr.target.fn] {
-		made.index, made.aggregate = tr.sum.ordinals[o], o.aggregate
+		made.index, made.typ, made.aggregate = tr.sum.ordinals[o], o.typ, o.aggregate
 	}
 
 	return tr.a.p.paths.origin(made)
