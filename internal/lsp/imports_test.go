@@ -482,6 +482,43 @@ func TestServe_OrganizeImportsKeepsWindowsLineEnds(t *testing.T) {
 	}
 }
 
+func TestServe_OrganizeImportsNamesTheVersionItEdits(t *testing.T) {
+	root, path := writeModule(t, "package a\n")
+	c := connect(t)
+
+	r := c.ask(t, "initialize", map[string]any{
+		"rootUri":      uriOf(root),
+		"capabilities": map[string]any{"workspace": map[string]any{"workspaceEdit": map[string]any{"documentChanges": true}}},
+	})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	open(t, c, path, "package a\n\nimport \"os\"\n")
+
+	r = c.ask(t, "textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"range":        span{},
+		"context":      map[string]any{"diagnostics": []any{}, "only": []string{organizeImports}},
+	})
+
+	var actions []codeAction
+
+	err := json.Unmarshal(r.Result, &actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(actions) != 1 || len(actions[0].Edit.DocumentChanges) != 1 || actions[0].Edit.Changes != nil {
+		t.Fatalf("got %s, want one edit of a document", r.Result)
+	}
+
+	version := actions[0].Edit.DocumentChanges[0].TextDocument.Version
+	if version == nil || *version != 1 {
+		t.Errorf("got %s, want version 1", r.Result)
+	}
+}
+
 func TestServe_RangeFormattingChangesOnlyTheLinesSelected(t *testing.T) {
 	text := "package a\n\nvar  x=1\nvar  y=2\n\n// \U0001F600\nfunc f[T any]( v T ) {}\n"
 

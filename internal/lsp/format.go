@@ -200,7 +200,7 @@ func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, para
 
 	edits := s.lineEdits(content, string(after))
 	if len(edits) > 0 {
-		edit := workspaceEdit{Changes: map[string][]textEdit{p.TextDocument.URI: edits}}
+		edit := s.editOfFiles(map[string][]textEdit{path: edits}, s.diagnosis.versions())
 		actions = append(actions, codeAction{Title: "Organize imports", Kind: organizeImports, Edit: edit})
 	}
 
