@@ -38,7 +38,7 @@ The types of dependencies come from the Go build cache. The first load after a G
 
 ## Language server
 
-`gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
+`gorefactor-lsp` answers completion, go to definition, go to type definition, go to implementations, find references, hover, call
 hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, quick fixes, rename, formatting and organizing
 imports over the Language Server Protocol on stdio, for editors and viewers.
 
@@ -64,6 +64,7 @@ imports over the Language Server Protocol on stdio, for editors and viewers.
 - Workspace symbols hold the letters of the query in order, whatever their case: exact names first, then prefixes, then
   word starts (`rs` for `ReadStream`), then the rest, at most 100. A field or method is named `Type.Name` and matched by
   its own name unless the query has a dot. Files that build constraints leave out are searched; dependencies are not.
+- [Completion](#completion) works on code as it is typed.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 - [Diagnostics](#diagnostics) are compiler errors, `go vet` findings and gorefactor's own findings.
 - [Formatting and imports](#formatting-and-imports) are `gofmt` and what gopls does on save.
@@ -78,6 +79,24 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 `go.work` closest above a folder are followed too. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
+
+### Completion
+
+`textDocument/completion` offers names in scope, fields and methods after a dot (promoted ones too), what a package
+declares, the fields a struct literal has not set, keywords, labels, import paths, package clauses, packages that are
+not imported yet and a `func` literal where a function is wanted. Nothing is offered in comments, strings and numbers,
+or where a new name is being declared.
+
+- The file need not parse: the rest of the statement is closed and unfinished parts elsewhere are passed over, as for
+  lookups and outlines. Diagnostics, quick fixes, rename and organizing imports never see the repaired text.
+- Names that start with what was typed come before those that only hold its letters. Then what fits the expected type or
+  the syntax, what is named like what it goes into, what the file and package already select from the same operand, and
+  how near it is declared. The order is given in `sortText`. A list is cut at 100 and then marked incomplete.
+- Calls get placeholders for their parameters only if the client takes snippets. With `insertReplaceSupport` the client
+  chooses whether to replace the rest of the name it is in.
+- A package that is not imported brings the edit that imports it in `additionalTextEdits`. It is the one organizing
+  imports would add, or else each that the name can stand for is offered, its path in the detail.
+- `completionItem/resolve` adds the doc comment.
 
 ### Formatting and imports
 

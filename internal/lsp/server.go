@@ -1,4 +1,4 @@
-// Package lsp serves go to definition, type definition and implementations,
+// Package lsp serves completion, go to definition, type definition and implementations,
 // find references, rename, hover, call and type hierarchies, symbols,
 // diagnostics, quick fixes, formatting and organized imports over the Language Server Protocol. It answers
 // for the text of open documents. Edits to other files it learns from the
@@ -99,6 +99,7 @@ type server struct {
 	// documentChanges says that edits may name the version of a document.
 	documentChanges bool
 	publishes       bool // the client takes diagnostics unasked
+	completions     completionSupport
 
 	folders          []string
 	clientWatches    bool // the client tells of changed files
@@ -119,7 +120,9 @@ type method func(s *server, ctx context.Context, snap *navigation.Snapshot, para
 var methods = map[string]method{
 	"callHierarchy/incomingCalls":       (*server).incomingCalls,
 	"callHierarchy/outgoingCalls":       (*server).outgoingCalls,
+	"completionItem/resolve":            (*server).resolveCompletion,
 	"textDocument/codeAction":           (*server).codeAction,
+	"textDocument/completion":           (*server).completion,
 	"textDocument/definition":           (*server).definition,
 	"textDocument/diagnostic":           (*server).diagnostic,
 	"textDocument/documentSymbol":       (*server).documentSymbol,
@@ -690,6 +693,13 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				Hover              struct {
 					ContentFormat []string `json:"contentFormat"`
 				} `json:"hover"`
+				Completion struct {
+					CompletionItem struct {
+						SnippetSupport       bool     `json:"snippetSupport"`
+						InsertReplaceSupport bool     `json:"insertReplaceSupport"`
+						DocumentationFormat  []string `json:"documentationFormat"`
+					} `json:"completionItem"`
+				} `json:"completion"`
 				DocumentSymbol struct {
 					Hierarchical bool `json:"hierarchicalDocumentSymbolSupport"`
 				} `json:"documentSymbol"`
@@ -725,6 +735,13 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.markdown = slices.Contains(p.Capabilities.TextDocument.Hover.ContentFormat, "markdown")
 	s.nestedSymbols = p.Capabilities.TextDocument.DocumentSymbol.Hierarchical
 	s.publishes = p.Capabilities.TextDocument.PublishDiagnostics != nil
+
+	item := p.Capabilities.TextDocument.Completion.CompletionItem
+	s.completions = completionSupport{
+		snippets:      item.SnippetSupport,
+		insertReplace: item.InsertReplaceSupport,
+		markdown:      slices.Contains(item.DocumentationFormat, "markdown"),
+	}
 	s.folders = folderPaths(folders)
 	s.nav = navigation.New(s.logger, s.folders...)
 	// The client's patterns are relative to its folders, so without any it watches nothing.
@@ -744,6 +761,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	capabilities := map[string]any{
 		"positionEncoding":        s.encoding,
 		"textDocumentSync":        map[string]any{"openClose": true, "change": fullSync, "save": true},
+		"completionProvider":      map[string]any{"triggerCharacters": []string{"."}, "resolveProvider": true},
 		"definitionProvider":      true,
 		"typeDefinitionProvider":  true,
 		"hoverProvider":           true,
