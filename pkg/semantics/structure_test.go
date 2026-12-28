@@ -26,7 +26,7 @@ func odd(n int) { even(n - 1) }
 		"b/b.go": "package b\n\nfunc Do(f func()) { f(); leaf() }\n\nfunc leaf() {}\n",
 	})
 
-	got, err := p.CallStructure(StructureQuery{})
+	got, err := p.CallStructure(t.Context(), StructureQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestCallStructure_ScopeAndLimit(t *testing.T) {
 		"b/b.go": "package b\n\nfunc B() {}\n",
 	})
 
-	got, err := p.CallStructure(StructureQuery{Scope: []string{mod + "a"}, Limit: 1})
+	got, err := p.CallStructure(t.Context(), StructureQuery{Scope: []string{mod + "a"}, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

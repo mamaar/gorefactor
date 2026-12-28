@@ -318,9 +318,9 @@ A mutant marked `leaves_unused` only differs from code that compiles by a variab
 
 `call_graph`, `function_summary`, `value_flow`, `object_mutations`, `field_usage`, `shared_state` and `call_structure` answer from the [SSA form](https://pkg.go.dev/golang.org/x/tools/go/ssa) of the workspace. They return facts with the places that show them, and no judgement of the code. The Go package behind them is `pkg/semantics`.
 
-**Certainty.** A `proven` fact holds whenever the code at its position runs. A `potential` one is one of several possibilities: a callee among several, a value merged from two branches, an element of a container. Neither says that the code does run.
+**Certainty.** A `proven` fact holds whenever the code at its position runs. A `potential` one is one of several possibilities: a callee among several, a value merged from two branches or with a constant, an element of a container, something only some instances of a generic function do. Neither says that the code does run.
 
-**Names.** Functions have ids such as `example.com/m/billing.Invoice.Charge`, with `$1` for the first closure in one. Every tool that takes a `symbol` accepts an id. Objects are named by where a function gets them: `receiver.db`, `parameter[0].Items[*].Price`, `captured total`, a global variable, or the place that allocates them. `[*]` stands for any element and a trailing `...` for any fields that follow.
+**Names.** Functions have ids such as `example.com/m/billing.Invoice.Charge`, with `$1` for the first closure in one. Every tool that takes a `symbol` accepts an id. Objects are named by where a function gets them: `receiver.db`, `parameter[0].Items[*].Price`, `captured total`, a global variable, or the place that allocates them. `[*]` stands for any element, `[key]` for any key of a map, and a trailing `...` for any fields that follow.
 
 ```
 billing.Charge
@@ -333,18 +333,19 @@ billing.Charge
 
 **Build configurations.** A query is answered under one configuration: `build_config`, or the first one that declares what is asked about. Test files are left out unless `include_tests` is set.
 
-**Performance.** The SSA form is built on the first query and kept until a source file changes; summaries are computed for the functions a query reaches, and kept too. On this repository (180,000 lines, 7,000 functions) building takes 0.6 s, resolving all calls 0.3 s, and most queries less than a second after that. The summaries of the whole workspace take about 15 s, and with them the analysis holds some 400 MB. `go test ./pkg/semantics -run - -bench .` measures all three.
+**Performance.** The SSA form is built on the first query and kept until a source file changes; summaries are computed for the functions a query reaches, and kept too. On this repository (180,000 lines, 7,000 functions) building takes 0.6 s, resolving all calls 0.3 s, and most queries less than a second after that. The summaries of the whole workspace take about 17 s, and with them the analysis holds some 400 MB. Functions that all call each other, as in a decoder, cost more than others of their size. What is kept for a build configuration other than the first is dropped after each query. A cancelled query stops, and keeps the summaries it has computed. `go test ./pkg/semantics -run - -bench .` measures all three.
 
 **Limitations.**
 
 - Code outside the workspace is not analysed: calls into it have unknown effects, and callbacks it is handed as interface values are not known to be called. Function values it is handed count as called from there.
 - Packages that do not type-check, or that use cgo types, are listed in `unanalyzed_packages`.
-- Two parameters, or a parameter and a global variable, are taken not to point to the same object.
+- Parameters, global variables, results of unknown code, and different fields of one of them are taken not to point to the same object.
 - The order of statements counts only for telling whether a stored value is the one read. A write that is always overwritten still counts.
 - The elements of a container are not told apart. Recursive data is followed for one round, then summarised with `...`.
 - Reflection, `unsafe` and assembly are not followed.
 - Sizes are bounded: values with more than 24 origins, objects with more than 100 stores, functions with more than 300 effects and calls with more than 16 possible callees are taken together or counted as unknown. A summary that lost stores to a bound is marked `incomplete`.
-- `shared_state` does not know about locks.
+- `unknown` in a summary names every such call of the function itself, but of those further down only one for each object handed over.
+- `shared_state` does not know about locks. Goroutines are those started by a `go` statement, `sync.WaitGroup.Go`, `errgroup.Group.Go` and `time.AfterFunc`. One started by a callee that waits for a group or receives from a channel is taken to have ended when the callee returns.
 
 ## Build configurations
 

@@ -1,10 +1,13 @@
 package semantics
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"go/token"
 	gotypes "go/types"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,7 +62,8 @@ const (
 	StepMerged    StepKind = "merged"    // is one of the values a variable can have
 	StepCaptured  StepKind = "captured"
 	StepUnknown   StepKind = "unknown_code" // passed to, or from, code not analysed
-	StepMade      StepKind = "made"         // allocated, or a constant
+	StepMade      StepKind = "made"         // allocated, a constant or a function
+	StepParameter StepKind = "parameter"    // given by the callers of the function
 )
 
 // FlowStep is one place a value gets to.
@@ -78,7 +82,7 @@ type FlowStep struct {
 }
 
 // ValueFlow follows a value through assignments, memory and calls.
-func (p *Program) ValueFlow(q ValueFlowQuery) (*ValueFlow, error) {
+func (p *Program) ValueFlow(ctx context.Context, q ValueFlowQuery) (_ *ValueFlow, err error) {
 	if q.Direction != Forward && q.Direction != Backward {
 		return nil, fmt.Errorf("direction must be %s or %s, not %q", Forward, Backward, q.Direction)
 	}
@@ -87,8 +91,8 @@ func (p *Program) ValueFlow(q ValueFlowQuery) (*ValueFlow, error) {
 		return nil, errors.New("depth must be positive")
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock(ctx)
+	defer p.unlock(&err)
 
 	id, err := p.resolve(q.Symbol, q.Package)
 	if err != nil {
@@ -116,6 +120,8 @@ func (p *Program) ValueFlow(q ValueFlowQuery) (*ValueFlow, error) {
 	}
 
 	for len(t.queue) > 0 {
+		p.checkCanceled()
+
 		next := t.queue[0]
 		t.queue = t.queue[1:]
 
@@ -131,6 +137,7 @@ func (p *Program) ValueFlow(q ValueFlowQuery) (*ValueFlow, error) {
 
 // flowOf returns the values of fn, analysed with the summaries of its callees.
 func (p *Program) flowOf(fn *ssa.Function) *flow {
+	p.checkCanceled()
 	p.summarize([]*ssa.Function{fn})
 
 	members := make(map[*ssa.Function]bool)
@@ -172,9 +179,15 @@ type reached struct {
 	depth int // calls crossed
 }
 
+// place is an instruction, or a parameter.
+type place interface {
+	Parent() *ssa.Function
+	Pos() token.Pos
+}
+
 type reportKey struct {
 	kind  StepKind
-	at    ssa.Instruction
+	at    place
 	value string
 }
 
@@ -202,14 +215,23 @@ func (t *tracer) flow(fn *ssa.Function) *flow {
 
 // begin queues what name means in fn.
 func (t *tracer) begin(fn *ssa.Function, name string) error {
-	base, fields, _ := strings.Cut(name, ".")
+	at := len(name)
+
+	for _, sep := range []string{".", "[*]", "[key]"} {
+		i := strings.Index(name, sep)
+		if i >= 0 {
+			at = min(at, i)
+		}
+	}
+
+	base, steps := name[:at], name[at:]
 
 	v, results, err := start(fn, base)
 	if err != nil {
 		return err
 	}
 
-	if results < 0 && fields == "" {
+	if results < 0 && steps == "" {
 		t.push(item{fn: fn, value: v, index: -1}, reached{step: -1})
 		return nil
 	}
@@ -217,7 +239,7 @@ func (t *tracer) begin(fn *ssa.Function, name string) error {
 	if results < 0 {
 		_, captured := v.(*ssa.FreeVar)
 
-		l, err := t.place(fn, v, captured, fields)
+		l, err := t.place(fn, v, captured, steps)
 		if err != nil {
 			return err
 		}
@@ -234,12 +256,12 @@ func (t *tracer) begin(fn *ssa.Function, name string) error {
 		}
 
 		v := ret.Results[results]
-		if fields == "" {
+		if steps == "" {
 			t.push(item{fn: fn, value: v, index: -1}, reached{step: -1})
 			continue
 		}
 
-		l, err := t.place(fn, v, false, fields)
+		l, err := t.place(fn, v, false, steps)
 		if err != nil {
 			return err
 		}
@@ -296,9 +318,9 @@ func invalid(format string, args ...any) error {
 	return &types.RefactorError{Type: types.InvalidOperation, Message: fmt.Sprintf(format, args...)}
 }
 
-// place returns the location of fields of v. For a captured variable v is its
+// place returns the location steps lead to from v, as in ".Items[*].Price". For a captured variable v is its
 // address.
-func (t *tracer) place(fn *ssa.Function, v ssa.Value, address bool, fields string) (loc, error) {
+func (t *tracer) place(fn *ssa.Function, v ssa.Value, address bool, steps string) (loc, error) {
 	a := t.flow(fn)
 	typ := v.Type()
 
@@ -313,8 +335,40 @@ func (t *tracer) place(fn *ssa.Function, v ssa.Value, address bool, fields strin
 		typ = pointee(typ)
 	}
 
-	for name := range strings.SplitSeq(fields, ".") {
-		name, elements := strings.CutSuffix(name, "[*]")
+	for steps != "" {
+		rest, ok := strings.CutPrefix(steps, "[*]")
+		if ok {
+			of := elementOf(typ)
+			if of == nil {
+				return loc{}, invalid("%s has no elements", typeName(typ))
+			}
+
+			at.path = t.p.paths.add(at.path, indexElem(typ))
+			typ, steps = of, rest
+
+			continue
+		}
+
+		rest, ok = strings.CutPrefix(steps, "[key]")
+		if ok {
+			m, ok := typ.Underlying().(*gotypes.Map)
+			if !ok {
+				return loc{}, invalid("%s has no keys", typeName(typ))
+			}
+
+			at.path = t.p.paths.add(at.path, keyElem(typ))
+			typ, steps = m.Key(), rest
+
+			continue
+		}
+
+		name := strings.TrimPrefix(steps, ".")
+		steps = ""
+
+		end := strings.IndexAny(name, ".[")
+		if end >= 0 {
+			name, steps = name[:end], name[end:]
+		}
 
 		st, ok := pointee(typ).Underlying().(*gotypes.Struct)
 		if !ok {
@@ -332,17 +386,6 @@ func (t *tracer) place(fn *ssa.Function, v ssa.Value, address bool, fields strin
 
 		at.path = t.p.paths.add(at.path, fieldElem(typ, i))
 		typ = st.Field(i).Type()
-
-		if elements {
-			at.path = t.p.paths.add(at.path, indexElem(typ))
-
-			container, ok := typ.Underlying().(interface{ Elem() gotypes.Type })
-			if !ok {
-				return loc{}, invalid("%s has no elements", typeName(typ))
-			}
-
-			typ = container.Elem()
-		}
 	}
 
 	return at, nil
@@ -360,8 +403,20 @@ func (t *tracer) push(it item, r reached) {
 
 // report adds a step after from, unless the same is there from another call
 // chain, and returns what continues from it. ok is false when a bound is hit.
-func (t *tracer) report(from reached, kind StepKind, at ssa.Instruction, value, callee string, may bool) (r reached, ok bool) {
+// Steps in a wrapper are not shown: the source has no such function.
+func (t *tracer) report(from reached, kind StepKind, at place, value, callee string, may bool) (r reached, ok bool) {
 	may = may || from.may
+	if isWrapper(at.Parent()) {
+		return reached{step: from.step, may: may, depth: from.depth}, true
+	}
+
+	pos := at.Pos()
+
+	instr, ok := at.(ssa.Instruction)
+	if ok {
+		pos = positionOf(instr)
+	}
+
 	key := reportKey{kind, at, value + " " + callee}
 
 	i, known := t.reported[key]
@@ -375,16 +430,27 @@ func (t *tracer) report(from reached, kind StepKind, at ssa.Instruction, value, 
 		t.reported[key] = i
 		t.out.Steps = append(t.out.Steps, FlowStep{
 			Kind: kind, Value: value, From: from.step, Function: t.p.idFor(at.Parent()), Callee: callee,
-			Certainty: certainty(may), Position: t.p.position(positionOf(at)),
+			Certainty: certainty(may), Position: t.p.position(pos),
 		})
 	}
 
 	return reached{step: i, may: may, depth: from.depth}, true
 }
 
-// tooDeep reports whether it is as many calls away as asked for.
+// crossed returns how many calls a call in fn counts for: a wrapper and what it
+// calls are one.
+func crossed(fn *ssa.Function) int {
+	if isWrapper(fn) {
+		return 0
+	}
+
+	return 1
+}
+
+// tooDeep reports whether a call in the function of it is more calls away than
+// asked for.
 func (t *tracer) tooDeep(it reached) bool {
-	if it.depth < t.q.Depth {
+	if it.depth+crossed(it.fn) <= t.q.Depth {
 		return false
 	}
 
@@ -410,15 +476,13 @@ func (t *tracer) outward(it reached) (sites []*site, outer *frame) {
 		return []*site{t.p.graph.byInstr[it.frame.call]}, it.frame.outer
 	}
 
-	if it.depth >= t.q.Depth {
-		t.out.Truncated = t.out.Truncated || len(t.p.graph.callers[t.p.ids[it.fn]]) > 0
-		return nil, nil
-	}
-
-	for _, s := range t.p.graph.callers[t.p.ids[it.fn]] {
-		if slices.ContainsFunc(s.targets, func(x target) bool { return x.fn == it.fn }) {
-			sites = append(sites, s)
+	for _, s := range t.p.graph.direct[it.fn] {
+		if it.depth+crossed(s.caller) > t.q.Depth {
+			t.out.Truncated = true
+			continue
 		}
+
+		sites = append(sites, s)
 	}
 
 	return sites, nil
@@ -465,6 +529,7 @@ func (a *flow) loads() []access {
 			add(v, v.X, indexElem(v.X.Type()), v.CommaOk, 0)
 		case *ssa.Next:
 			if !v.IsString {
+				add(v, v.Iter, keyElem(v.Iter.(*ssa.Range).X.Type()), true, 1)
 				add(v, v.Iter, indexElem(v.Iter.(*ssa.Range).X.Type()), true, 2)
 			}
 		case *ssa.Select:
@@ -493,6 +558,7 @@ func (a *flow) stores() []access {
 			out = append(out, access{v, v.Val, -1, a.steps(a.of(v.Addr), derefElem(v.Addr.Type()))})
 		case *ssa.MapUpdate:
 			out = append(out, access{v, v.Value, -1, a.steps(a.of(v.Map), indexElem(v.Map.Type()))})
+			out = append(out, access{v, v.Key, -1, a.steps(a.of(v.Map), keyElem(v.Map.Type()))})
 		case *ssa.Send:
 			out = append(out, access{v, v.X, -1, a.steps(a.of(v.Chan), indexElem(v.Chan.Type()))})
 		case *ssa.Select:
@@ -501,6 +567,42 @@ func (a *flow) stores() []access {
 					out = append(out, access{v, state.Send, -1, a.steps(a.of(state.Chan), indexElem(state.Chan.Type()))})
 				}
 			}
+		}
+	}
+
+	return out
+}
+
+// spread is a call of append or copy, which stores the elements of one slice as
+// those of another.
+type spread struct {
+	at       ssa.CallInstruction
+	from, to []locMay
+}
+
+func (a *flow) spreads() []spread {
+	var out []spread
+
+	for instr := range a.instructions() {
+		call, ok := instr.(*ssa.Call)
+		if !ok || len(call.Call.Args) < 2 || elementOf(call.Call.Args[1].Type()) == nil {
+			continue
+		}
+
+		builtin, ok := call.Call.Value.(*ssa.Builtin)
+		if !ok {
+			continue
+		}
+
+		args := call.Call.Args
+		e := indexElem(args[0].Type())
+		from, old := a.steps(a.of(args[1]), e), a.steps(a.of(args[0]), e)
+
+		switch builtin.Name() {
+		case "copy":
+			out = append(out, spread{call, from, old})
+		case "append":
+			out = append(out, spread{call, from, a.steps(a.of(call), e)}, spread{call, old, a.steps(a.made(call, call.Type(), false), e)})
 		}
 	}
 
@@ -558,9 +660,30 @@ func (t *tracer) matching(all []access, l loc, visit func(x access, may bool)) {
 	}
 }
 
+// spreadTo calls visit with where from, places that x moves, takes l.
+func (t *tracer) spreadTo(from, to []locMay, l loc, visit func(locMay)) {
+	for _, f := range from {
+		if f.origin != l.origin {
+			continue
+		}
+
+		rest, under := whole(t.p.paths.closed(l.path)).under(whole(t.p.paths.closed(f.path)))
+		if !under {
+			continue
+		}
+
+		for _, dest := range to {
+			moved := t.p.paths.extend(dest.loc, rest)
+			if moved != l {
+				visit(locMay{moved, true})
+			}
+		}
+	}
+}
+
 // beyond returns the steps from what v refers to on to l, or false when l is
 // not part of it. They continue from a parameter that is given v.
-func (t *tracer) beyond(v val, typ gotypes.Type, l loc) ([]elem, bool) {
+func (t *tracer) beyond(v val, l loc) ([]elem, bool) {
 	if v.origin != l.origin {
 		return nil, false
 	}
@@ -570,8 +693,8 @@ func (t *tracer) beyond(v val, typ gotypes.Type, l loc) ([]elem, bool) {
 		return nil, false
 	}
 
-	if v.addr {
-		rest = append([]elem{derefElem(typ)}, rest...)
+	if v.addr && (len(rest) == 0 || !v.aggregate()) {
+		rest = slices.Concat([]elem{{kind: elemDeref, aggregate: v.aggregate()}}, rest)
 	}
 
 	return rest, true
@@ -586,25 +709,23 @@ func (t *tracer) inside(a *flow, s *site, callee target, l loc) []locMay {
 
 	var out []locMay
 
-	add := func(given ssa.Value, o origin) {
+	add := func(given ssa.Value, param origin) {
+		o := t.p.paths.origin(param)
+
 		vs := a.of(given)
 		for _, v := range vs {
 			for _, name := range t.names(a, l) {
-				rest, ok := t.beyond(v, given.Type(), name.loc)
+				rest, ok := t.beyond(v, name.loc)
 				if !ok {
 					continue
 				}
 
-				at := rootPath
-				for _, e := range rest {
-					at = t.p.paths.add(at, e)
-				}
-
+				at := t.p.paths.extend(loc{o, rootPath}, rest)
 				if l.path.open {
-					at = t.p.paths.opened(at)
+					at.path = t.p.paths.opened(at.path)
 				}
 
-				out = append(out, locMay{loc{t.p.paths.origin(o), at}, name.may || v.may || len(vs) > 1})
+				out = append(out, locMay{at, name.may || v.may || len(vs) > 1})
 			}
 		}
 	}
@@ -649,18 +770,14 @@ func (t *tracer) names(a *flow, l loc) []locMay {
 					continue
 				}
 
-				rest, ok := t.beyond(val{ref: c.val}, gotypes.NewPointer(gotypes.Typ[gotypes.Int]), out[i].loc)
+				rest, ok := t.beyond(val{ref: c.val}, out[i].loc)
 				if !ok {
 					continue
 				}
 
-				at := c.loc.path
-				for _, e := range rest {
-					at = t.p.paths.add(at, e)
-				}
-
-				if !slices.ContainsFunc(out, func(have locMay) bool { return have.loc == loc{o, at} }) {
-					out = append(out, locMay{loc{o, at}, true})
+				at := t.p.paths.extend(c.loc, rest)
+				if !slices.ContainsFunc(out, func(have locMay) bool { return have.loc == at }) {
+					out = append(out, locMay{at, true})
 				}
 			}
 		}
@@ -720,6 +837,10 @@ func (t *tracer) forward(it reached) {
 			carry(StepMerged, v, cmpName(v.Comment, v.Name()), true)
 		case *ssa.ChangeType, *ssa.Convert, *ssa.MultiConvert, *ssa.ChangeInterface, *ssa.MakeInterface, *ssa.SliceToArrayPointer:
 			carry(StepConverted, v, typeName(v.(ssa.Value).Type()), false)
+		case *ssa.Slice:
+			if v.X == it.value && elementOf(v.Type()) != nil {
+				carry(StepConverted, v, "slice", false)
+			}
 		case *ssa.TypeAssert:
 			next, ok := t.report(it, StepConverted, v, typeName(v.AssertedType), "", false)
 			if ok {
@@ -794,7 +915,7 @@ func (t *tracer) leave(it reached, at *ssa.Return, i int, may bool) {
 		}
 
 		if it.frame == nil {
-			result.depth++
+			result.depth += crossed(s.caller)
 		}
 
 		index := -1
@@ -836,7 +957,7 @@ func (t *tracer) pass(it reached, call ssa.CallInstruction) {
 
 			next, ok := t.report(it, StepArgument, call, paramName(callee.fn, i), t.p.idFor(callee.fn), may)
 			if ok {
-				next.depth++
+				next.depth += crossed(it.fn)
 				t.push(item{fn: callee.fn, frame: t.into(it.frame, call), value: callee.fn.Params[i], index: -1}, next)
 			}
 		}
@@ -867,7 +988,7 @@ func (t *tracer) capture(it reached, mc *ssa.MakeClosure, i int, in item, may bo
 
 	next, ok := t.report(it, StepCaptured, mc, "captured "+in.fn.FreeVars[i].Name(), t.p.idFor(in.fn), may)
 	if ok {
-		next.depth++
+		next.depth += crossed(it.fn)
 		t.push(in, next)
 	}
 }
@@ -892,19 +1013,19 @@ func (t *tracer) forwardPlace(it reached) {
 		}
 
 		for _, v := range a.of(x.value) {
-			rest, ok := t.beyond(v, x.value.Type(), it.loc)
+			rest, ok := t.beyond(v, it.loc)
 			if !ok || v.addr {
 				continue
 			}
 
 			for _, l := range x.locs {
-				for _, e := range rest {
-					l.path = t.p.paths.add(l.path, e)
-				}
-
-				t.stored(it, access{at: x.at, value: x.value, locs: []locMay{{l.loc, l.may || v.may}}})
+				t.stored(it, access{at: x.at, value: x.value, locs: []locMay{{t.p.paths.extend(l.loc, rest), l.may || v.may}}})
 			}
 		}
+	}
+
+	for _, x := range a.spreads() {
+		t.spreadTo(x.from, x.to, it.loc, func(l locMay) { t.stored(it, access{at: x.at, locs: []locMay{l}}) })
 	}
 
 	for instr := range a.instructions() {
@@ -925,18 +1046,13 @@ func (t *tracer) captureWith(it reached, a *flow, mc *ssa.MakeClosure) {
 
 	for i, b := range mc.Bindings {
 		for _, v := range a.of(b) {
-			rest, ok := t.beyond(v, b.Type(), it.loc)
+			rest, ok := t.beyond(v, it.loc)
 			if !ok {
 				continue
 			}
 
-			at := rootPath
-			for _, e := range rest {
-				at = t.p.paths.add(at, e)
-			}
-
-			o := t.p.paths.origin(captureOrigin(fn, i))
-			t.capture(it, mc, i, item{loc: loc{o, at}}, v.may)
+			captured := loc{t.p.paths.origin(captureOrigin(fn, i)), rootPath}
+			t.capture(it, mc, i, item{loc: t.p.paths.extend(captured, rest)}, v.may)
 		}
 	}
 }
@@ -966,7 +1082,7 @@ func (t *tracer) passWith(it reached, a *flow, call ssa.CallInstruction) {
 
 			next, ok := t.report(it, StepArgument, call, t.p.name(callee.fn, l.loc, false), t.p.idFor(callee.fn), l.may || callee.resolution != Exact)
 			if ok {
-				next.depth++
+				next.depth += crossed(it.fn)
 				t.push(item{fn: callee.fn, frame: t.into(it.frame, call), loc: l.loc}, next)
 			}
 		}
@@ -984,7 +1100,7 @@ func (t *tracer) leads(a *flow, s *site, l loc) bool {
 	return slices.ContainsFunc(argsOf(s), func(arg ssa.Value) bool {
 		return slices.ContainsFunc(a.of(arg), func(v val) bool {
 			return slices.ContainsFunc(names, func(name locMay) bool {
-				_, ok := t.beyond(v, arg.Type(), name.loc)
+				_, ok := t.beyond(v, name.loc)
 				return ok
 			})
 		})
@@ -1006,7 +1122,7 @@ func (t *tracer) uses(sum *summary, l loc) bool {
 
 	return slices.ContainsFunc(sum.results, func(vs vals) bool {
 		return slices.ContainsFunc(vs, func(v val) bool {
-			_, part := t.beyond(v, gotypes.Typ[gotypes.Int], l)
+			_, part := t.beyond(v, l)
 			return part || v.loc == l
 		})
 	})
@@ -1045,7 +1161,7 @@ func (t *tracer) leaveWith(it reached, a *flow) {
 			next.may = next.may || l.may || callee.resolution != Exact
 
 			if it.frame == nil {
-				next.depth++
+				next.depth += crossed(s.caller)
 			}
 
 			t.push(item{fn: s.caller, frame: outer, loc: l.loc, written: true}, next)
@@ -1063,12 +1179,21 @@ func (t *tracer) backward(it reached) {
 	from := func(kind StepKind, at ssa.Instruction, name string, v ssa.Value, may bool) {
 		next, ok := t.report(it, kind, at, name, "", may)
 		if ok {
-			t.push(item{fn: it.fn, frame: it.frame, value: v, index: -1}, next)
+			t.back(item{fn: it.fn, frame: it.frame, value: v, index: -1}, next, at)
 		}
 	}
 
 	switch v := it.value.(type) {
 	case *ssa.Parameter:
+		if it.frame == nil && it.step >= 0 {
+			next, ok := t.report(it, StepParameter, v, paramName(it.fn, slices.Index(it.fn.Params, v)), "", false)
+			if !ok {
+				return
+			}
+
+			it.step = next.step
+		}
+
 		t.backToCallers(it, slices.Index(it.fn.Params, v))
 	case *ssa.FreeVar:
 		t.backToBindings(it, slices.Index(it.fn.FreeVars, v))
@@ -1088,6 +1213,10 @@ func (t *tracer) backward(it reached) {
 		from(StepConverted, v, typeName(v.Type()), v.X, false)
 	case *ssa.SliceToArrayPointer:
 		from(StepConverted, v, typeName(v.Type()), v.X, false)
+	case *ssa.Slice:
+		if elementOf(v.X.Type()) != nil {
+			from(StepConverted, v, "slice", v.X, false)
+		}
 	case *ssa.TypeAssert:
 		from(StepConverted, v, typeName(v.AssertedType), v.X, false)
 	case *ssa.Extract:
@@ -1104,7 +1233,9 @@ func (t *tracer) backward(it reached) {
 		}
 
 		for _, l := range x.locs {
-			next, ok := t.report(it, StepLoaded, x.at, t.p.name(it.fn, l.loc, false), "", l.may || len(x.locs) > 1)
+			vs := a.of(it.value)
+
+			next, ok := t.report(it, StepLoaded, x.at, t.p.name(it.fn, l.loc, false), "", l.may || len(x.locs) > 1 || len(vs) > 0 && (len(vs) > 1 || vs[0].may))
 			if ok {
 				t.push(item{fn: it.fn, frame: it.frame, loc: l.loc}, next)
 			}
@@ -1129,19 +1260,23 @@ func (t *tracer) backToCallers(it reached, i int) {
 		}
 
 		if it.frame == nil {
-			next.depth++
+			next.depth += crossed(s.caller)
 		}
 
-		t.push(item{fn: s.caller, frame: outer, value: args[i], index: -1}, next)
-		t.constant(next, s.instr, args[i])
+		t.back(item{fn: s.caller, frame: outer, value: args[i], index: -1}, next, s.instr)
 	}
 }
 
-// constant reports v when it is where the value is made.
-func (t *tracer) constant(from reached, at ssa.Instruction, v ssa.Value) {
-	c, ok := v.(*ssa.Const)
-	if ok {
-		t.report(from, StepMade, at, "constant "+c.Name(), "", false)
+// back goes on to it, or reports what at uses when it is not made by an
+// instruction: a constant or a function.
+func (t *tracer) back(it item, from reached, at ssa.Instruction) {
+	switch v := it.value.(type) {
+	case *ssa.Const:
+		t.report(from, StepMade, at, "constant "+v.Name(), "", false)
+	case *ssa.Function:
+		t.report(from, StepMade, at, "function "+t.p.idFor(v), "", false)
+	default:
+		t.push(it, from)
 	}
 }
 
@@ -1190,14 +1325,13 @@ func (t *tracer) backToResults(it reached, call *ssa.Call) {
 			continue
 		}
 
-		next.depth++
+		next.depth += crossed(it.fn)
 		inner := t.into(it.frame, call)
 
 		for _, b := range callee.fn.Blocks {
 			ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 			if ok {
-				t.push(item{fn: callee.fn, frame: inner, value: ret.Results[i], index: -1}, next)
-				t.constant(next, ret, ret.Results[i])
+				t.back(item{fn: callee.fn, frame: inner, value: ret.Results[i], index: -1}, next, ret)
 			}
 		}
 	}
@@ -1211,13 +1345,24 @@ func (t *tracer) backToResults(it reached, call *ssa.Call) {
 func (t *tracer) backwardPlace(it reached) {
 	a := t.flow(it.fn)
 
+	stores := 0
+
+	t.matching(a.stores(), it.loc, func(access, bool) { stores++ })
 	t.matching(a.stores(), it.loc, func(x access, may bool) {
-		next, ok := t.report(it, StepStored, x.at, t.p.name(it.fn, it.loc, false), "", may)
+		next, ok := t.report(it, StepStored, x.at, t.p.name(it.fn, it.loc, false), "", may || stores > 1)
 		if ok {
-			t.push(item{fn: it.fn, frame: it.frame, value: x.value, index: -1}, next)
-			t.constant(next, x.at, x.value)
+			t.back(item{fn: it.fn, frame: it.frame, value: x.value, index: -1}, next, x.at)
 		}
 	})
+
+	for _, x := range a.spreads() {
+		t.spreadTo(x.to, x.from, it.loc, func(l locMay) {
+			next, ok := t.report(it, StepStored, x.at, t.p.name(it.fn, it.loc, false), "", true)
+			if ok {
+				t.push(item{fn: it.fn, frame: it.frame, loc: l.loc}, next)
+			}
+		})
+	}
 
 	for instr := range a.instructions() {
 		call, ok := instr.(ssa.CallInstruction)
@@ -1250,7 +1395,7 @@ func (t *tracer) backwardPlace(it reached) {
 			next.may = next.may || l.may || callee.resolution != Exact
 
 			if it.frame == nil {
-				next.depth++
+				next.depth += crossed(s.caller)
 			}
 
 			t.push(item{fn: s.caller, frame: outer, loc: l.loc}, next)
@@ -1274,11 +1419,12 @@ func (t *tracer) backInto(it reached, a *flow, s *site) {
 
 			next := it
 			next.may = next.may || may || callee.resolution != Exact
-			next.depth++
+			next.depth += crossed(it.fn)
 			t.push(item{fn: callee.fn, frame: t.into(it.frame, s.instr), loc: l}, next)
 		}
 
-		for o := range sum.ordinals {
+		made := slices.SortedFunc(maps.Keys(sum.ordinals), func(a, b *origin) int { return cmp.Compare(sum.ordinals[a], sum.ordinals[b]) })
+		for _, o := range made {
 			if tr.renamed(o) == it.loc.origin {
 				into(loc{o, it.loc.path}, false)
 			}

@@ -64,6 +64,7 @@ type site struct {
 	// open is set when the call may run code that is not among the targets.
 	open    bool
 	targets []target
+	through *behind // set on first use
 }
 
 type target struct {
@@ -84,6 +85,25 @@ func (s *site) mode() Mode {
 	return ModeCall
 }
 
+// startsGoroutine holds the functions without a body that run the function
+// they are given in a goroutine.
+var startsGoroutine = map[string]bool{
+	"(*sync.WaitGroup).Go":                      true,
+	"(*golang.org/x/sync/errgroup.Group).Go":    true,
+	"(*golang.org/x/sync/errgroup.Group).TryGo": true,
+	"time.AfterFunc":                            true,
+}
+
+// modeOf returns how s runs t, one of its targets.
+func (s *site) modeOf(t target) Mode {
+	callee := s.instr.Common().StaticCallee()
+	if t.kind == KindCallback && callee != nil && startsGoroutine[callee.String()] {
+		return ModeGo
+	}
+
+	return s.mode()
+}
+
 // siteGraph holds the call sites of every function.
 type siteGraph struct {
 	out     map[*ssa.Function][]*site
@@ -91,6 +111,8 @@ type siteGraph struct {
 	// callers holds, by id of the callee, the sites that may run it, wrappers
 	// seen through.
 	callers map[string][]*site
+	// direct holds, by callee, the sites that may run it, those in wrappers too.
+	direct map[*ssa.Function][]*site
 	// closures holds the places a closure is made, by its function.
 	closures map[*ssa.Function][]*ssa.MakeClosure
 }
@@ -113,6 +135,7 @@ func (p *Program) sites() *siteGraph {
 		out:      make(map[*ssa.Function][]*site),
 		byInstr:  make(map[ssa.CallInstruction]*site),
 		callers:  make(map[string][]*site),
+		direct:   make(map[*ssa.Function][]*site),
 		closures: make(map[*ssa.Function][]*ssa.MakeClosure),
 	}
 
@@ -143,12 +166,23 @@ func (p *Program) sites() *siteGraph {
 
 	p.graph = g
 
-	for _, fns := range p.byID {
-		for _, fn := range fns {
-			for _, s := range g.out[fn] {
-				for _, id := range p.targetIDs(s) {
-					g.callers[id] = append(g.callers[id], s)
-				}
+	for _, fn := range p.funcs {
+		listed := slices.Contains(p.byID[p.ids[fn]], fn)
+		if !listed && !isWrapper(fn) {
+			continue
+		}
+
+		for _, s := range g.out[fn] {
+			for _, t := range s.targets {
+				g.direct[t.fn] = append(g.direct[t.fn], s)
+			}
+
+			if !listed {
+				continue
+			}
+
+			for _, id := range p.targetIDs(s) {
+				g.callers[id] = append(g.callers[id], s)
 			}
 		}
 	}
@@ -172,19 +206,27 @@ func (p *Program) targetIDs(s *site) []string {
 // seenThrough returns the targets of s with each wrapper replaced by what it
 // calls, and whether some call has no known callee.
 func (p *Program) seenThrough(s *site) (targets []target, unresolved bool) {
+	if s.through != nil {
+		return s.through.targets, s.through.unresolved
+	}
+
 	unresolved = s.resolution == Unresolved
+	seen := make(map[*ssa.Function]bool) // wrappers of an interface may call each other
+	queue := slices.Clone(s.targets)
 
-	var add func(t target, depth int)
+	for len(queue) > 0 {
+		t := queue[0]
+		queue = queue[1:]
 
-	add = func(t target, depth int) {
-		if !isWrapper(t.fn) {
-			targets = append(targets, t)
-			return
+		if seen[t.fn] {
+			continue
 		}
 
-		if depth == 0 {
-			unresolved = true
-			return
+		seen[t.fn] = true
+
+		if !isWrapper(t.fn) {
+			targets = append(targets, t)
+			continue
 		}
 
 		for _, inner := range p.graph.out[t.fn] {
@@ -196,16 +238,22 @@ func (p *Program) seenThrough(s *site) (targets []target, unresolved bool) {
 				}
 
 				it.kind = t.kind
-				add(it, depth-1)
+				queue = append(queue, it)
 			}
 		}
 	}
 
-	for _, t := range s.targets {
-		add(t, 10) // embedded structs and interfaces rarely nest deeper
-	}
+	// Wrappers that only lead to each other run something not known.
+	unresolved = unresolved || len(targets) == 0
+	s.through = &behind{targets, unresolved}
 
 	return targets, unresolved
+}
+
+// behind is what a site calls, wrappers seen through.
+type behind struct {
+	targets    []target
+	unresolved bool
 }
 
 func calleesBySite(n *callgraph.Node) map[ssa.CallInstruction][]*ssa.Function {
@@ -332,9 +380,7 @@ func (r resolver) implementations(s *site) []*ssa.Function {
 // ordered returns fns without duplicates, in the order of the program.
 func (p *Program) ordered(fns []*ssa.Function) []*ssa.Function {
 	fns = slices.Clone(fns)
-	slices.SortFunc(fns, func(a, b *ssa.Function) int {
-		return cmp.Or(cmp.Compare(p.idFor(a), p.idFor(b)), cmp.Compare(a.String(), b.String()), cmp.Compare(a.Pos(), b.Pos()))
-	})
+	slices.SortFunc(fns, func(a, b *ssa.Function) int { return cmp.Compare(p.orderOf(a), p.orderOf(b)) })
 
 	return slices.Compact(fns)
 }

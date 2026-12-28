@@ -32,6 +32,10 @@ type Program struct {
 	inside map[string]bool // import paths of the workspace packages
 	funcs  []*ssa.Function // every function, ordered by id
 	ids    map[*ssa.Function]string
+	// orders holds what functions are ordered by, and copies the place of each
+	// copy of a package among all, which tells copies of a function apart.
+	orders map[*ssa.Function]string
+	copies map[*gotypes.Package]int
 	// byID holds the functions of an id: the instances of a generic function,
 	// and the copies in the variants of a package compiled with tests.
 	byID map[string][]*ssa.Function
@@ -39,6 +43,7 @@ type Program struct {
 	// mu serializes queries, which fill the fields below and intern paths.
 	// Split it if concurrent queries ever wait on each other noticeably.
 	mu        sync.Mutex
+	ctx       context.Context // of the query that holds mu
 	graph     *siteGraph
 	summaries map[*ssa.Function]*summary
 	groups    []callGroup
@@ -78,6 +83,41 @@ func Load(ctx context.Context, v *analysis.View, includeTests bool) (*Program, e
 	return p.(*Program), nil
 }
 
+// canceled is what a query panics with when its context ends. Summaries are
+// only ever left out whole, so the next query goes on from there.
+type canceled struct{ err error }
+
+// lock starts a query, which ends with unlock.
+func (p *Program) lock(ctx context.Context) {
+	p.mu.Lock()
+	p.ctx = ctx
+}
+
+// unlock ends a query. It sets err when the query was canceled.
+func (p *Program) unlock(err *error) {
+	p.mu.Unlock()
+
+	r := recover()
+	if r == nil {
+		return
+	}
+
+	c, ok := r.(canceled)
+	if !ok {
+		panic(r)
+	}
+
+	*err = c.err
+}
+
+// checkCanceled ends the query when its context has.
+func (p *Program) checkCanceled() {
+	err := p.ctx.Err()
+	if err != nil {
+		panic(canceled{err})
+	}
+}
+
 func hasTypes(ws *types.Workspace) bool {
 	return !slices.ContainsFunc(packagesOf(ws), func(pkg *types.Package) bool { return pkg.TypesChecked && pkg.TypesPkg == nil })
 }
@@ -102,6 +142,8 @@ func build(ws *types.Workspace, includeTests bool) (*Program, error) {
 		fset:      ws.FileSet,
 		inside:    make(map[string]bool),
 		ids:       make(map[*ssa.Function]string),
+		orders:    make(map[*ssa.Function]string),
+		copies:    make(map[*gotypes.Package]int),
 		byID:      make(map[string][]*ssa.Function),
 		paths:     newPathTable(),
 		summaries: make(map[*ssa.Function]*summary),
@@ -110,20 +152,16 @@ func build(ws *types.Workspace, includeTests bool) (*Program, error) {
 		p.inside[pkg.ImportPath] = true
 	}
 
+	for i, pkg := range sp.Created {
+		p.copies[pkg.Pkg] = i
+	}
+
 	for fn := range p.allFunctions() {
 		p.funcs = append(p.funcs, fn)
 		p.ids[fn] = p.idOf(fn)
 	}
 
-	// The string tells instances of one id apart, the position copies of one function.
-	order := make(map[*ssa.Function]string, len(p.funcs))
-	for _, fn := range p.funcs {
-		order[fn] = fn.String() + " " + packageOf(fn)
-	}
-
-	slices.SortFunc(p.funcs, func(a, b *ssa.Function) int {
-		return cmp.Or(cmp.Compare(p.ids[a], p.ids[b]), cmp.Compare(order[a], order[b]), cmp.Compare(len(a.Blocks), len(b.Blocks)), cmp.Compare(a.Pos(), b.Pos()))
-	})
+	p.funcs = p.ordered(p.funcs)
 
 	for _, fn := range p.funcs {
 		if !isWrapper(fn) {
@@ -136,6 +174,58 @@ func build(ws *types.Workspace, includeTests bool) (*Program, error) {
 	}
 
 	return p, nil
+}
+
+// orderOf returns what fn is ordered by: its id, what tells instances apart,
+// and the copies of the packages it is made of.
+func (p *Program) orderOf(fn *ssa.Function) string {
+	order, ok := p.orders[fn]
+	if ok {
+		return order
+	}
+
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "%s\x00%s\x00%s", p.idFor(fn), fn.String(), packageOf(fn))
+
+	add := func(t gotypes.Type) {
+		named := namedOf(t)
+		if named != nil {
+			fmt.Fprintf(&b, "\x00%06d", p.copies[named.Obj().Pkg()])
+		}
+	}
+
+	outer := fn
+	for outer.Parent() != nil {
+		outer = outer.Parent()
+	}
+
+	if outer.Object() != nil {
+		fmt.Fprintf(&b, "\x00%06d", p.copies[outer.Object().Pkg()])
+	}
+
+	if outer.Pkg != nil {
+		fmt.Fprintf(&b, "\x00%06d", p.copies[outer.Pkg.Pkg])
+	}
+
+	for _, t := range outer.TypeArgs() {
+		add(t)
+	}
+
+	for v := range outer.Signature.Params().Variables() {
+		add(v.Type())
+	}
+
+	if outer.Signature.Recv() != nil {
+		add(outer.Signature.Recv().Type())
+	}
+
+	at := p.position(fn.Pos())
+	fmt.Fprintf(&b, "\x00%s\x00%09d\x00%09d", at.File, at.Line, at.Column)
+
+	p.orders[fn] = b.String()
+
+	return p.orders[fn]
 }
 
 // withoutInstantiated drops the body of a generic function when it has
@@ -291,10 +381,10 @@ func isWrapper(fn *ssa.Function) bool {
 	return false
 }
 
-// namedOf returns the named type t is or points to, or nil.
 // isInitializer reports whether fn sets the package variables of a package.
 func isInitializer(fn *ssa.Function) bool { return fn.Name() == "init" && fn.Synthetic != "" }
 
+// namedOf returns the named type t is or points to, or nil.
 func namedOf(t gotypes.Type) *gotypes.Named {
 	t = gotypes.Unalias(t)
 

@@ -259,6 +259,7 @@ func (r *typesRun) prepare(views []*analysis.View) { r.views = views }
 func (r *typesRun) finish() {
 	for _, v := range r.views[1:] {
 		v.ReleaseTypeInfo()
+		v.InvalidateDerived()
 	}
 }
 

@@ -13,7 +13,7 @@ import (
 func summaryOf(t *testing.T, p *Program, symbol string) *Summary {
 	t.Helper()
 
-	s, err := p.Summary(symbol, "")
+	s, err := p.Summary(t.Context(), symbol, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,4 +679,133 @@ func F(n *N, k *K) {
 			t.Errorf("a value of another type is stepped into: %s", e)
 		}
 	}
+}
+
+const reviewed = `package a
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type T struct{ N int; P *T }
+
+type Box struct{ P *T; F func(); S string }
+
+type A struct{ X *T }
+
+type B struct{ X *T }
+
+func one() {}
+
+func Keys(m map[*T]bool) { for k := range m { k.N = 1 } }
+
+func OwnKeys(k *T) { m := map[*T]bool{k: true}; for x := range m { x.N = 1 } }
+
+func GivenKeys(k *T, f func(map[*T]bool)) { f(map[*T]bool{k: true}) }
+
+func Convert(n *T) { a := A{n}; b := B(a); b.X.N = 1 }
+
+func ConvertPointer(a *A) { (*B)(a).X.N = 1 }
+
+func anonymous(x *struct{ X *T }) { x.X.N = 1 }
+
+func Anonymous(n *T) { anonymous(&struct{ X *T }{n}) }
+
+func clear1(b *Box) { b.P = nil }
+
+func Cleared(p *T) *T { h := &Box{P: p}; clear1(h); return h.P }
+
+func reset(b *Box) { *b = Box{} }
+
+func Reset(p *T) *T { h := &Box{P: p}; reset(h); return h.P }
+
+func Default(s string) string { if s == "" { s = "default" }; return s }
+
+func Early(p *T) *T { if p.N > 0 { return nil }; return p }
+
+func Around(p *T) *T { x := p; for x.N > 0 { x.N-- }; return x }
+
+func keep(b *Box, p *T) { b.P = p }
+
+func KeepLocal(p *T) { b := &Box{}; keep(b, p) }
+
+func KeepGiven(b *Box, p *T) { keep(b, p) }
+
+func LocalChannel(p *T) { c := make(chan *T, 1); c <- p; <-c }
+
+func OwnVariable(p *T) { var x *T; func() { x = p }(); _ = x }
+
+func generic[M ~map[K]V, K comparable, V any](m M) { for k := range m { delete(m, k) } }
+
+func Panics(p *T) { panic(p) }
+
+func Unknowns(p *T) { _ = json.Unmarshal(nil, p); fmt.Sscan("", p) }
+`
+
+func TestSummary_WritesThroughMapKeysAndConvertedStructs(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": reviewed})
+
+	writes := func(name string) []string {
+		return slices.DeleteFunc(effectsOf(t, p, name), func(e string) bool { return !strings.HasPrefix(e, "WRITE") })
+	}
+
+	expect(t, writes("Keys"), "WRITE parameter[0][key].N ?")
+	expect(t, writes("OwnKeys"), "WRITE parameter[0].N ?")
+	expect(t, writes("Convert"), "WRITE parameter[0].N")
+	expect(t, writes("ConvertPointer"), "WRITE parameter[0].X.N")
+	expect(t, writes("Anonymous"), "WRITE parameter[0].N via a.anonymous")
+
+	unknown := summaryOf(t, p, "GivenKeys").Unknown
+	if !slices.ContainsFunc(unknown, func(u UnknownEffect) bool { return u.Target == "parameter[0]" }) {
+		t.Errorf("the key is not handed over: %+v", unknown)
+	}
+}
+
+func TestSummary_ResultsAreCertainOnlyWhenNothingElseIsReturned(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": reviewed})
+
+	for name, want := range map[string]Certainty{"Cleared": Possible, "Reset": Possible, "Default": Possible, "Early": Possible, "Around": Proven} {
+		s := summaryOf(t, p, name)
+		for _, r := range s.Returns {
+			for _, o := range r.Origins {
+				if o.Value == "parameter[0]" && o.Certainty != want {
+					t.Errorf("%s returns parameter[0] %s, want %s", name, o.Certainty, want)
+				}
+			}
+		}
+
+		if want == Proven && len(s.Returns) == 0 {
+			t.Errorf("%s returns nothing", name)
+		}
+	}
+}
+
+func TestSummary_EscapesOnlyByWhatOutlivesTheCall(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": reviewed})
+
+	for name, want := range map[string][]string{
+		"KeepLocal": nil, "LocalChannel": nil, "OwnVariable": nil,
+		"KeepGiven": {"parameter[1] parameter"}, "Panics": {"parameter[0] panic"},
+	} {
+		var got []string
+		for _, e := range summaryOf(t, p, name).Escapes {
+			got = append(got, e.Value+" "+string(e.To))
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: escapes %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestSummary_EveryUnknownCalleeOfTheFunctionIsNamed(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": reviewed})
+
+	var got []string
+	for _, u := range summaryOf(t, p, "Unknowns").Unknown {
+		got = append(got, u.Callee+" "+u.Target)
+	}
+
+	expect(t, got, "encoding/json.Unmarshal parameter[0]", "fmt.Sscan parameter[0]")
 }

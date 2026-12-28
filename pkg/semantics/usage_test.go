@@ -37,7 +37,7 @@ func hidden(d *Deps, f func(*Deps)) { f(d) }
 func TestFieldUsage_FieldsUsedThroughEachHolder(t *testing.T) {
 	p := load(t, map[string]string{"a/a.go": depsSource})
 
-	got, err := p.FieldUsage(FieldQuery{Type: "Deps"})
+	got, err := p.FieldUsage(t.Context(), FieldQuery{Type: "Deps"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestObjectMutations_WhereAnObjectOfATypeIsChanged(t *testing.T) {
 		},
 		"Extra": {"write map parameter[0].Extra[*] at a.fill:22 in a.fill"},
 	} {
-		got, err := p.ObjectMutations(FieldQuery{Type: "Deps", Field: field})
+		got, err := p.ObjectMutations(t.Context(), FieldQuery{Type: "Deps", Field: field})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +120,7 @@ func TestFieldQueries_RejectWhatIsNotAStruct(t *testing.T) {
 		{Type: "T"}: "ambiguous", {Type: "Nope"}: "not found", {Type: "M"}: "not a struct",
 		{Type: "T", Package: mod + "a", Field: "X"}: "no field X",
 	} {
-		_, err := p.ObjectMutations(q)
+		_, err := p.ObjectMutations(t.Context(), q)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%+v: error %v, want one naming %q", q, err, want)
 		}
@@ -187,7 +187,7 @@ func Loop(d *DB) {
 func Own() { for range 3 { d := &DB{}; go d.Inc() } }
 `})
 
-	got, err := p.SharedState(SharedQuery{})
+	got, err := p.SharedState(t.Context(), SharedQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,4 +238,138 @@ func Own() { for range 3 { d := &DB{}; go d.Inc() } }
 		"a.Loop parameter[0].n <- read:a.DB.Inc:19 go, write:a.DB.Inc:19 go",
 	)
 	expect(t, holders, "a.Wire allocation of example.com/w/a.DB at a.go:33 in example.com/w/a.R.db example.com/w/a.W.db <- a.W.Do")
+}
+
+func TestObjectMutations_OverwritingAWholeObject(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": `package a
+
+type Inv struct{ N int }
+
+func Reset(i *Inv) { *i = Inv{} }
+
+func First(i []Inv) { i[0] = Inv{} }
+
+func Copy(i Inv) Inv { j := i; return j }
+`})
+
+	got, err := p.ObjectMutations(t.Context(), FieldQuery{Type: "Inv", Field: "N"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var lines []string
+	for _, m := range got.Mutations {
+		lines = append(lines, strings.TrimPrefix(m.Function, mod)+" "+m.Target)
+	}
+
+	expect(t, lines, "a.First parameter[0][*]", "a.Reset *parameter[0]")
+}
+
+func TestFieldUsage_CopiesAndOverwrites(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": `package a
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type Cfg struct{ A int; B string }
+
+func Marshal(c *Cfg) { json.Marshal(*c) }
+
+func Print(c Cfg) { fmt.Println(c) }
+
+func through(c *Cfg) { Print(*c) }
+
+func Reset(c *Cfg) { *c = Cfg{} }
+
+func Name(c Cfg) string { return c.B }
+`})
+
+	got, err := p.FieldUsage(t.Context(), FieldQuery{Type: "Cfg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var lines []string
+	for _, h := range got.Holders {
+		lines = append(lines, fmt.Sprint(strings.TrimPrefix(h.Function, mod), h.Read, h.Written, h.Unknown))
+	}
+
+	expect(t, lines, "a.Marshal[] [] true", "a.Print[] [] true", "a.through[] [] true", "a.Reset[] [A B] false", "a.Name[B] [] false")
+}
+
+func TestSharedState_InitializationIsNoSharing(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": `package a
+
+var table map[string]int
+
+var later int
+
+func init() { table = map[string]int{}; fill() }
+
+func fill() { table["x"] = 1; later = 1 }
+
+func R() int { return table["x"] + later }
+
+func Set() { later = 2 }
+`})
+
+	got, err := p.SharedState(t.Context(), SharedQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got.Globals) != 1 || got.Globals[0].Name != mod+"a.later" || len(got.Globals[0].Accesses) != 2 {
+		t.Errorf("got %+v", got.Globals)
+	}
+}
+
+func TestSharedState_WaysToShareWithAGoroutine(t *testing.T) {
+	src := `package a
+
+import "sync"
+
+type Inv struct{ N int; In struct{ M int } }
+
+func (i *Inv) Inc() { i.N++ }
+
+func start(i *Inv) { go i.Inc() }
+
+func Group(i *Inv) { var wg sync.WaitGroup; wg.Go(func() { i.N++ }); i.N++ }
+
+func Callee(i *Inv) { start(i); i.N++ }
+
+func Whole(i *Inv) Inv { go i.Inc(); return *i }
+
+func Overwrite(i *Inv) { go i.Inc(); *i = Inv{} }
+
+func Deferred(i *Inv) { defer i.Inc(); go i.Inc() }
+
+func Other(i *Inv) int { go i.Inc(); return i.In.M }
+
+func Before(i *Inv) { i.N++; go i.Inc() }
+
+func parallel(i *Inv) { var wg sync.WaitGroup; wg.Go(i.Inc); wg.Wait() }
+
+func Waited(i *Inv) { parallel(i); i.N++ }
+`
+	for _, withTest := range []bool{false, true} {
+		files := map[string]string{"a/a.go": src}
+		if withTest {
+			files["a/a_test.go"] = "package a\n"
+		}
+
+		got, err := program(t, loadView(t, files), withTest).SharedState(t.Context(), SharedQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var fns []string
+		for _, o := range got.Goroutines {
+			fns = append(fns, strings.TrimPrefix(o.Function, mod))
+		}
+
+		expect(t, fns, "a.Group", "a.Callee", "a.Whole", "a.Overwrite", "a.Deferred")
+	}
 }

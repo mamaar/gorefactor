@@ -39,7 +39,7 @@ type FunctionSummaryInput struct {
 type ValueFlowInput struct {
 	Symbol    string `json:"symbol" jsonschema:"function name, Type.Method, or an id a semantic tool returned"`
 	Package   string `json:"package,omitempty" jsonschema:"package path declaring it (empty for workspace-wide search)"`
-	Value     string `json:"value" jsonschema:"receiver, parameter[i], result[i] or the name of a parameter or captured variable, with the fields to go through, such as receiver.db"`
+	Value     string `json:"value" jsonschema:"receiver, parameter[i], result[i] or the name of a parameter or captured variable, with the fields to go through, such as receiver.db or parameter[0].Items[*]"`
 	Direction string `json:"direction,omitempty" jsonschema:"forward, where the value goes (default), or backward, where it comes from"`
 	Depth     int    `json:"depth,omitempty" jsonschema:"how many calls to cross in a row (default 3)"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"most steps to return (default 100)"`
@@ -84,7 +84,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 			"Each site has its `mode` (call, defer, go), `kind`, and `resolution`: exact for the one possible callee, potential with the `basis` it is known from, and `open` when others may run too. Calls without a known callee are in `unresolved`." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in CallGraphInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, in.Package, func(p *semantics.Program, pkg string) (any, error) {
-			return p.CallGraph(semantics.CallGraphQuery{
+			return p.CallGraph(ctx, semantics.CallGraphQuery{
 				Symbol: in.Symbol, Package: pkg, Direction: semantics.Direction(in.Direction), Depth: cmp.Or(in.Depth, 1), Scope: in.Scope, Limit: cmp.Or(in.Limit, 200),
 			})
 		}), nil, nil
@@ -97,7 +97,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 			"What is given to code whose effects are not known is in `unknown`." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in FunctionSummaryInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, in.Package, func(p *semantics.Program, pkg string) (any, error) {
-			return p.Summary(in.Symbol, pkg)
+			return p.Summary(ctx, in.Symbol, pkg)
 		}), nil, nil
 	})
 
@@ -107,7 +107,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 			"Each step names the step it follows in `from`. The value itself is followed, not what is computed from it; `unknown_code` marks where it leaves the analysed code." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in ValueFlowInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, in.Package, func(p *semantics.Program, pkg string) (any, error) {
-			return p.ValueFlow(semantics.ValueFlowQuery{
+			return p.ValueFlow(ctx, semantics.ValueFlowQuery{
 				Symbol: in.Symbol, Package: pkg, Value: in.Value, Direction: cmp.Or(semantics.FlowDirection(in.Direction), semantics.Forward),
 				Depth: cmp.Or(in.Depth, 3), Limit: cmp.Or(in.Limit, 100),
 			})
@@ -120,7 +120,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 			"`fresh` marks objects the function has made itself, as when it initializes them. Taking an address does not count as a change." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in StructTypeInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, in.Package, func(p *semantics.Program, pkg string) (any, error) {
-			return p.ObjectMutations(semantics.FieldQuery{Type: in.Type, Package: pkg, Field: in.Field})
+			return p.ObjectMutations(ctx, semantics.FieldQuery{Type: in.Type, Package: pkg, Field: in.Field})
 		}), nil, nil
 	})
 
@@ -130,7 +130,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 			"`unknown` marks functions that hand the object to code not analysed, which may use any field." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in StructTypeInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, in.Package, func(p *semantics.Program, pkg string) (any, error) {
-			return p.FieldUsage(semantics.FieldQuery{Type: in.Type, Package: pkg, Field: in.Field})
+			return p.FieldUsage(ctx, semantics.FieldQuery{Type: in.Type, Package: pkg, Field: in.Field})
 		}), nil, nil
 	})
 
@@ -140,7 +140,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 			"Locks and other synchronization are not taken into account." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in SemanticScopeInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, "", func(p *semantics.Program, _ string) (any, error) {
-			return p.SharedState(semantics.SharedQuery{Scope: in.Scope, Limit: cmp.Or(in.Limit, 50)})
+			return p.SharedState(ctx, semantics.SharedQuery{Scope: in.Scope, Limit: cmp.Or(in.Limit, 50)})
 		}), nil, nil
 	})
 
@@ -149,7 +149,7 @@ func registerSemantics(s *mcpsdk.Server, state *MCPServer) {
 		Description: "Measure the call graph: for each function how many it calls, reaches and is called by and how deep its calls go, those that reach most first; the groups of functions that recurse; the calls between packages; and the shortest chains by which a package calls another that calls it back." + semanticNote,
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in SemanticScopeInput) (*mcpsdk.CallToolResult, any, error) {
 		return semanticQuery(ctx, state, in.SemanticOptions, "", func(p *semantics.Program, _ string) (any, error) {
-			return p.CallStructure(semantics.StructureQuery{Scope: in.Scope, Limit: cmp.Or(in.Limit, 50)})
+			return p.CallStructure(ctx, semantics.StructureQuery{Scope: in.Scope, Limit: cmp.Or(in.Limit, 50)})
 		}), nil, nil
 	})
 }

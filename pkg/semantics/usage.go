@@ -2,6 +2,7 @@ package semantics
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	gotypes "go/types"
 	"slices"
@@ -119,9 +120,9 @@ func ownField(at *path, tn *gotypes.TypeName) string {
 }
 
 // FieldUsage tells which fields of a struct type the functions given one use.
-func (p *Program) FieldUsage(q FieldQuery) (*FieldUsage, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *Program) FieldUsage(ctx context.Context, q FieldQuery) (_ *FieldUsage, err error) {
+	p.lock(ctx)
+	defer p.unlock(&err)
 
 	tn, st, err := p.structType(q)
 	if err != nil {
@@ -166,6 +167,11 @@ func (p *Program) FieldUsage(q FieldQuery) (*FieldUsage, error) {
 
 	p.summarize(fns)
 
+	usable := make([]string, 0, len(out.Fields))
+	for _, f := range out.Fields {
+		usable = append(usable, f.Name)
+	}
+
 	byName := make(map[string]int)
 
 	for _, h := range holders {
@@ -179,7 +185,7 @@ func (p *Program) FieldUsage(q FieldQuery) (*FieldUsage, error) {
 			out.Holders = append(out.Holders, FieldHolder{Function: p.ids[h.fn], Position: p.position(h.fn.Pos()), Parameter: paramName(h.fn, h.index)})
 		}
 
-		out.Holders[i].use(p.summaries[h.fn], h.index, q.Field)
+		out.Holders[i].use(slices.Concat(p.summaries[h.fn].effects, p.closureEffects(h.fn)), h.index, usable)
 	}
 
 	for i := range out.Holders {
@@ -198,9 +204,9 @@ func (p *Program) FieldUsage(q FieldQuery) (*FieldUsage, error) {
 	return out, nil
 }
 
-// use adds the fields sum uses of the parameter at index.
-func (h *FieldHolder) use(sum *summary, index int, field string) {
-	for _, e := range sum.effects {
+// use adds those of fields that effects use of the parameter at index.
+func (h *FieldHolder) use(effects []*effect, index int, fields []string) {
+	for _, e := range effects {
 		if e.loc.path == nil || e.loc.origin.kind != originParam || e.loc.origin.index != index {
 			continue
 		}
@@ -209,17 +215,61 @@ func (h *FieldHolder) use(sum *summary, index int, field string) {
 		whole := len(elems) == 0 || elems[0].kind != elemField
 
 		switch {
-		case e.op == opUnknown && whole:
+		case (e.op == opUnknown || e.op == opCopy) && whole:
 			h.Unknown = true
+		case e.op == Write && len(elems) == 1 && elems[0].kind == elemDeref:
+			for _, f := range fields {
+				h.Written = appendNew(h.Written, f)
+			}
 		case whole && e.op == Read && len(elems) == 1:
 			// A copy; what is used of it counts.
-		case whole || field != "" && elems[0].field.Name() != field:
+		case whole || !slices.Contains(fields, elems[0].field.Name()):
 		case e.op == Write && len(elems) == 1:
 			h.Written = appendNew(h.Written, elems[0].field.Name())
 		case e.op != opEscape:
 			h.Read = appendNew(h.Read, elems[0].field.Name())
 		}
 	}
+}
+
+// closureEffects returns the effects that the closures fn makes have on what
+// they capture, in terms of fn, whoever calls them.
+func (p *Program) closureEffects(fn *ssa.Function) []*effect {
+	var (
+		a   *flow
+		out []*effect
+	)
+
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			mc, ok := instr.(*ssa.MakeClosure)
+			if !ok {
+				continue
+			}
+
+			if a == nil {
+				a = p.flowOf(fn)
+			}
+
+			made := mc.Fn.(*ssa.Function)
+			p.summarize([]*ssa.Function{made})
+
+			for _, e := range slices.Concat(p.summaries[made].effects, p.closureEffects(made)) {
+				if e.loc.path == nil || e.loc.origin.kind != originCapture {
+					continue
+				}
+
+				elems := p.paths.closed(e.loc.path).elems()
+				for _, l := range a.follow(a.of(mc.Bindings[e.loc.origin.index]), elems, e.loc.path.open, mc, 0) {
+					here := *e
+					here.loc = l.loc
+					out = append(out, &here)
+				}
+			}
+		}
+	}
+
+	return out
 }
 
 // opAddress is taking the address of a field, for anything but using it there.
@@ -325,16 +375,17 @@ type Mutations struct {
 // the chain.
 type Mutation struct {
 	Function string `json:"function"`
-	Field    string `json:"field"`
+	// Field is empty when the object is overwritten as a whole.
+	Field string `json:"field,omitempty"`
 	Effect
 	// Fresh is set when the object was made by the function itself.
 	Fresh bool `json:"fresh,omitempty"`
 }
 
 // ObjectMutations finds the writes to objects of a struct type.
-func (p *Program) ObjectMutations(q FieldQuery) (*Mutations, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *Program) ObjectMutations(ctx context.Context, q FieldQuery) (_ *Mutations, err error) {
+	p.lock(ctx)
+	defer p.unlock(&err)
 
 	tn, _, err := p.structType(q)
 	if err != nil {
@@ -344,22 +395,28 @@ func (p *Program) ObjectMutations(q FieldQuery) (*Mutations, error) {
 	out := &Mutations{Type: typeName(tn.Type()), Mutations: []Mutation{}}
 	seen := make(map[string]bool)
 
-	var last *ssa.Function
-
+	changing := make(map[*ssa.Function]bool)
 	for _, use := range p.fieldUses(tn) {
-		if use.fn == last {
+		changing[use.fn] = true
+	}
+
+	for _, fn := range p.funcs {
+		if !changing[fn] && (isWrapper(fn) || !overwritesAny(fn, tn)) {
 			continue
 		}
 
-		last = use.fn
-
-		for _, e := range p.allEffects(use.fn) {
+		for _, e := range p.allEffects(fn) {
 			field := ownField(e.loc.path, tn)
-			if e.op != Write || field == "" || q.Field != "" && field != q.Field || e.next != nil && ownField(e.next.loc.path, tn) != "" {
+			whole := field == "" && e.next == nil && overwrites(e.at, tn) && !madeBy(e.loc.origin, fn)
+
+			switch {
+			case e.op != Write || field == "" && !whole:
+				continue
+			case !whole && (q.Field != "" && field != q.Field || e.next != nil && ownField(e.next.loc.path, tn) != ""):
 				continue
 			}
 
-			m := Mutation{Function: p.idFor(use.fn), Field: field, Effect: p.render(use.fn, e), Fresh: madeBy(e.loc.origin, use.fn)}
+			m := Mutation{Function: p.idFor(fn), Field: field, Effect: p.render(fn, e), Fresh: madeBy(e.loc.origin, fn)}
 
 			key := fmt.Sprint(m.Function, " ", m.Target, " ", m.Position, " ", m.Concurrent)
 			if !seen[key] {
@@ -379,10 +436,32 @@ func (p *Program) ObjectMutations(q FieldQuery) (*Mutations, error) {
 
 func madeBy(o *origin, fn *ssa.Function) bool { return o.kind == originAlloc && o.site.Parent() == fn }
 
+// overwrites reports whether instr stores a whole object of tn.
+func overwrites(instr ssa.Instruction, tn *gotypes.TypeName) bool {
+	var stored ssa.Value
+
+	switch instr := instr.(type) {
+	case *ssa.Store:
+		stored = instr.Val
+	case *ssa.MapUpdate:
+		stored = instr.Value
+	default:
+		return false
+	}
+
+	named, ok := gotypes.Unalias(stored.Type()).(*gotypes.Named)
+
+	return ok && isType(named.Obj(), tn)
+}
+
+func overwritesAny(fn *ssa.Function, tn *gotypes.TypeName) bool {
+	return slices.ContainsFunc(fn.Blocks, func(b *ssa.BasicBlock) bool {
+		return slices.ContainsFunc(b.Instrs, func(instr ssa.Instruction) bool { return overwrites(instr, tn) })
+	})
+}
+
 // allEffects returns the reads and writes of fn, those of objects it makes
 // included.
 func (p *Program) allEffects(fn *ssa.Function) []*effect {
-	r := p.flowOf(fn).record(nil)
-
-	return slices.DeleteFunc(slices.Concat(r.sum.effects, r.local), func(e *effect) bool { return e.op.valued() })
+	return slices.DeleteFunc(p.flowOf(fn).everything(), func(e *effect) bool { return e.op.valued() })
 }

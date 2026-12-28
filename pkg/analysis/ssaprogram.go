@@ -16,6 +16,7 @@ import (
 type SSAProgram struct {
 	Prog     *ssa.Program
 	Packages map[*types.Package]*ssa.Package // without test files
+	Created  []*ssa.Package                  // every copy of a workspace package, in the same order each time
 	Tests    []*ssa.Package                  // packages compiled with their test files, and external test packages
 	External []*gotypes.Package              // packages outside the workspace
 
@@ -117,6 +118,7 @@ func buildUnits(ws *types.Workspace, units []*ssaUnit) (p *SSAProgram, failed *s
 	p = &SSAProgram{Prog: prog, Packages: make(map[*types.Package]*ssa.Package)}
 	created := make(map[*gotypes.Package]bool)
 	built := make([]*ssa.Package, len(units))
+	p.Created = built
 
 	for i, u := range units {
 		current = u

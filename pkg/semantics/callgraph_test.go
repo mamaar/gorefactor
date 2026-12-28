@@ -15,7 +15,7 @@ const mod = "example.com/w/"
 func calls(t *testing.T, p *Program, q CallGraphQuery) []string {
 	t.Helper()
 
-	g, err := p.CallGraph(q)
+	g, err := p.CallGraph(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func (Mem) Save() {}
 func Run(s Store) { s.Save() }
 `})
 
-	g, err := p.CallGraph(CallGraphQuery{Symbol: "Run", Direction: Callees, Depth: 1})
+	g, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: "Run", Direction: Callees, Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func (h *H) Call() { h.cb(1) }
 	)
 
 	for _, symbol := range []string{"Foreign", "H.Call"} {
-		g, err := p.CallGraph(CallGraphQuery{Symbol: symbol, Direction: Callees, Depth: 1})
+		g, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: symbol, Direction: Callees, Depth: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,15 +283,15 @@ func Never[T Namer](v T) { v.Name() }
 	expect(t, calls(t, p, CallGraphQuery{Symbol: "F", Direction: Callees, Depth: 2}),
 		"a.F -> a.Show call static exact",
 		"a.F -> a.Show call static exact",
-		"a.Show -> a.A.Name call static exact",
-		"a.Show -> a.B.Name call static exact",
+		"a.Show -> a.A.Name call static potential",
+		"a.Show -> a.B.Name call static potential",
 	)
 	expect(t, calls(t, p, CallGraphQuery{Symbol: "grow", Direction: Callers, Depth: 2}),
 		"a.List.Add -> a.grow call static exact",
 		"a.G -> a.List.Add call static exact",
 	)
 
-	g, err := p.CallGraph(CallGraphQuery{Symbol: "Never", Direction: Callees, Depth: 1})
+	g, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: "Never", Direction: Callees, Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestCallGraph_DepthAndScopeBoundTheTraversal(t *testing.T) {
 func TestCallGraph_LimitReportsTruncation(t *testing.T) {
 	p := load(t, map[string]string{"a/a.go": "package a\n\nfunc F() { b(); c() }\n\nfunc b() { c() }\n\nfunc c() {}\n"})
 
-	g, err := p.CallGraph(CallGraphQuery{Symbol: "F", Direction: Callees, Depth: 5, Limit: 1})
+	g, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: "F", Direction: Callees, Depth: 5, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestCallGraph_SymbolErrors(t *testing.T) {
 		"Nope": "not found",
 		"I.Do": "interface method",
 	} {
-		_, err := p.CallGraph(CallGraphQuery{Symbol: symbol, Direction: Callees, Depth: 1})
+		_, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: symbol, Direction: Callees, Depth: 1})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want %q", symbol, err, want)
 		}
@@ -350,7 +350,7 @@ func TestCallGraph_SymbolErrors(t *testing.T) {
 	for _, q := range []CallGraphQuery{{Symbol: "F", Package: mod + "b"}, {Symbol: mod + "b.F"}, {Symbol: mod + "b.U.M"}, {Symbol: "T.M"}} {
 		q.Direction, q.Depth = Callees, 1
 
-		_, err := p.CallGraph(q)
+		_, err := p.CallGraph(t.Context(), q)
 		if err != nil {
 			t.Errorf("%+v: %v", q, err)
 		}
@@ -394,7 +394,7 @@ func f(g func(I)) { g(A{}); g(&B{}) }
 	var first *CallGraph
 
 	for range 5 {
-		g, err := load(t, files).CallGraph(CallGraphQuery{Symbol: "f", Direction: Callees, Depth: 9})
+		g, err := load(t, files).CallGraph(t.Context(), CallGraphQuery{Symbol: "f", Direction: Callees, Depth: 9})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +429,7 @@ type Outer struct{ Store }
 func F(o Outer) { var s Store = o; s.Save() }
 `})
 
-	g, err := p.CallGraph(CallGraphQuery{Symbol: "F", Direction: Callees, Depth: 1})
+	g, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: "F", Direction: Callees, Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,4 +437,56 @@ func F(o Outer) { var s Store = o; s.Save() }
 	if len(g.Calls) != 0 || len(g.Unresolved) != 1 || !strings.Contains(g.Unresolved[0].Callee, "Store).Save") {
 		t.Errorf("calls %+v, unresolved %+v", g.Calls, g.Unresolved)
 	}
+}
+
+func TestCallGraph_ManyWrappersOfOneInterfaceAreSeenThroughOnce(t *testing.T) {
+	var src strings.Builder
+
+	src.WriteString("package a\n\ntype Store interface{ Get() }\n\ntype Real struct{}\n\nfunc (Real) Get() {}\n\nfunc Use(s Store) { s.Get() }\n")
+
+	for i := range 12 {
+		fmt.Fprintf(&src, "\ntype W%d struct{ Store }\n\nfunc New%d(s Store) Store { return W%d{s} }\n", i, i, i)
+	}
+
+	p := load(t, map[string]string{"a/a.go": src.String()})
+
+	expect(t, calls(t, p, CallGraphQuery{Symbol: "Use", Direction: Callees, Depth: 1}), "a.Use -> a.Real.Get call interface potential")
+}
+
+func TestCallGraph_InstancesThatCallDifferentFunctionsAreNotExact(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": `package a
+
+type T struct{ N int }
+
+type X interface{ Touch(*T) }
+
+type A struct{}
+
+func (A) Touch(t *T) { t.N = 1 }
+
+type B struct{}
+
+func (B) Touch(*T) {}
+
+func Do[V X](x V, t *T) { x.Touch(t) }
+
+func Use(t *T) { Do(A{}, t); Do(B{}, t) }
+`})
+
+	got, err := p.CallGraph(t.Context(), CallGraphQuery{Symbol: "Do", Direction: Callees, Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range got.Calls {
+		if c.Sites[0].Resolution != Potential {
+			t.Errorf("%s is %s", c.Callee, c.Sites[0].Resolution)
+		}
+	}
+
+	if len(got.Calls) != 2 {
+		t.Errorf("got %d calls", len(got.Calls))
+	}
+
+	expect(t, effectsOf(t, p, "Do"), "WRITE parameter[1].N ? via a.A.Touch")
 }

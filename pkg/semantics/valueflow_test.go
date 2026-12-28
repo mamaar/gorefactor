@@ -3,6 +3,7 @@ package semantics
 import (
 	"cmp"
 	"fmt"
+	"slices"
 
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func trace(t *testing.T, p *Program, q ValueFlowQuery) []string {
 	q.Depth = 8
 	q.Direction = cmp.Or(q.Direction, Forward)
 
-	got, err := p.ValueFlow(q)
+	got, err := p.ValueFlow(t.Context(), q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func d(t *T) { d(t) }
 `})
 
 	for _, q := range []ValueFlowQuery{{Symbol: "A", Value: "t", Direction: Forward, Depth: 1}, {Symbol: "A", Value: "t", Direction: Forward, Depth: 9, Limit: 1}} {
-		got, err := p.ValueFlow(q)
+		got, err := p.ValueFlow(t.Context(), q)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -241,9 +242,135 @@ func F(t *T) *int { return t.In.N }
 	for value, want := range map[string]string{
 		"x": "no parameter", "parameter[3]": "no parameter", "result[1]": "no result", "receiver": "no receiver", "t.Nope": "no field Nope", "": "value",
 	} {
-		_, err := p.ValueFlow(ValueFlowQuery{Symbol: "F", Value: value, Direction: Forward, Depth: 1})
+		_, err := p.ValueFlow(t.Context(), ValueFlowQuery{Symbol: "F", Value: value, Direction: Forward, Depth: 1})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: error %v, want one naming %q", value, err, want)
+		}
+	}
+}
+
+const flowSource = `package a
+
+type T struct{ N int }
+
+type Req struct{ U, V *T }
+
+type S struct{ Items []*T }
+
+type C struct{}
+
+func (c *C) M(t *T) *T { return t }
+
+type CO struct{ *C }
+
+type J interface{ M(*T) *T }
+
+func use(t *T) {}
+
+func Var(us ...*T) { for _, u := range us { use(u) } }
+
+func Variadic(u *T) { Var(u) }
+
+func Spread(u *T) { Var([]*T{u}...) }
+
+func Append(l []*T, u *T) { l = append(l, u); use(l[0]) }
+
+func (s *S) Add(u *T) { s.Items = append(s.Items, u) }
+
+func (s *S) Use() { use(s.Items[0]) }
+
+func AddUse(s *S, u *T) { s.Add(u); s.Use() }
+
+func Copy(u *T) { a := []*T{u}; b := make([]*T, 1); copy(b, a); use(b[0]) }
+
+func Keys(u *T) { m := map[*T]bool{u: true}; for k := range m { use(k) } }
+
+func Promoted(t *T) { var j J = CO{&C{}}; use(j.M(t)) }
+
+func Either(a, b *T, c bool) *T { x := &Req{}; if c { x.U = a } else { x.U = b }; return x.U }
+
+func Two(a, b *T) *T { r := a; if a.N > 1 { r = b }; return r }
+`
+
+func TestValueFlow_ThroughSlicesAndMapKeys(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": flowSource})
+
+	for _, name := range []string{"Variadic", "Spread", "Append", "AddUse", "Copy", "Keys", "Promoted"} {
+		value := "u"
+		if name == "Promoted" {
+			value = "t"
+		}
+
+		steps := trace(t, p, ValueFlowQuery{Symbol: name, Value: value})
+		if !slices.ContainsFunc(steps, func(s string) bool { return strings.HasPrefix(s, "argument parameter[0] of a.use at ") }) {
+			t.Errorf("%s: does not get to use:\n  %s", name, strings.Join(steps, "\n  "))
+		}
+	}
+
+	back := trace(t, p, ValueFlowQuery{Symbol: "use", Value: "t", Direction: Backward})
+	for _, want := range []string{"parameter parameter[0] at a.Variadic:21", "parameter parameter[1] at a.Append:25", "parameter parameter[0] at a.Copy:33", "parameter parameter[0] at a.Keys:35"} {
+		if !slices.ContainsFunc(back, func(s string) bool { return strings.HasPrefix(s, want) }) {
+			t.Errorf("no step %q backward in\n  %s", want, strings.Join(back, "\n  "))
+		}
+	}
+}
+
+func TestValueFlow_WrappersAreFollowedAndNotShown(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": flowSource})
+
+	expect(t, trace(t, p, ValueFlowQuery{Symbol: "C.M", Value: "t", Direction: Backward}),
+		"argument parameter[0] of a.C.M at a.Promoted:37", "parameter parameter[0] at a.Promoted:37")
+	expect(t, trace(t, p, ValueFlowQuery{Symbol: "C.M", Value: "t"}),
+		"returned result[0] at a.C.M:11", "result result[0] of a.C.M at a.Promoted:37", "argument parameter[0] of a.use at a.Promoted:37")
+}
+
+func TestValueFlow_BackwardAlternativesArePotentialAndNamed(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": flowSource})
+
+	expect(t, trace(t, p, ValueFlowQuery{Symbol: "Either", Value: "result[0]", Direction: Backward}),
+		"loaded allocation of example.com/w/a.Req at a.go:39.U at a.Either:39 ?",
+		"stored allocation of example.com/w/a.Req at a.go:39.U at a.Either:39 ?",
+		"stored allocation of example.com/w/a.Req at a.go:39.U at a.Either:39 ?",
+		"parameter parameter[0] at a.Either:39 ?", "parameter parameter[1] at a.Either:39 ?")
+	expect(t, trace(t, p, ValueFlowQuery{Symbol: "Two", Value: "result[0]", Direction: Backward}),
+		"merged r at a.Two:41 ?", "parameter parameter[0] at a.Two:41 ?", "parameter parameter[1] at a.Two:41 ?")
+}
+
+func TestValueFlow_StartsAtTheElementsOfAParameter(t *testing.T) {
+	p := load(t, map[string]string{"a/a.go": flowSource})
+
+	expect(t, trace(t, p, ValueFlowQuery{Symbol: "Var", Value: "parameter[0][*]"}),
+		"loaded parameter[0][*] at a.Var:19 ?", "argument parameter[0] of a.use at a.Var:19 ?")
+}
+
+func TestValueFlow_IsTheSameEveryTime(t *testing.T) {
+	src := "package a\n\ntype T struct{}\n\nfunc sink(t *T) {}\n"
+	for i := range 8 {
+		src += fmt.Sprintf("\nfunc F%d(t *T) { sink(t) }\n", i)
+	}
+
+	first := ""
+
+	for range 5 {
+		p := load(t, map[string]string{"a/a.go": src})
+
+		got, err := p.ValueFlow(t.Context(), ValueFlowQuery{Symbol: "sink", Value: "t", Direction: Backward, Depth: 3, Limit: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var order []string
+		for _, s := range got.Steps {
+			order = append(order, s.Function)
+		}
+
+		now := strings.Join(order, " ")
+		if first == "" {
+			first = now
+		}
+
+		if now != first {
+			t.Fatalf("got %s, then %s", first, now)
 		}
 	}
 }

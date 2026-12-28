@@ -2,6 +2,7 @@ package semantics
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -83,7 +84,7 @@ type UnresolvedCall struct {
 
 // CallGraph returns the calls made or received by a function, followed
 // breadth-first.
-func (p *Program) CallGraph(q CallGraphQuery) (*CallGraph, error) {
+func (p *Program) CallGraph(ctx context.Context, q CallGraphQuery) (_ *CallGraph, err error) {
 	if q.Direction != Callers && q.Direction != Callees {
 		return nil, fmt.Errorf("direction must be %s or %s, not %q", Callers, Callees, q.Direction)
 	}
@@ -92,10 +93,10 @@ func (p *Program) CallGraph(q CallGraphQuery) (*CallGraph, error) {
 		return nil, errors.New("depth must be positive")
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.lock(ctx)
+	defer p.unlock(&err)
 
-	err := p.checkScope(q.Scope)
+	err = p.checkScope(q.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -255,14 +256,29 @@ func calledName(s *site) string {
 }
 
 func (p *Program) callSite(s *site, t target) CallSite {
+	if t.resolution == Exact && !p.callInAll(s, t) {
+		t.resolution, t.basis = Potential, BasisFlow
+	}
+
 	return CallSite{
 		Position:   p.position(s.instr.Common().Pos()),
-		Mode:       s.mode(),
+		Mode:       s.modeOf(t),
 		Kind:       t.kind,
 		Resolution: t.resolution,
 		Basis:      t.basis,
 		Open:       s.open && t.resolution != Exact,
 	}
+}
+
+// callInAll reports whether every instance of the function s is in calls t there.
+func (p *Program) callInAll(s *site, t target) bool {
+	at := p.position(s.instr.Common().Pos())
+
+	return !slices.ContainsFunc(p.byID[p.ids[s.caller]], func(fn *ssa.Function) bool {
+		return slices.ContainsFunc(p.graph.out[fn], func(other *site) bool {
+			return p.position(other.instr.Common().Pos()) == at && !slices.Contains(p.targetIDs(other), p.ids[t.fn])
+		})
+	})
 }
 
 func (p *Program) function(id string, depth int) Function {

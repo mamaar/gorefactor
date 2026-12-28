@@ -2,6 +2,7 @@ package semantics
 
 import (
 	"cmp"
+	"context"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -166,11 +167,11 @@ type Reentry struct {
 }
 
 // CallStructure measures the calls of the functions in scope.
-func (p *Program) CallStructure(q StructureQuery) (*CallStructure, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *Program) CallStructure(ctx context.Context, q StructureQuery) (_ *CallStructure, err error) {
+	p.lock(ctx)
+	defer p.unlock(&err)
 
-	err := p.checkScope(q.Scope)
+	err = p.checkScope(q.Scope)
 	if err != nil {
 		return nil, err
 	}

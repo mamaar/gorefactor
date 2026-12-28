@@ -14,8 +14,11 @@ type summary struct {
 	// heap holds the stores a caller can observe, to its own objects or to
 	// objects the function makes and hands out.
 	heap    []heapStore
-	effects []*effect // the opEscape and opUnknown ones too
-	allocs  []ssa.Instruction
+	effects []*effect // the opEscape, opUnknown and opCopy ones too
+	// overwrites holds the places of a caller that only something without a
+	// name is stored to, such as nil.
+	overwrites []loc
+	allocs     []ssa.Instruction
 
 	// ordinals numbers the objects the function makes and hands out, and
 	// clobbered holds those among them that unknown code may have changed.
@@ -103,10 +106,24 @@ func (r *recorder) export() {
 		hand(vs)
 	}
 
+	sum.overwrites = nil
+
 	for _, o := range a.origins {
 		visible := o.kind == originParam || o.kind == originCapture || o.kind == originAlloc && !a.owns(o)
 		if visible {
 			export(o)
+		}
+	}
+
+	stored := make(map[loc]bool)
+	for _, h := range sum.heap {
+		stored[h.loc.loc] = true
+	}
+
+	for _, e := range sum.effects {
+		if e.op == Write && e.loc.origin.kind != originGlobal && !stored[e.loc] {
+			stored[e.loc] = true
+			sum.overwrites = append(sum.overwrites, e.loc)
 		}
 	}
 
@@ -455,6 +472,7 @@ func (p *Program) summarize(fns []*ssa.Function) {
 
 	for _, group := range p.callGroups() {
 		if needed[group.fns[0]] {
+			p.checkCanceled()
 			p.settle(group)
 		}
 	}
@@ -467,7 +485,7 @@ func (p *Program) settle(group callGroup) {
 
 	if !group.recursive {
 		for _, fn := range fns {
-			p.summaries[fn] = p.analyze(fn, nil, p.summaryOf).record(nil).sum
+			p.summaries[fn] = p.analyze(fn, nil, p.summaryOf).record(nil)
 		}
 
 		return
@@ -492,7 +510,7 @@ func (p *Program) settle(group callGroup) {
 			delete(stale, fn)
 
 			known := p.summaries[fn]
-			sum := p.analyze(fn, members, p.summaryOf).record(known).sum
+			sum := p.analyze(fn, members, p.summaryOf).record(known)
 			sum.provisional = true
 			p.summaries[fn] = sum
 
@@ -508,7 +526,7 @@ func (p *Program) settle(group callGroup) {
 		refined := make(map[*ssa.Function]*summary, len(fns))
 
 		for _, fn := range fns {
-			refined[fn] = p.analyze(fn, members, p.summaryOf).record(nil).sum
+			refined[fn] = p.analyze(fn, members, p.summaryOf).record(nil)
 			refined[fn].incomplete = refined[fn].incomplete || len(stale) > 0
 		}
 

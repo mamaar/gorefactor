@@ -27,7 +27,10 @@ type flow struct {
 	cellSet map[cellKey]*cell
 	cellsAt map[loc][]*cell
 	parted  map[loc]bool // locations with a store to a part of them
-	origins []*origin    // the keys of cells, in the order found
+	// overwritten holds the places a callee sets to something without a name,
+	// such as nil.
+	overwritten map[loc]bool
+	origins     []*origin // the keys of cells, in the order found
 	// clobbered holds the objects handed to unknown code, which may have
 	// changed them.
 	clobbered map[*origin]bool
@@ -37,6 +40,7 @@ type flow struct {
 
 	order   map[ssa.Instruction]int // place in its block, filled on first use
 	changed bool
+	settled bool // set for the last pass, when a value still without a name has none
 
 	// held caches contents for the instruction heldAt until memory changes: a
 	// call asks for the same places once per effect of its callee.
@@ -75,13 +79,14 @@ const maxPasses = 20
 func (p *Program) analyze(fn *ssa.Function, group map[*ssa.Function]bool, summaryOf func(*ssa.Function) *summary) *flow {
 	a := &flow{
 		p: p, fn: fn, group: group, summaryOf: summaryOf,
-		values:    make(map[ssa.Value]vals),
-		tuples:    make(map[ssa.Value][]vals),
-		cells:     make(map[*origin][]*cell),
-		cellSet:   make(map[cellKey]*cell),
-		cellsAt:   make(map[loc][]*cell),
-		parted:    make(map[loc]bool),
-		clobbered: make(map[*origin]bool),
+		values:      make(map[ssa.Value]vals),
+		tuples:      make(map[ssa.Value][]vals),
+		cells:       make(map[*origin][]*cell),
+		cellSet:     make(map[cellKey]*cell),
+		cellsAt:     make(map[loc][]*cell),
+		parted:      make(map[loc]bool),
+		clobbered:   make(map[*origin]bool),
+		overwritten: make(map[loc]bool),
 	}
 
 	for i, param := range fn.Params {
@@ -101,9 +106,11 @@ func (p *Program) analyze(fn *ssa.Function, group map[*ssa.Function]bool, summar
 			}
 		}
 
-		if !a.changed {
+		if !a.changed && a.settled {
 			break
 		}
+
+		a.settled = a.settled || !a.changed
 	}
 
 	return a
@@ -182,20 +189,31 @@ func fieldElem(t gotypes.Type, i int) elem {
 
 // indexElem is the step from a container of type t to its elements.
 func indexElem(t gotypes.Type) elem {
-	e := elem{kind: elemIndex}
+	of := elementOf(t)
+	return elem{kind: elemIndex, aggregate: of != nil && isAggregate(of)}
+}
 
+// elementOf returns the type of the elements of a container of type t, or of
+// the array t points to, or nil.
+func elementOf(t gotypes.Type) gotypes.Type {
 	switch u := pointee(t).Underlying().(type) {
 	case *gotypes.Slice:
-		e.aggregate = isAggregate(u.Elem())
+		return u.Elem()
 	case *gotypes.Array:
-		e.aggregate = isAggregate(u.Elem())
+		return u.Elem()
 	case *gotypes.Map:
-		e.aggregate = isAggregate(u.Elem())
+		return u.Elem()
 	case *gotypes.Chan:
-		e.aggregate = isAggregate(u.Elem())
+		return u.Elem()
 	}
 
-	return e
+	return nil
+}
+
+// keyElem is the step from a map of type t to its keys.
+func keyElem(t gotypes.Type) elem {
+	m, ok := t.Underlying().(*gotypes.Map) // not in the body of a generic function
+	return elem{kind: elemKey, aggregate: ok && isAggregate(m.Key())}
 }
 
 func derefElem(t gotypes.Type) elem { return elem{kind: elemDeref, aggregate: isAggregate(pointee(t))} }
@@ -211,7 +229,38 @@ func (a *flow) step(v val, e elem) locMay {
 		return locMay{v.loc, v.may}
 	}
 
-	return locMay{loc{v.origin, a.p.paths.add(v.path, e)}, v.may || v.path.open}
+	return locMay{loc{v.origin, a.p.paths.add(v.path, v.own(e))}, v.may || v.path.open}
+}
+
+// own returns e as a step of the type l has: a struct converted to another type
+// is still made of its own fields.
+func (l loc) own(e elem) elem {
+	if e.kind != elemField {
+		return e
+	}
+
+	t := l.typ()
+	if t == nil {
+		return e
+	}
+
+	st, ok := pointee(t).Underlying().(*gotypes.Struct)
+	if !ok {
+		return e
+	}
+
+	for i := range st.NumFields() {
+		f := st.Field(i)
+		if f.Origin() == e.field {
+			return e
+		}
+
+		if f.Name() == e.field.Name() {
+			return fieldElem(t, i)
+		}
+	}
+
+	return e
 }
 
 func (a *flow) steps(vs vals, e elem) []locMay {
@@ -236,7 +285,9 @@ func (l loc) fits(e elem) bool {
 	switch u := pointee(t).Underlying().(type) {
 	case *gotypes.Interface, *gotypes.Pointer, *gotypes.Signature:
 		return true
-	case *gotypes.Slice, *gotypes.Array, *gotypes.Map, *gotypes.Chan:
+	case *gotypes.Map:
+		return e.kind == elemIndex || e.kind == elemKey
+	case *gotypes.Slice, *gotypes.Array, *gotypes.Chan:
 		return e.kind == elemIndex
 	case *gotypes.Struct:
 		if e.kind != elemField {
@@ -278,12 +329,16 @@ func (l loc) typ() gotypes.Type {
 		return ptr.Elem()
 	}
 
-	container, ok := pointee(outer).Underlying().(interface{ Elem() gotypes.Type })
-	if !ok {
-		return nil
+	if l.path.elem.kind == elemKey {
+		m, ok := pointee(outer).Underlying().(*gotypes.Map)
+		if !ok {
+			return nil
+		}
+
+		return m.Key()
 	}
 
-	return container.Elem()
+	return elementOf(outer)
 }
 
 // canBe reports whether a value, or the address of a value, of type have can be
@@ -383,7 +438,7 @@ func (a *flow) enter(locs []locMay, e elem, at ssa.Instruction, depth int) []loc
 		}
 
 		if l.aggregate() {
-			add(locMay{loc{l.origin, a.p.paths.add(l.path, e)}, l.may})
+			add(locMay{loc{l.origin, a.p.paths.add(l.path, l.own(e))}, l.may})
 			continue
 		}
 
@@ -482,11 +537,49 @@ func (a *flow) findContents(l loc, at ssa.Instruction, depth int) vals {
 	case !fresh || altered || partial:
 		out.addAll(vals{held}, true)
 		return markMay(out)
-	case several || first.may || l.path.hasIndex() || !a.precedes(first.at, at):
+	case several || first.may || l.path.hasIndex() || a.isOverwritten(l) || !a.precedes(first.at, at):
 		return markMay(out)
 	}
 
 	return out
+}
+
+// overwrite notes that a callee sets l to something without a name.
+func (a *flow) overwrite(l loc) {
+	l.path = whole(l.path)
+	if a.overwritten[l] {
+		return
+	}
+
+	a.overwritten[l] = true
+	a.part(l)
+	a.changed, a.held = true, nil
+}
+
+// part notes that something l is part of is not stored as a whole.
+func (a *flow) part(l loc) {
+	for at := whole(l.path); at.parent != nil; {
+		at = at.parent
+		a.parted[loc{l.origin, at}] = true
+	}
+}
+
+// isOverwritten reports whether a callee sets l, or something it is part of, to
+// something without a name.
+func (a *flow) isOverwritten(l loc) bool {
+	if len(a.overwritten) == 0 {
+		return false
+	}
+
+	for at := whole(l.path); ; at = at.parent {
+		if a.overwritten[loc{l.origin, at}] || a.overwritten[loc{l.origin, a.p.paths.opened(at)}] {
+			return true
+		}
+
+		if at.parent == nil {
+			return false
+		}
+	}
 }
 
 func markMay(vs vals) vals {
@@ -616,11 +709,7 @@ func (a *flow) addCell(c cell) {
 		a.cells[c.loc.origin] = append(a.cells[c.loc.origin], have)
 		a.cellsAt[c.loc] = append(a.cellsAt[c.loc], have)
 
-		for at := whole(c.loc.path); at.parent != nil; {
-			at = at.parent
-			a.parted[loc{c.loc.origin, at}] = true
-		}
-
+		a.part(c.loc)
 		a.changed, a.held = true, nil
 
 		return
@@ -651,6 +740,10 @@ func (a *flow) transfer(instr ssa.Instruction) {
 		a.store(a.steps(a.of(instr.Addr), derefElem(instr.Addr.Type())), a.of(instr.Val), instr, instr.Val)
 	case *ssa.MapUpdate:
 		a.store(a.steps(a.of(instr.Map), indexElem(instr.Map.Type())), a.of(instr.Value), instr, instr.Value)
+
+		if !pointsNowhere(instr.Key.Type()) {
+			a.store(a.steps(a.of(instr.Map), keyElem(instr.Map.Type())), a.of(instr.Key), instr, instr.Key)
+		}
 	case *ssa.Send:
 		a.store(a.steps(a.of(instr.Chan), indexElem(instr.Chan.Type())), a.of(instr.X), instr, instr.X)
 	case *ssa.Select:
@@ -727,7 +820,9 @@ func (a *flow) transferValue(v ssa.Value) {
 			all.addAll(a.of(e), false)
 		}
 
-		a.set(v, all.asAlternatives(), false)
+		unnamed := a.settled && slices.ContainsFunc(v.Edges, func(e ssa.Value) bool { return len(a.of(e)) == 0 })
+
+		a.set(v, all.asAlternatives(), unnamed)
 	case *ssa.ChangeInterface:
 		a.set(v, a.of(v.X), false)
 	case *ssa.ChangeType:
@@ -768,14 +863,11 @@ func (a *flow) transferNext(next *ssa.Next) {
 		return
 	}
 
-	e := indexElem(next.Iter.(*ssa.Range).X.Type())
+	of := a.of(next.Iter)
+	m := next.Iter.(*ssa.Range).X.Type()
 
-	// Keys are not told apart from the elements they lead to.
-	for _, l := range a.steps(a.of(next.Iter), e) {
-		a.setTuple(next, 1, vals{{ref{loc: l.loc}, true}}, false)
-	}
-
-	a.setTuple(next, 2, a.load(a.of(next.Iter), e, next), false)
+	a.setTuple(next, 1, a.load(of, keyElem(m), next), true)
+	a.setTuple(next, 2, a.load(of, indexElem(m), next), false)
 }
 
 func (a *flow) transferConvert(v *ssa.Convert) {
@@ -865,6 +957,14 @@ func (a *flow) transferCall(call ssa.CallInstruction) {
 
 		for _, st := range stores {
 			a.store(st.locs, st.vs, call, nil)
+		}
+
+		for _, l := range sum.overwrites {
+			for _, at := range tr.locs(l) {
+				if a.owns(at.origin) {
+					a.overwrite(at.loc)
+				}
+			}
 		}
 
 		var given vals // to unknown code

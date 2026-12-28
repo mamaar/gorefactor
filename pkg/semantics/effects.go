@@ -22,6 +22,8 @@ const (
 	// opEscape and opUnknown are reported apart from the effects.
 	opEscape  Op = "escape"
 	opUnknown Op = "unknown"
+	// opCopy hands a copy of its target to code whose effects are not known.
+	opCopy Op = "copy"
 )
 
 // EffectKind is what a read or write goes through.
@@ -47,6 +49,7 @@ const (
 	toChannel   EffectKind = "channel"
 	toGoroutine EffectKind = "goroutine"
 	toExternal  EffectKind = "external_object"
+	toPanic     EffectKind = "panic"
 )
 
 // Why the effects of a call are unknown, as the kind of an opUnknown effect.
@@ -64,6 +67,8 @@ type effectKey struct {
 	kind       EffectKind
 	loc        loc
 	concurrent bool
+	into       loc    // for opEscape, the place it is stored to, if any
+	code       string // for opUnknown, what the function itself calls
 }
 
 // effect is one effect with the evidence for it.
@@ -100,34 +105,57 @@ type recorder struct {
 	// local holds the reads and writes of objects the function makes itself,
 	// which its callers cannot see.
 	local []*effect
+	// index holds one effect of each kind on a place. Without it all are kept.
 	index map[effectKey]*effect
+	// unnamed holds the results that some return gives something without a name.
+	unnamed map[int]bool
 }
 
-// record collects what the function does, on top of what is in known.
-func (a *flow) record(known *summary) *recorder {
-	r := &recorder{a: a, index: make(map[effectKey]*effect), sum: &summary{
+func (a *flow) recorder() *recorder {
+	return &recorder{a: a, unnamed: make(map[int]bool), sum: &summary{
 		results:   make([]vals, a.fn.Signature.Results().Len()),
 		ordinals:  make(map[*origin]int),
 		clobbered: make(map[*origin]bool),
 	}}
+}
+
+// everything returns each effect of the function, those on objects it makes
+// itself too, with every place that has it.
+func (a *flow) everything() []*effect {
+	r := a.recorder()
+	r.instructions()
+
+	return slices.Concat(r.sum.effects, r.local)
+}
+
+func (r *recorder) instructions() {
+	for instr := range r.a.instructions() {
+		r.instruction(instr)
+	}
+}
+
+// record collects what the function does, on top of what is in known.
+func (a *flow) record(known *summary) *summary {
+	r := a.recorder()
+
+	r.index = make(map[effectKey]*effect)
 	if known != nil {
 		r.start(known)
 	}
 
-	for _, b := range a.fn.Blocks {
-		for _, instr := range b.Instrs {
-			r.instruction(instr)
-		}
-	}
+	r.instructions()
 
-	for i := range r.sum.results {
-		r.sum.results[i] = r.sum.results[i].asAlternatives()
+	for i, vs := range r.sum.results {
+		r.sum.results[i] = vs.asAlternatives()
+		if r.unnamed[i] {
+			r.sum.results[i] = markMay(slices.Clone(vs))
+		}
 	}
 
 	r.sum.incomplete = r.sum.incomplete || a.incomplete
 	r.export()
 
-	return r
+	return r.sum
 }
 
 // start fills in what an earlier round found of a recursive function. Rounds
@@ -159,6 +187,16 @@ func (r *recorder) add(e effect) {
 	if e.loc.path != nil && r.a.outOfReach(e.loc.origin) {
 		e.loc.path = openRoot
 		e.may = true
+	}
+
+	into := e.into.origin
+	if into != nil && (into.kind == originExternal || r.a.outOfReach(into)) {
+		e.into = tooMany
+	}
+
+	if r.index == nil {
+		r.sum.effects = append(r.sum.effects, &e)
+		return
 	}
 
 	if r.index[e.effectKey] == nil && len(r.sum.effects) >= maxEffects && e.loc.path != nil && e.loc.path.depth > 0 {
@@ -200,6 +238,10 @@ func (r *recorder) instruction(instr ssa.Instruction) {
 		if !instr.IsString {
 			r.reads(a.steps(a.of(instr.Iter), indexElem(instr.Iter.(*ssa.Range).X.Type())), KindMap, instr)
 		}
+
+		if !instr.IsString && usesKey(instr) {
+			r.reads(a.steps(a.of(instr.Iter), keyElem(instr.Iter.(*ssa.Range).X.Type())), KindMap, instr)
+		}
 	case *ssa.Store:
 		locs := a.steps(a.of(instr.Addr), derefElem(instr.Addr.Type()))
 		r.writes(locs, accessKind(instr.Addr), instr)
@@ -207,16 +249,16 @@ func (r *recorder) instruction(instr ssa.Instruction) {
 	case *ssa.MapUpdate:
 		locs := a.steps(a.of(instr.Map), indexElem(instr.Map.Type()))
 		r.writes(locs, KindMap, instr)
-		r.stored(instr.Key, locs, instr)
+		r.stored(instr.Key, a.steps(a.of(instr.Map), keyElem(instr.Map.Type())), instr)
 		r.stored(instr.Value, locs, instr)
 	case *ssa.Send:
 		r.values(Send, KindChannel, a.of(instr.Chan), instr)
-		r.escapes(toChannel, instr.X, instr)
+		r.sent(instr.X, instr.Chan, instr)
 	case *ssa.Select:
 		for _, state := range instr.States {
 			if state.Dir == gotypes.SendOnly {
 				r.values(Send, KindChannel, a.of(state.Chan), instr)
-				r.escapes(toChannel, state.Send, instr)
+				r.sent(state.Send, state.Chan, instr)
 
 				continue
 			}
@@ -226,8 +268,11 @@ func (r *recorder) instruction(instr ssa.Instruction) {
 	case *ssa.Return:
 		for i, v := range instr.Results {
 			r.sum.results[i].addAll(a.of(v), false)
-			r.escapes(toResult, v, instr)
+			r.unnamed[i] = r.unnamed[i] || len(a.of(v)) == 0
+			r.escapes(toResult, loc{}, v, instr)
 		}
+	case *ssa.Panic:
+		r.escapes(toPanic, loc{}, instr.X, instr)
 	case *ssa.Alloc:
 		if instr.Heap {
 			r.sum.allocs = append(r.sum.allocs, instr)
@@ -237,6 +282,14 @@ func (r *recorder) instruction(instr ssa.Instruction) {
 	case ssa.CallInstruction:
 		r.call(instr)
 	}
+}
+
+// usesKey reports whether a loop over a map uses its keys.
+func usesKey(next *ssa.Next) bool {
+	return slices.ContainsFunc(*next.Referrers(), func(instr ssa.Instruction) bool {
+		e, ok := instr.(*ssa.Extract)
+		return ok && e.Index == 1
+	})
 }
 
 // accessKind is what a load or store through addr goes through.
@@ -357,12 +410,22 @@ func (r *recorder) stored(v ssa.Value, locs []locMay, at ssa.Instruction) {
 			continue
 		}
 
-		r.escapes(escapeTo(l.origin), v, at)
+		r.escapes(escapeTo(l.origin), l.loc, v, at)
 	}
 }
 
-// escapes records that what v refers to outlives the call by way of to.
-func (r *recorder) escapes(to EffectKind, v ssa.Value, at ssa.Instruction) {
+// sent records that v escapes when others have ch.
+func (r *recorder) sent(v, ch ssa.Value, at ssa.Instruction) {
+	for _, l := range r.a.steps(r.a.of(ch), indexElem(ch.Type())) {
+		if !r.a.owns(l.origin) {
+			r.escapes(toChannel, l.loc, v, at)
+		}
+	}
+}
+
+// escapes records that what v refers to outlives the call by way of to, stored
+// to into if that is a place.
+func (r *recorder) escapes(to EffectKind, into loc, v ssa.Value, at ssa.Instruction) {
 	if holdsNoPointer(v) {
 		return
 	}
@@ -374,7 +437,7 @@ func (r *recorder) escapes(to EffectKind, v ssa.Value, at ssa.Instruction) {
 			return // it is there already
 		}
 
-		r.add(effect{op: opEscape, kind: to, loc: l, may: len(vs) > 1 || vs[0].may, at: at})
+		r.add(effect{op: opEscape, kind: to, loc: l, into: into, may: len(vs) > 1 || vs[0].may, at: at})
 	})
 }
 
@@ -392,13 +455,13 @@ func (r *recorder) call(call ssa.CallInstruction) {
 
 	if s.mode() == ModeGo {
 		for _, arg := range argsOf(s) {
-			r.escapes(toGoroutine, arg, call)
+			r.escapes(toGoroutine, loc{}, arg, call)
 		}
 
 		// The function value of a static call of a closure holds what it captures.
 		mc, ok := call.Common().Value.(*ssa.MakeClosure)
 		if ok {
-			r.escapes(toGoroutine, mc, call)
+			r.escapes(toGoroutine, loc{}, mc, call)
 		}
 	}
 
@@ -425,12 +488,18 @@ func (r *recorder) call(call ssa.CallInstruction) {
 // unknown records that s runs code whose effects are not known.
 func (r *recorder) unknown(s *site, reason EffectKind, t target) {
 	e := effect{
-		op: opUnknown, kind: reason, concurrent: s.mode() == ModeGo,
+		op: opUnknown, kind: reason, concurrent: s.mode() == ModeGo, code: calledName(s),
 		may: reason != reasonNoBody || t.resolution != Exact, at: s.instr, callee: t.fn,
 	}
+	if t.fn != nil {
+		e.code = r.a.p.idFor(t.fn)
+	}
+
 	affected := false
 
 	for _, arg := range argsOf(s) {
+		r.copied(arg, e)
+
 		if holdsNoPointer(arg) {
 			continue
 		}
@@ -448,6 +517,37 @@ func (r *recorder) unknown(s *site, reason EffectKind, t target) {
 	}
 }
 
+// copied records that the code e runs is given v, for the structs v holds that
+// nothing can be changed through.
+func (r *recorder) copied(v ssa.Value, e effect) {
+	e.op, e.code = opCopy, ""
+	add := func(src ssa.Value, given vals) {
+		if !holdsNoPointer(src) || !isAggregate(unboxed(src).Type()) {
+			return
+		}
+
+		for _, v := range given {
+			if !r.a.owns(v.origin) {
+				e.loc, e.may = v.loc, v.may
+				r.add(e)
+			}
+		}
+	}
+	add(v, r.a.of(v))
+
+	r.a.reach(r.a.of(v), func(ref ref) {
+		if !r.a.owns(ref.origin) {
+			return
+		}
+
+		for _, c := range r.a.cells[ref.origin] {
+			if c.stores && c.src != nil {
+				add(c.src, vals{{c.val, c.may || c.valMay}})
+			}
+		}
+	})
+}
+
 // through records the effects of the callee of tr in the terms of the caller.
 func (r *recorder) through(s *site, tr translation) {
 	for _, callee := range tr.sum.effects {
@@ -456,8 +556,14 @@ func (r *recorder) through(s *site, tr translation) {
 		}
 
 		e := effect{effectKey: callee.effectKey, at: s.instr, callee: tr.target.fn, next: callee}
-		e.concurrent = e.concurrent || s.mode() == ModeGo
+		e.concurrent = e.concurrent || s.modeOf(tr.target) == ModeGo
+		e.code = ""
 		may := callee.may || tr.uncertain()
+
+		if callee.op == opEscape {
+			r.passedOn(e, tr, may)
+			continue
+		}
 
 		if !callee.op.valued() {
 			for _, l := range tr.locs(callee.loc) {
@@ -471,7 +577,7 @@ func (r *recorder) through(s *site, tr translation) {
 
 		if callee.loc.path != nil {
 			vs := tr.value(val{loc: callee.loc})
-			if callee.op != opEscape && callee.op != opUnknown {
+			if callee.op != opUnknown {
 				for _, v := range vs {
 					r.translated(e, v.loc, v.may || may)
 				}
@@ -480,10 +586,6 @@ func (r *recorder) through(s *site, tr translation) {
 			}
 
 			r.visible(vs, func(l loc) {
-				if callee.op == opEscape && l.origin.kind == originGlobal {
-					return
-				}
-
 				affected = true
 				e.loc, e.may = l, may || len(vs) > 1
 				r.add(e)
@@ -494,6 +596,38 @@ func (r *recorder) through(s *site, tr translation) {
 			e.loc, e.may = loc{}, may
 			r.add(e)
 		}
+	}
+}
+
+// passedOn records that a value escapes in the callee of tr, unless it is stored
+// to an object of this function, which then holds it.
+func (r *recorder) passedOn(e effect, tr translation, may bool) {
+	places := []locMay{{}}
+	if e.into.origin != nil {
+		places = tr.locs(e.into)
+	}
+
+	vs := tr.value(val{loc: e.loc})
+
+	for _, to := range places {
+		e.into = to.loc
+
+		switch {
+		case to.origin == nil:
+		case r.a.owns(to.origin):
+			continue
+		case e.kind != toChannel:
+			e.kind = escapeTo(to.origin)
+		}
+
+		r.visible(vs, func(l loc) {
+			if l.origin.kind == originGlobal {
+				return
+			}
+
+			e.loc, e.may = l, may || to.may || len(vs) > 1
+			r.add(e)
+		})
 	}
 }
 
@@ -561,7 +695,7 @@ func (r *recorder) spread(v ssa.Value, locs []locMay, at ssa.CallInstruction) {
 
 		r.visible(held, func(from loc) {
 			if from.origin.kind != originGlobal {
-				r.add(effect{op: opEscape, kind: escapeTo(l.origin), loc: from, may: true, at: at})
+				r.add(effect{op: opEscape, kind: escapeTo(l.origin), loc: from, into: l.loc, may: true, at: at})
 			}
 		})
 	}

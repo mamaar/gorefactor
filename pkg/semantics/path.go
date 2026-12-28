@@ -38,6 +38,7 @@ type elemKind uint8
 const (
 	elemField elemKind = iota + 1
 	elemIndex          // any element of a slice, array, map or channel
+	elemKey            // any key of a map
 	elemDeref          // what a pointer points to, as a whole
 )
 
@@ -191,7 +192,7 @@ func (p *path) under(q *path) ([]elem, bool) {
 
 func (p *path) hasIndex() bool {
 	for ; p.parent != nil; p = p.parent {
-		if p.elem.kind == elemIndex {
+		if p.elem.kind == elemIndex || p.elem.kind == elemKey {
 			return true
 		}
 	}
@@ -213,6 +214,8 @@ func (p *path) render(name string) string {
 			b.WriteString("." + e.field.Name())
 		case elemIndex:
 			b.WriteString("[*]")
+		case elemKey:
+			b.WriteString("[key]")
 		case elemDeref:
 			s := "*" + b.String()
 			if i < len(elems)-1 && elems[i+1].kind != elemDeref {
@@ -245,6 +248,15 @@ func captureOrigin(fn *ssa.Function, i int) origin {
 type loc struct {
 	origin *origin
 	path   *path
+}
+
+// extend returns the place elems lead to from l without following pointers.
+func (t *pathTable) extend(l loc, elems []elem) loc {
+	for _, e := range elems {
+		l.path = t.add(l.path, l.own(e))
+	}
+
+	return l
 }
 
 func (l loc) aggregate() bool {
@@ -366,15 +378,18 @@ func pointsNowhere(t gotypes.Type) bool {
 	return false
 }
 
-// holdsNoPointer is pointsNowhere for a value, seeing what it is before a
-// conversion to an interface.
-func holdsNoPointer(v ssa.Value) bool {
+// holdsNoPointer is pointsNowhere for a value, conversions to an interface seen
+// through.
+func holdsNoPointer(v ssa.Value) bool { return pointsNowhere(unboxed(v).Type()) }
+
+// unboxed returns what v is before a conversion to an interface.
+func unboxed(v ssa.Value) ssa.Value {
 	mi, ok := v.(*ssa.MakeInterface)
 	if ok {
-		return pointsNowhere(mi.X.Type())
+		return mi.X
 	}
 
-	return pointsNowhere(v.Type())
+	return v
 }
 
 // widened returns the open path of the first field p goes through.

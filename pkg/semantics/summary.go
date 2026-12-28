@@ -2,6 +2,7 @@ package semantics
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"go/token"
 	gotypes "go/types"
@@ -127,7 +128,8 @@ type Escape struct {
 	Chain []ChainCall `json:"chain,omitempty"`
 }
 
-// UnknownEffect is a call whose effects are not known.
+// UnknownEffect is a call whose effects are not known. All such calls of the
+// function itself are listed, and of those further down one per target.
 type UnknownEffect struct {
 	// Reason is no_body for code outside the workspace or that could not be
 	// analysed, unresolved for a call without a known callee, and
@@ -143,9 +145,9 @@ type UnknownEffect struct {
 
 // Summary returns the summary of the function symbol means. See [CallGraphQuery]
 // for symbol and pkg.
-func (p *Program) Summary(symbol, pkg string) (*Summary, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *Program) Summary(ctx context.Context, symbol, pkg string) (_ *Summary, err error) {
+	p.lock(ctx)
+	defer p.unlock(&err)
 
 	id, err := p.resolve(symbol, pkg)
 	if err != nil {
@@ -165,9 +167,10 @@ func (p *Program) Summary(symbol, pkg string) (*Summary, error) {
 		out.Captures = append(out.Captures, v.Name())
 	}
 
-	b := summaryBuilder{p: p, out: out, effects: make(map[string]int), escapes: make(map[string]int), unknown: make(map[string]bool), returns: make(map[int]map[string]Certainty)}
+	b := summaryBuilder{p: p, out: out, effects: make(map[string]int), escapes: make(map[string]int), unknown: make(map[string]bool), returns: make(map[int]map[string]Certainty), proven: make(map[string]int)}
 	for _, fn := range p.byID[id] {
 		if p.summaries[fn] != nil {
+			b.instances++
 			b.add(fn, p.summaries[fn])
 		}
 	}
@@ -185,19 +188,31 @@ type summaryBuilder struct {
 	escapes map[string]int
 	unknown map[string]bool
 	returns map[int]map[string]Certainty
+	// proven counts the functions that are certain to have an effect, escape
+	// or result. What only some of the instances have is potential.
+	proven    map[string]int
+	instances int
+}
+
+func (b *summaryBuilder) certaintyOf(key string) Certainty {
+	return certainty(b.proven[key] < b.instances)
 }
 
 func (b *summaryBuilder) add(fn *ssa.Function, sum *summary) {
 	b.out.Incomplete = b.out.Incomplete || sum.incomplete
+	proven := make(map[string]bool)
 
 	for _, e := range sum.effects {
 		switch e.op {
+		case opCopy:
 		case opEscape:
-			b.escape(fn, e)
+			key := b.escape(fn, e)
+			proven[key] = proven[key] || !e.may
 		case opUnknown:
 			b.unknownEffect(fn, e)
 		default:
-			b.effect(fn, e)
+			key := b.effect(fn, e)
+			proven[key] = proven[key] || !e.may
 		}
 	}
 
@@ -215,11 +230,22 @@ func (b *summaryBuilder) add(fn *ssa.Function, sum *summary) {
 			if b.returns[i][name] != Possible {
 				b.returns[i][name] = certainty(v.may)
 			}
+
+			proven[resultKey(i, name)] = b.returns[i][name] == Proven
+		}
+	}
+
+	for key, ok := range proven {
+		if ok {
+			b.proven[key]++
 		}
 	}
 }
 
-func (b *summaryBuilder) effect(fn *ssa.Function, e *effect) {
+func resultKey(i int, name string) string { return fmt.Sprint("result ", i, " ", name) }
+
+// effect adds e and returns the key it is known by, as escape does.
+func (b *summaryBuilder) effect(fn *ssa.Function, e *effect) string {
 	out := b.p.render(fn, e)
 	key := fmt.Sprint(out.Op, " ", out.Target, " ", out.Concurrent)
 
@@ -228,12 +254,14 @@ func (b *summaryBuilder) effect(fn *ssa.Function, e *effect) {
 		b.effects[key] = len(b.out.Effects)
 		b.out.Effects = append(b.out.Effects, out)
 
-		return
+		return key
 	}
 
 	if b.out.Effects[i].Certainty == Possible && out.Certainty == Proven {
 		b.out.Effects[i] = out
 	}
+
+	return key
 }
 
 // render returns what is reported of e, an effect of fn.
@@ -243,22 +271,24 @@ func (p *Program) render(fn *ssa.Function, e *effect) Effect {
 	return Effect{Op: e.op, Kind: e.kind, Target: p.name(fn, e.loc, false), Certainty: certainty(e.may), Concurrent: e.concurrent, Position: at, Chain: chain}
 }
 
-func (b *summaryBuilder) escape(fn *ssa.Function, e *effect) {
+func (b *summaryBuilder) escape(fn *ssa.Function, e *effect) string {
 	at, chain := b.p.evidence(e)
 	out := Escape{Value: b.p.name(fn, e.loc, false), To: e.kind, Certainty: certainty(e.may), Position: at, Chain: chain}
-	key := fmt.Sprint(out.Value, " ", out.To)
+	key := fmt.Sprint("escape ", out.Value, " ", out.To)
 
 	i, ok := b.escapes[key]
 	if !ok {
 		b.escapes[key] = len(b.out.Escapes)
 		b.out.Escapes = append(b.out.Escapes, out)
 
-		return
+		return key
 	}
 
 	if b.out.Escapes[i].Certainty == Possible && out.Certainty == Proven {
 		b.out.Escapes[i] = out
 	}
+
+	return key
 }
 
 func (b *summaryBuilder) unknownEffect(fn *ssa.Function, e *effect) {
@@ -270,7 +300,7 @@ func (b *summaryBuilder) unknownEffect(fn *ssa.Function, e *effect) {
 		out.Target = b.p.name(fn, e.loc, false)
 	}
 
-	key := fmt.Sprint(out.Reason, " ", out.Target, " ", out.Concurrent)
+	key := fmt.Sprint(out.Reason, " ", out.Callee, " ", out.Target, " ", out.Concurrent)
 	if !b.unknown[key] {
 		b.unknown[key] = true
 		b.out.Unknown = append(b.out.Unknown, out)
@@ -288,10 +318,18 @@ func (p *Program) unknownCallee(op *effect) string {
 func (b *summaryBuilder) finish(fn *ssa.Function) {
 	out := b.out
 
+	for key, i := range b.effects {
+		out.Effects[i].Certainty = b.certaintyOf(key)
+	}
+
+	for key, i := range b.escapes {
+		out.Escapes[i].Certainty = b.certaintyOf(key)
+	}
+
 	for i := range fn.Signature.Results().Len() {
 		var origins []Origin
-		for name, c := range b.returns[i] {
-			origins = append(origins, Origin{name, c})
+		for name := range b.returns[i] {
+			origins = append(origins, Origin{name, b.certaintyOf(resultKey(i, name))})
 		}
 
 		slices.SortFunc(origins, func(a, b Origin) int { return cmp.Compare(a.Value, b.Value) })
@@ -306,7 +344,7 @@ func (b *summaryBuilder) finish(fn *ssa.Function) {
 	})
 	slices.SortFunc(out.Escapes, func(a, b Escape) int { return cmp.Or(cmp.Compare(a.Value, b.Value), cmp.Compare(a.To, b.To)) })
 	slices.SortFunc(out.Unknown, func(a, b UnknownEffect) int {
-		return cmp.Or(cmp.Compare(a.Target, b.Target), cmp.Compare(a.Reason, b.Reason), compareBools(a.Concurrent, b.Concurrent))
+		return cmp.Or(cmp.Compare(a.Target, b.Target), cmp.Compare(a.Reason, b.Reason), cmp.Compare(a.Callee, b.Callee), compareBools(a.Concurrent, b.Concurrent))
 	})
 	slices.SortFunc(out.Allocations, func(a, b Allocation) int {
 		return cmp.Or(comparePositions(a.Position, b.Position), cmp.Compare(a.Type, b.Type))
@@ -403,7 +441,8 @@ func positionOf(instr ssa.Instruction) token.Pos {
 }
 
 func paramName(fn *ssa.Function, i int) string {
-	if fn.Signature.Recv() == nil {
+	// A method expression takes the receiver first.
+	if fn.Signature.Recv() == nil && !strings.HasPrefix(fn.Synthetic, "thunk for") {
 		return "parameter[" + strconv.Itoa(i) + "]"
 	}
 
