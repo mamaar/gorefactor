@@ -444,6 +444,44 @@ func TestServe_OrganizeImportsReadsWhatIsVendored(t *testing.T) {
 	}
 }
 
+func TestServe_OrganizeImportsKeepsWindowsLineEnds(t *testing.T) {
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.mod":     "module example.com/a\n\ngo 1.22\n",
+		"a.go":       "package a\n",
+		"gen/gen.go": "package gen\n\nfunc F() {}\n",
+	})
+	path := filepath.Join(root, "a.go")
+	crlf := func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+	text := crlf("package a\n\nimport \"os\"\n\nfunc f() { fmt.Println(os.Args); gen.F() }\n")
+
+	c := connect(t)
+	c.start(t, root)
+	open(t, c, path, text)
+
+	want := crlf("package a\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/a/gen\"\n)\n\nfunc f() { fmt.Println(os.Args); gen.F() }\n")
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+
+	// The import a completion brings ends its lines the same way.
+	r := c.ask(t, "textDocument/completion", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)}, "position": position{Line: 4, Character: len("func f() { fmt.Println(os.Args); gen.F")},
+	})
+
+	var list completed
+
+	err := json.Unmarshal(r.Result, &list)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(list.Items) == 0 || len(list.Items[0].Additional) != 1 || list.Items[0].Additional[0].NewText != crlf("\nimport \"example.com/a/gen\"") {
+		t.Errorf("got %s, want an import with CRLF", r.Result)
+	}
+}
+
 func TestServe_RangeFormattingChangesOnlyTheLinesSelected(t *testing.T) {
 	text := "package a\n\nvar  x=1\nvar  y=2\n\n// \U0001F600\nfunc f[T any]( v T ) {}\n"
 
@@ -460,6 +498,9 @@ func TestServe_RangeFormattingChangesOnlyTheLinesSelected(t *testing.T) {
 		"imports that move": {
 			"package a\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n", position{3, 0}, position{3, 2},
 			"package a\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n",
+		},
+		"windows newlines": {
+			"package a\r\n\r\nvar  x=1\r\nvar  y=2\r\n", position{3, 0}, position{3, 5}, "package a\r\n\r\nvar  x=1\r\nvar y = 2\r\n",
 		},
 		"syntax error": {"package a\n\nvar  x=(\n", position{2, 0}, position{2, 3}, "package a\n\nvar  x=(\n"},
 	} {

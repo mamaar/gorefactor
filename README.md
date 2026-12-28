@@ -108,7 +108,8 @@ or where a new name is being declared.
 selected lines, and none when these alone would not be formatted as the whole file is, as with imports that move.
 
 The code action `source.organizeImports` removes the imports the file does not use, adds those it lacks and groups them
-as the MCP tool `touch` does. A file that is gofmt'ed stays so. A file with a syntax error and a generated file get no
+as the MCP tool `touch` does. A file that is gofmt'ed stays so, and one with CRLF line ends keeps them, here as in
+formatting, completion and quick fixes. A file with a syntax error and a generated file get no
 edits.
 
 - An import is kept when its package cannot be read, as a module that is not downloaded, and so are blank, dot and `C`

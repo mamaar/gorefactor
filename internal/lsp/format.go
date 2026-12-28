@@ -80,7 +80,7 @@ func (s *server) formatted(
 		return []textEdit{}, nil //nolint:nilerr // see above
 	}
 
-	return edits(content, string(formatted), p.Range), nil
+	return edits(content, ended(content, string(formatted)), p.Range), nil
 }
 
 // editsWithin returns the changes from content to formatted that reach into
@@ -120,7 +120,7 @@ func (s *server) editsWithin(content []byte, formatted string, within *span) []t
 	after.WriteString(strings.Join(from[done:], ""))
 
 	again, err := format.Source([]byte(after.String()))
-	if err != nil || string(again) != formatted {
+	if err != nil || ended(content, string(again)) != formatted {
 		return []textEdit{}
 	}
 
@@ -233,9 +233,8 @@ func organized(ctx context.Context, snap *navigation.Snapshot, path string, cont
 		return content, nil
 	}
 
-	before, err := format.Source(content)
-	if err != nil || !bytes.Equal(before, content) {
-		return after, nil //nolint:nilerr // not formatted before either
+	if !keptByGofmt(content) {
+		return after, nil
 	}
 
 	after, err = format.Source(after)
@@ -300,9 +299,26 @@ func modulesOf(path string) (module string, siblings []string, err error) {
 	return modfile.ModulePath(content), siblings, err
 }
 
-// lineEdits returns the edits that turn before into after, by whole lines.
+// ended returns after with the line ends of before: CRLF where it has any.
+func ended(before []byte, after string) string {
+	if !bytes.Contains(before, []byte("\r\n")) {
+		return after
+	}
+
+	return strings.ReplaceAll(strings.ReplaceAll(after, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// keptByGofmt reports whether gofmt leaves content as it is, its line ends aside.
+func keptByGofmt(content []byte) bool {
+	out, err := format.Source(content)
+
+	return err == nil && ended(content, string(out)) == string(content)
+}
+
+// lineEdits returns the edits that turn before into after, by whole lines that
+// end as those of before do.
 func (s *server) lineEdits(before []byte, after string) []textEdit {
-	from, to := strings.SplitAfter(string(before), "\n"), strings.SplitAfter(after, "\n")
+	from, to := strings.SplitAfter(string(before), "\n"), strings.SplitAfter(ended(before, after), "\n")
 
 	return s.hunkEdits(before, from, to, diffLines(from, to))
 }
