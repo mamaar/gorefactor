@@ -125,6 +125,11 @@ func (op *RenameMethodOperation) renamedMembers(ws *types.Workspace) ([]*types.S
 		members = append(members, member)
 	}
 
+	err = checkImplementers(ws, renamed, op.Request.MethodName, op.Request.NewMethodName)
+	if err != nil {
+		return nil, err
+	}
+
 	label := funcLabel(seed)
 
 	err = checkMemberName(ws, renamed, op.Request.NewMethodName, clashAt(ws, "method "+label, op.Request.NewMethodName))

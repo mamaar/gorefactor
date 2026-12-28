@@ -324,23 +324,11 @@ func (l *FieldLinks) collect(info *gotypes.Info, file *ast.File) {
 					l.add(f)
 				}
 			}
-		case *ast.BinaryExpr:
-			if n.Op == token.EQL || n.Op == token.NEQ {
-				l.pass(info.TypeOf(n.X), info.TypeOf(n.Y))
-			}
-		case *ast.SwitchStmt:
-			if n.Tag == nil {
-				break
-			}
-
-			for _, clause := range n.Body.List {
-				for _, e := range clause.(*ast.CaseClause).List {
-					l.pass(info.TypeOf(e), info.TypeOf(n.Tag))
-				}
-			}
+		case *ast.BinaryExpr, *ast.SwitchStmt:
+			compared(info, n, l.pass)
 		case *ast.RangeStmt:
 			if n.Tok == token.ASSIGN {
-				l.ranged(info, n)
+				ranged(info, n, l.pass)
 			}
 		case *ast.CallExpr:
 			l.copied(info, n)
@@ -403,8 +391,8 @@ func (l *FieldLinks) written(info *gotypes.Info, generic ast.Expr, args []ast.Ex
 	}
 }
 
-// ranged pairs what a range assigns to variables declared before it.
-func (l *FieldLinks) ranged(info *gotypes.Info, n *ast.RangeStmt) {
+// ranged gives pass what a range assigns to variables declared before it.
+func ranged(info *gotypes.Info, n *ast.RangeStmt, pass func(src, dst gotypes.Type)) {
 	var key, value gotypes.Type
 
 	t := underlying(info.TypeOf(n.X))
@@ -428,11 +416,11 @@ func (l *FieldLinks) ranged(info *gotypes.Info, n *ast.RangeStmt) {
 	}
 
 	if n.Key != nil {
-		l.pass(key, info.TypeOf(n.Key))
+		pass(key, info.TypeOf(n.Key))
 	}
 
 	if n.Value != nil {
-		l.pass(value, info.TypeOf(n.Value))
+		pass(value, info.TypeOf(n.Value))
 	}
 }
 

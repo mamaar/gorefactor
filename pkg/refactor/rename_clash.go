@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -520,6 +521,78 @@ func checkSelections(
 				if found != nil && renamed[declarationOf(found)] != nil && len(index) <= len(selection.Index()) {
 					return refuse(sel.Sel.Pos(), "%s here would refer to the renamed %s", newName, oldName)
 				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func declaredByInterface(obj gotypes.Object) bool {
+	f, ok := obj.(*gotypes.Func)
+	return ok && f.Signature().Recv() != nil && gotypes.IsInterface(f.Signature().Recv().Type())
+}
+
+// checkImplementers refuses the rename of the methods in renamed when a value
+// passes to an interface and only one of the two methods of that name, the
+// interface's and the value's, changes: a type from outside the workspace keeps
+// its method.
+func checkImplementers(ws *types.Workspace, renamed map[token.Pos]gotypes.Object, method, newName string) error {
+	// A type of the workspace that satisfies no interface with a renamed method
+	// has nothing to answer for.
+	declared := slices.Collect(maps.Values(renamed))
+	if !slices.ContainsFunc(declared, declaredByInterface) {
+		return nil
+	}
+
+	// keeps reports whether t has a method of that name that the rename leaves.
+	keeps := func(t gotypes.Type) bool {
+		obj, _, _ := gotypes.LookupFieldOrMethod(t, true, declared[0].Pkg(), method)
+		impl, ok := obj.(*gotypes.Func)
+
+		return ok && renamed[declarationOf(impl)] == nil
+	}
+
+	for _, flow := range analysis.InterfaceFlows(ws, method, keeps) {
+		iface, ok := flow.Dst.Underlying().(*gotypes.Interface)
+		if !ok {
+			continue
+		}
+
+		for m := range iface.Methods() {
+			if m.Name() != method {
+				continue
+			}
+
+			obj, _, _ := gotypes.LookupFieldOrMethod(flow.Src, true, m.Pkg(), method)
+
+			impl, ok := obj.(*gotypes.Func)
+			if !ok {
+				continue
+			}
+
+			asked, given := renamed[declarationOf(m)] != nil, renamed[declarationOf(impl)] != nil
+			if asked == given {
+				continue
+			}
+
+			byName := func(p *gotypes.Package) string { return p.Name() }
+			why := fmt.Sprintf("its %s cannot be renamed with it", method)
+
+			if given {
+				why = fmt.Sprintf("the %s of that interface does not change with it", method)
+			}
+
+			use := "is used as"
+			if flow.Asserted {
+				use = "goes into an interface and may be asserted to"
+			}
+
+			return &types.RefactorError{
+				Type: types.InvalidOperation,
+				Message: fmt.Sprintf("cannot rename method %s to %s: at %s a value of type %s %s %s, and %s",
+					method, newName, relPos(ws, flow.At), gotypes.TypeString(flow.Src, nil), use,
+					gotypes.TypeString(flow.Dst, byName), why),
 			}
 		}
 	}

@@ -476,6 +476,30 @@ func TestServe_RenameRefuses(t *testing.T) {
 	refusal(t, renameAt(t, c, cursor(t, filepath.Join(root, "i/i.go"), texts["i/i.go"], "interface{ "), "m"), "another package")
 }
 
+func TestServe_RenameRefusesANameThatClashes(t *testing.T) {
+	texts := map[string]string{
+		"a.go": "package a\n\nimport \"log\"\n\ntype printer interface{ Print(...any) }\n\nvar _ printer = log.Default()\n\n" +
+			"type Inner struct{}\n\ntype Outer struct {\n\tInner\n\tName string\n}\n\n" +
+			"func helper() int { return len(\"\") }\n\nfunc (Inner) Hello() {}\n\nvar _ = helper\n",
+		"sub/sub.go": "package sub\n",
+	}
+	c, root := renaming(t, texts, true)
+
+	for _, tc := range []struct{ file, before, newName, want string }{
+		{"a.go", "func help", "len", "would refer to the renamed helper"},
+		{"a.go", "func help", "log", "already declared by an import"},
+		{"a.go", "type Inn", "Name", "already has a field or method named Name"},
+		{"a.go", "(Inner) Hel", "Name", "already has a field or method named Name"},
+		{"a.go", "interface{ Pri", "Write", "*log.Logger"},
+		{"sub/sub.go", "package su", "init", "init"},
+	} {
+		t.Run(tc.before+" "+tc.newName, func(t *testing.T) {
+			where := cursor(t, filepath.Join(root, tc.file), texts[tc.file], tc.before)
+			refusal(t, renameAt(t, c, where, tc.newName), tc.want)
+		})
+	}
+}
+
 func TestServe_RenameWithASyntaxErrorElsewhere(t *testing.T) {
 	texts := map[string]string{
 		"a.go":           "package a\n\nfunc Old() {}\n\nfunc Kept() {}\n",

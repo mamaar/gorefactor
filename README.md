@@ -156,6 +156,10 @@ anything changes while it plans.
 - Refused: builtins, `init`, a command's `main`, what the standard library and dependencies declare, generated files,
   keywords and `_` as a new name, names that would be taken, shadowed or captured, unexporting a name another package
   uses, and methods that an unnamed or outside interface may need.
+- A name is taken when the package or a file of it declares or imports it, a dot-importing package has it, or a type
+  that has or embeds the renamed field or method has it too. `init` names no package-level declaration, and no package
+  is renamed to `main`, `init` or a `_test` name. A method stays when a type from outside the workspace is used through
+  an interface that would change with it.
 - A rename that would leave a use as it is is refused: one in a test file that does not type-check, or one a file with a
   syntax error may hold. So is one when a module that may use the name cannot be loaded.
 - Renaming a package changes its package clauses and the qualified uses, but not the directory or the import paths.

@@ -58,6 +58,128 @@ func InterfaceUses(ws *types.Workspace, deleted map[ast.Node]bool, wanted map[to
 	return uses
 }
 
+// InterfaceFlow is a value of Src that passes to the interface Dst.
+type InterfaceFlow struct {
+	Src, Dst gotypes.Type
+	At       token.Pos
+	// Asserted says that the value goes into some interface at At, and that
+	// Dst is only asserted somewhere.
+	Asserted bool
+}
+
+// InterfaceFlows returns where values pass to interfaces in ws that have a
+// method of that name, tests, type arguments and comparisons included. A value
+// that goes into any interface and that mayComeOut accepts is also paired with
+// each asserted interface it implements.
+func InterfaceFlows(ws *types.Workspace, method string, mayComeOut func(gotypes.Type) bool) []InterfaceFlow {
+	var flows []InterfaceFlow
+
+	boxed := make(map[gotypes.Type]token.Pos) // the concrete values put in any interface
+
+	b := &conversionCollector{ws: ws, recvParams: make(map[*gotypes.TypeParam]*gotypes.TypeParam)}
+	b.flow = func(src, dst gotypes.Type) {
+		iface, ok := dst.Underlying().(*gotypes.Interface)
+		if !ok {
+			return
+		}
+
+		if !gotypes.IsInterface(src) && mayComeOut(src) {
+			boxed[src] = b.at
+		}
+
+		if declaresMethod(iface, method) {
+			flows = append(flows, InterfaceFlow{Src: src, Dst: dst, At: b.at})
+		}
+	}
+	allFiles := func(pkg *types.Package) []*types.File {
+		return slices.Concat(sortedFiles(pkg.Files), sortedFiles(pkg.TestFiles))
+	}
+
+	eachTypedFile(ws, allFiles, func(file *types.File, info *gotypes.Info) {
+		if file.AST == nil {
+			return
+		}
+
+		b.info = info
+		b.collectFile(file)
+		ast.Inspect(file.AST, func(n ast.Node) bool {
+			if n != nil {
+				b.at = n.Pos()
+			}
+
+			compared(info, n, func(x, y gotypes.Type) {
+				b.add(x, y)
+				b.add(y, x)
+			})
+
+			r, ok := n.(*ast.RangeStmt)
+			if ok && r.Tok == token.ASSIGN {
+				ranged(info, r, b.add)
+			}
+
+			return true
+		})
+	})
+
+	for _, a := range b.typeArgs {
+		b.at = a.at
+		b.add(a.arg, a.param.Constraint())
+	}
+
+	// Finding the assertions walks everything again.
+	var asserted []assertionSite
+	if len(boxed) > 0 {
+		asserted = assertionSites(ws, nil, allFiles)
+	}
+
+	for _, s := range asserted {
+		iface, ok := underlying(s.typ).(*gotypes.Interface)
+		if !ok || isTypeParam(s.typ) || !declaresMethod(iface, method) {
+			continue
+		}
+
+		for src, at := range boxed {
+			if gotypes.Implements(src, iface) {
+				flows = append(flows, InterfaceFlow{Src: src, Dst: s.typ, At: at, Asserted: true})
+			}
+		}
+	}
+
+	slices.SortStableFunc(flows, func(x, y InterfaceFlow) int { return cmp.Compare(x.At, y.At) })
+
+	return flows
+}
+
+func declaresMethod(iface *gotypes.Interface, name string) bool {
+	for m := range iface.Methods() {
+		if m.Name() == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+// compared gives pass the types of the two sides of a comparison that n makes.
+func compared(info *gotypes.Info, n ast.Node, pass func(x, y gotypes.Type)) {
+	switch n := n.(type) {
+	case *ast.BinaryExpr:
+		if n.Op == token.EQL || n.Op == token.NEQ {
+			pass(info.TypeOf(n.X), info.TypeOf(n.Y))
+		}
+	case *ast.SwitchStmt:
+		if n.Tag == nil {
+			break
+		}
+
+		for _, clause := range n.Body.List {
+			for _, e := range clause.(*ast.CaseClause).List {
+				pass(info.TypeOf(e), info.TypeOf(n.Tag))
+			}
+		}
+	}
+}
+
 // CollectInterfaceConversions finds every place a type-checked, non-test
 // expression of a concrete type becomes an interface value: assignments, call
 // arguments, returns, composite literal elements, explicit conversions, channel

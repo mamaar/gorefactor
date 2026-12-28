@@ -88,3 +88,37 @@ func TestRenameField_OfAStructThatUnnamedStructValuesPassTo(t *testing.T) {
 	assertFileContains(t, dir, "p/a.go", "var a struct{ title int }")
 	goVets(t, dir, "")
 }
+
+func TestRename_RefusesNamesThatClash(t *testing.T) {
+	dir := writeInlineWorkspace(t, map[string]string{
+		"p/a.go": "package p\n\nimport \"log\"\n\ntype printer interface{ Print(...any) }\n\nvar _ printer = log.Default()\n\n" +
+			"type Inner struct{}\n\nfunc (Inner) Hello() {}\n\ntype Outer struct {\n\tInner\n\tName string\n}\n\n" +
+			"func G() int { return len(\"\") }\n",
+	})
+
+	sess := mcptest.Dial(context.Background(), t, mcpTransport(), dir)
+	defer sess.Close()
+
+	for name, call := range map[string]mcpsdk.CallToolParams{
+		"a builtin in use": {Name: "rename_symbol", Arguments: map[string]any{"symbol": "G", "new_name": "len"}},
+		"an embedded type": {Name: "rename_symbol", Arguments: map[string]any{"symbol": "Inner", "new_name": "Name"}},
+		"a method": {Name: "rename_method", Arguments: map[string]any{
+			"type_name": "Inner", "method_name": "Hello", "new_method_name": "Name",
+		}},
+		"an outside implementer": {Name: "rename_method", Arguments: map[string]any{
+			"type_name": "printer", "method_name": "Print", "new_method_name": "Write",
+		}},
+		"package main": {Name: "rename_package", Arguments: map[string]any{"package_path": "p", "new_package_name": "main"}},
+	} {
+		res, err := sess.CallTool(t.Context(), &call)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !res.IsError {
+			t.Errorf("%s: renamed", name)
+		}
+	}
+
+	goVets(t, dir, "")
+}

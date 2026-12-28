@@ -183,6 +183,22 @@ func TestRenameClash_PromotedField(t *testing.T) {
 	})
 }
 
+func TestRenameClash_OutsideTypeBehindAnInterface(t *testing.T) {
+	sql := "import \"database/sql\"\n\ntype db interface {\n\tExec(q string, args ...any) (sql.Result, error)\n}\n\ntype Repo struct{ d db }\n\nfunc New(d *sql.DB) Repo { return Repo{d: d} }\n"
+	runClashes(t, "db.Exec", []clashCase{
+		{"a field", inP(sql), "Run", "*database/sql.DB"},
+	})
+	runClashes(t, "tb.Helper", []clashCase{
+		{"an argument", inP("", "p/p_test.go", "package p\n\nimport \"testing\"\n\ntype tb interface {\n\tHelper()\n\tName() string\n}\n\nfunc use(tb) {}\n\nfunc TestUse(t *testing.T) { use(t) }\n"), "Mark", "*testing.T"},
+	})
+	runClashes(t, "printer.Print", []clashCase{
+		{"a type argument", inP("import \"log\"\n\ntype printer interface{ Print(...any) }\n\nfunc use[P printer](P) {}\n\nfunc f() { use(log.Default()) }\n\nvar _ = f\n"), "Write", "*log.Logger"},
+		{"asserted from any", inP("import \"log\"\n\ntype printer interface{ Print(...any) }\n\nvar boxed any = log.Default()\n\nvar _, _ = boxed.(printer)\n"), "Write", "*log.Logger"},
+		{"a promoted method of an outside type", inP("import \"log\"\n\ntype printer interface{ Print(...any) }\n\nfunc f() {\n\tvar _ printer = struct{ *log.Logger }{}\n}\n\nvar _ = f\n"), "Write", "Print"},
+		{"only workspace types", inP("import \"log\"\n\ntype printer interface{ Print(...any) }\n\ntype console struct{}\n\nfunc (console) Print(...any) {}\n\nvar _ printer = console{}\n\nvar _ = log.Default()\n"), "Write", ""},
+	})
+}
+
 func TestRenameClash_PackageName(t *testing.T) {
 	files := inP("func F() {}\n", "q/q.go", "package q\n\nimport \"example.com/threadtest/p\"\n\nvar _ = p.F\n")
 
