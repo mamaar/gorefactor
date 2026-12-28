@@ -357,6 +357,42 @@ func TestServe_OrganizeImportsReadsTheVersionThatGoWorkSelects(t *testing.T) {
 	}
 }
 
+func TestServe_OrganizeImportsAddsWhatOnlyAnotherModuleRequires(t *testing.T) {
+	modcache := writeTree(t, map[string]string{
+		"example.com/dep@v1.0.0/go.mod":   "module example.com/dep\n\ngo 1.22\n",
+		"example.com/dep@v1.0.0/pkg/p.go": "package pkg\n\nfunc F() {}\n",
+	})
+	t.Setenv("GOMODCACHE", modcache)
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.work":  "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod": "module example.com/a\n\ngo 1.22\n",
+		"a/a.go":   "package a\n",
+		"a/x.go":   "package a\n",
+		"b/go.mod": "module example.com/b\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n",
+		"b/b.go":   "package b\n",
+	})
+	path := filepath.Join(root, "a", "a.go")
+	text := "package a\n\nfunc f() { pkg.F() }\n"
+
+	c := connect(t)
+	c.start(t, root)
+	open(t, c, path, text)
+
+	// Nothing of the module imports it: taking it would need a change of go.mod.
+	if got := organizedText(t, c, path, text); got != text {
+		t.Errorf("without a file that imports it: got %q", got)
+	}
+
+	open(t, c, filepath.Join(root, "a", "x.go"), "package a\n\nimport \"example.com/dep/pkg\"\n\nvar _ = pkg.F\n")
+
+	want := "package a\n\nimport \"example.com/dep/pkg\"\n\nfunc f() { pkg.F() }\n"
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
 func TestServe_OrganizeImportsReadsWhatIsVendored(t *testing.T) {
 	t.Setenv("GOMODCACHE", t.TempDir())
 	t.Setenv("GOWORK", "")

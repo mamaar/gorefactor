@@ -87,7 +87,8 @@ again. The other module is loaded anew only when the edit changes which files an
 
 `textDocument/completion` offers names in scope, fields and methods after a dot (promoted ones too), what a package
 declares, the fields a struct literal has not set, keywords, labels, import paths, package clauses, packages that are
-not imported yet and a `func` literal where a function is wanted. Nothing is offered in comments, strings and numbers,
+not imported yet and a `func` literal where a function is wanted and its types can be written, with the one import that
+takes. Nothing is offered in comments, strings and numbers,
 or where a new name is being declared.
 
 - The file need not parse: the rest of the statement is closed and unfinished parts elsewhere are passed over, as for
