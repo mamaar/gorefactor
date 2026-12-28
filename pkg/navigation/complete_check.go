@@ -171,8 +171,28 @@ func (q *completion) parse(fset *token.FileSet) *ast.File {
 		slices.Concat(head, closing, []byte(" {}"), after),
 	)
 
+	texts = append(texts,
+		// An element on a line of its own.
+		slices.Concat(head, []byte(","), rest),
+		slices.Concat(head, closing, []byte(","), after),
+		// A call after defer or go.
+		slices.Concat(head, []byte("()"), rest),
+		slices.Concat(head, closing, []byte("()"), after),
+		// The first part of an if or switch, and the parts of a for.
+		slices.Concat(head, closing, []byte("; true {}"), after),
+		slices.Concat(head, closing, []byte("; ; {}"), after),
+		slices.Concat(head, closing, []byte("; {}"), after),
+	)
+
+	before := head[bytes.LastIndexByte(head, '\n')+1:]
+
+	// The key of a map waits for the type of its values.
+	if bytes.Contains(before, []byte("map[")) {
+		texts = append(texts, slices.Concat(head, closing, []byte(" int"), after))
+	}
+
 	// A case waits for its colon.
-	if bytes.HasPrefix(bytes.TrimSpace(head[bytes.LastIndexByte(head, '\n')+1:]), []byte("case ")) {
+	if bytes.HasPrefix(bytes.TrimSpace(before), []byte("case ")) {
 		texts = append(texts, slices.Concat(head, closing, []byte(":"), after))
 	}
 

@@ -206,6 +206,7 @@ func (c *checked) object(
 ) {
 	name := obj.Name()
 	found := candidate{Completion: c.describe(obj)}
+	_, found.builtin = obj.(*gotypes.Builtin)
 
 	switch {
 	case scope == gotypes.Universe && types:

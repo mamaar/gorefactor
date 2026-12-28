@@ -146,7 +146,10 @@ func (f *declarationFinder) specDoc(doc, after *ast.CommentGroup) string {
 }
 
 func (f *declarationFinder) text(from, to token.Pos) string {
-	return string(f.content[f.fset.File(from).Offset(from):f.fset.File(to).Offset(to)])
+	file := f.fset.File(from)
+
+	// Offset takes the end of an unfinished node, past the file, for its end.
+	return string(f.content[file.Offset(from):file.Offset(to)])
 }
 
 // gofmt formats the declaration code, or returns it as it is when it does not parse.

@@ -27,7 +27,7 @@ func (q *completion) importable() (*analysis.ImportScope, error) {
 }
 
 // importing returns the insertion that imports the package at importPath under
-// name, or false when the file's imports cannot be read.
+// name, or false when the file's imports cannot be read or added to.
 func (c *checked) importing(importPath, name string) (*Insertion, bool) {
 	spec := strconv.Quote(importPath)
 	if analysis.AssumedName(importPath) != name {
@@ -43,6 +43,9 @@ func (c *checked) importing(importPath, name string) (*Insertion, bool) {
 	}
 
 	changes := insert(fset, c.path, c.content, file, []string{spec})
+	if len(changes) == 0 {
+		return nil, false
+	}
 
 	return &Insertion{Offset: changes[0].Start, Text: changes[0].NewText}, true
 }

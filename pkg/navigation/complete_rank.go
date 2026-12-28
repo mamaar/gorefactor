@@ -34,6 +34,8 @@ const (
 type candidate struct {
 	Completion
 
+	builtin  bool // a predeclared function
+	partial  int  // 1 unless its name is what was typed
 	fit      int
 	named    int // how like the name of what it goes into it is: 2, 1 or 0
 	here     int // uses with the same operand in the file
@@ -104,6 +106,7 @@ func compareCandidates(a, b candidate) int {
 
 	return cmp.Or(
 		cmp.Compare(scattered(a), scattered(b)),
+		cmp.Compare(a.partial, b.partial),
 		cmp.Compare(a.fit, b.fit),
 		cmp.Compare(b.named, a.named),
 		cmp.Compare(b.here, a.here),
@@ -124,6 +127,13 @@ func (q *completion) add(name string, c candidate) {
 	}
 
 	c.quality = quality
+
+	// Accepting a name typed in full must not change it. No line ends in a
+	// predeclared function, so new may be the start of newConfig.
+	if name != q.prefix || c.builtin {
+		c.partial = 1
+	}
+
 	if c.Label == "" {
 		c.Label = name
 	}

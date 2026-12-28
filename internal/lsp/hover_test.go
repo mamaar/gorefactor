@@ -202,6 +202,12 @@ func TestServe_HoverFollowsUnsavedBrokenTestAndNestedFiles(t *testing.T) {
 	}})
 
 	contains(t, "unsaved, broken", hoverAt(t, c, path, edited, "func F", "F"), "func F(n int)", "F is new.")
+
+	cut := "package a\n\nvar handler = func(n int) (*int"
+	c.send(t, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path), "version": 2}, "contentChanges": []any{map[string]any{"text": cut}},
+	}})
+	contains(t, "cut off at the end", hoverAt(t, c, path, cut, "var handler", "handler"), "var handler")
 }
 
 func TestServe_TypeDefinition(t *testing.T) {

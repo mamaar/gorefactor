@@ -1,6 +1,7 @@
 package navigation
 
 import (
+	"bytes"
 	"context"
 	"go/ast"
 	"go/parser"
@@ -204,11 +205,20 @@ type provider struct {
 }
 
 func (p provider) find(name string, selected []string) (string, error) {
-	fits := func(c analysis.Importable) bool {
+	declares := func(c analysis.Importable) bool {
 		exports := p.scope.Exports(c)
 		lacks := slices.ContainsFunc(selected, func(s string) bool { return !exports[s] })
 
 		return !lacks && (p.external || !p.scope.Imports(c))
+	}
+
+	// The bytes of math/rand can be guessed: they are never taken for those of
+	// crypto/rand, whatever other files import.
+	secure, ok := p.scope.Lookup("crypto/rand")
+	guessable := name == "rand" && slices.Contains(selected, "Read") && ok && declares(secure)
+
+	fits := func(c analysis.Importable) bool {
+		return declares(c) && (!guessable || c.Path != "math/rand")
 	}
 
 	found, decided := p.imported(name, []string{filepath.Dir(p.path)}, fits)
@@ -296,22 +306,14 @@ func withoutLaterVersions(found []analysis.Importable) []analysis.Importable {
 	})
 }
 
-// insert returns the change that writes specs into file.
+// insert returns the change that writes specs into file, or none when the line
+// they go after holds other code.
 func insert(fset *token.FileSet, path string, content []byte, file *ast.File, specs []string) []types.Change {
 	if len(specs) == 0 {
 		return nil
 	}
 
 	offset := func(p token.Pos) int { return fset.PositionFor(p, false).Offset }
-	lineEnd := func(at int) int {
-		end := slices.Index(content[at:], '\n')
-		if end < 0 {
-			return len(content)
-		}
-
-		return at + end
-	}
-
 	var last *ast.GenDecl // an import that is not cgo's alone
 
 	for _, decl := range file.Decls {
@@ -334,9 +336,12 @@ func insert(fset *token.FileSet, path string, content []byte, file *ast.File, sp
 		}
 	}
 
-	var at int
+	var (
+		at   int
+		text string
+	)
 
-	var text string
+	free := true
 
 	switch {
 	case last != nil && last.Lparen.IsValid():
@@ -347,10 +352,10 @@ func insert(fset *token.FileSet, path string, content []byte, file *ast.File, sp
 			text = "\n" + text
 		}
 	case last != nil:
-		at = lineEnd(offset(last.End()))
+		at, free = lineEnd(content, offset(last.End()))
 		text = "\nimport " + strings.Join(specs, "\nimport ")
 	default:
-		at = lineEnd(offset(file.Name.End()))
+		at, free = lineEnd(content, offset(file.Name.End()))
 		text = "\n\nimport " + specs[0]
 
 		if len(specs) > 1 {
@@ -358,5 +363,34 @@ func insert(fset *token.FileSet, path string, content []byte, file *ast.File, sp
 		}
 	}
 
+	if !free {
+		return nil
+	}
+
 	return []types.Change{{File: path, Start: at, End: at, NewText: text, Description: "Add import"}}
+}
+
+// lineEnd returns the end of the line that at is on, past the comments that
+// start on it, or false when other code follows on the line.
+func lineEnd(content []byte, at int) (int, bool) {
+	for at < len(content) {
+		rest := content[at:]
+
+		switch {
+		case rest[0] == '\n':
+			return at, true
+		case bytes.HasPrefix(rest, []byte("//")):
+			line, _, _ := bytes.Cut(rest, []byte("\n"))
+			return at + len(line), true
+		case bytes.HasPrefix(rest, []byte("/*")):
+			comment, _, _ := bytes.Cut(rest, []byte("*/"))
+			at += len(comment) + len("*/")
+		case strings.IndexByte(" \t\r;", rest[0]) >= 0:
+			at++
+		default:
+			return 0, false
+		}
+	}
+
+	return at, true
 }
