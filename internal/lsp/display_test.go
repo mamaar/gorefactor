@@ -744,3 +744,19 @@ func TestServe_AnEditOvertakesARequestForTheTextBefore(t *testing.T) {
 		}
 	}
 }
+
+// Broken code can have the parser make up names, which must not overlap.
+func TestServe_SemanticTokensOfBrokenCodeDoNotOverlap(t *testing.T) {
+	s := show(t, map[string]string{"a.go": "package a\n\nfunc f[n(},func"}, coloursKnown, nil)
+
+	var found semanticTokens
+
+	s.result("textDocument/semanticTokens/full", s.document("a.go"), &found)
+
+	// Each token is its line and column from the one before, then its length.
+	for i := 5; i+4 < len(found.Data); i += 5 {
+		if found.Data[i] == 0 && found.Data[i+1] < found.Data[i-3] {
+			t.Errorf("tokens overlap: %v", found.Data)
+		}
+	}
+}
