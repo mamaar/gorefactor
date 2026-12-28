@@ -30,10 +30,12 @@ type refactoring struct {
 	prepare func(ctx context.Context, snap *navigation.Snapshot) (planner, error)
 	// signature is the function whose callers, also in other modules, change.
 	signature *navigation.Target
+	// repairs are the compile errors the action is a fix of.
+	repairs []navigation.Diagnostic
 }
 
-// refactorAction is one kind of code action. find tells from the syntax alone
-// whether there is something at the selection for it to do.
+// refactorAction is one kind of code action. find tells cheaply, mostly from the
+// syntax, whether there is something at the selection for it to do.
 type refactorAction struct {
 	kind string
 	find func(at *selected) *refactoring
@@ -53,14 +55,12 @@ type actionData struct {
 func (s *server) refactorActions(
 	ctx context.Context, snap *navigation.Snapshot, uri, path string, content []byte, within span, only []string,
 ) ([]codeAction, error) {
-	if !s.resolvesActions && len(only) == 0 {
-		return nil, nil
-	}
-
 	var offered []refactorAction
 
 	for _, a := range refactorings {
-		if wanted(only, a.kind) {
+		// Unasked, a client that cannot resolve gets the repairs alone: the
+		// others would be planned at every move.
+		if wanted(only, a.kind) && (s.resolvesActions || len(only) > 0 || strings.HasPrefix(a.kind, quickFix+".")) {
 			offered = append(offered, a)
 		}
 	}
@@ -69,7 +69,7 @@ func (s *server) refactorActions(
 		return nil, nil
 	}
 
-	at, ok, err := s.selection(snap, path, content, within)
+	at, ok, err := s.selection(ctx, snap, path, content, within)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -85,13 +85,18 @@ func (s *server) refactorActions(
 			continue
 		}
 
-		actions = append(actions, codeAction{
+		action := codeAction{
 			Title: r.title, Kind: a.kind, Data: &actionData{Kind: a.kind, URI: uri, Range: within, Version: version},
-		})
+		}
+		if len(r.repairs) > 0 {
+			action.Diagnostics = s.converted(content, r.repairs)
+		}
+
+		actions = append(actions, action)
 		found[a.kind] = r
 	}
 
-	if s.resolvesActions {
+	if s.resolvesActions || len(actions) == 0 {
 		return actions, nil
 	}
 
@@ -161,7 +166,7 @@ func (s *server) resolveCodeAction(ctx context.Context, snap *navigation.Snapsho
 		return nil, rpcError{Code: codeInvalidParams, Message: "unknown action " + data.Kind}
 	}
 
-	at, ok, err := s.selection(snap, path, content, data.Range)
+	at, ok, err := s.selection(ctx, snap, path, content, data.Range)
 	if err != nil {
 		return nil, err
 	}
@@ -238,6 +243,19 @@ func (s *server) refactorEdit(
 	}
 
 	edit := s.editOfFiles(edits, versions)
+
+	// A file is created before it is written.
+	for _, f := range files {
+		if !f.created {
+			continue
+		}
+
+		if !s.createsFiles || !s.documentChanges {
+			return nil, refused(fmt.Errorf("%s does not exist and this editor cannot create files", filepath.Base(f.path)))
+		}
+
+		edit.DocumentChanges = append([]documentEdit{{Kind: "create", URI: uriOf(f.path)}}, edit.DocumentChanges...)
+	}
 
 	return &edit, nil
 }

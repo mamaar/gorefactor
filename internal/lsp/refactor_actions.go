@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
@@ -28,6 +29,9 @@ const (
 
 // refactorings are the refactorings offered as code actions, in that order.
 var refactorings = []refactorAction{
+	// What repairs an error comes first.
+	{quickFix + ".stubMethods", stubMethods},
+	{quickFix + ".declare", declareName},
 	{refactorExtract + ".function", extractFunction},
 	{refactorExtract + ".method", extractMethod},
 	{refactorExtract + ".variable", extractVariable},
@@ -39,6 +43,11 @@ var refactorings = []refactorAction{
 	{refactorRewrite + ".moveParamLeft", moveParam(-1, "left")},
 	{refactorRewrite + ".moveParamRight", moveParam(1, "right")},
 	{refactorRewrite + ".groupParams", groupParams},
+	{refactorRewrite + ".fillStruct", fillStruct},
+	{refactorRewrite + ".fillSwitch", fillSwitch},
+	{refactorRewrite + ".addTags", structTags(true, "Add json tags")},
+	{refactorRewrite + ".removeTags", structTags(false, "Remove struct tags")},
+	{sourceAddTest, addTest},
 }
 
 // selected is the selection of a request in the syntax of its file.
@@ -53,12 +62,19 @@ type selected struct {
 	// methods of a name that the workspace declares.
 	siblings    []*analysis.SourceFile
 	methodDecls func(name string) []*ast.FuncDecl
+	// errors returns the compile errors that reach into the selection.
+	errors func() []navigation.Diagnostic
+	// canFill reports whether the literal or switch with the brace at an offset
+	// lacks something.
+	canFill func(offset int) bool
+	// createsFiles says that the client creates a file when an edit asks it to.
+	createsFiles bool
 }
 
 // selection parses the file at path; ok is false when it does not parse, which
 // the planners need it to.
 func (s *server) selection(
-	snap *navigation.Snapshot, path string, content []byte, within span,
+	ctx context.Context, snap *navigation.Snapshot, path string, content []byte, within span,
 ) (at *selected, ok bool, err error) {
 	from, err := s.encoding.offset(content, within.Start)
 	if err != nil {
@@ -70,6 +86,8 @@ func (s *server) selection(
 		return nil, false, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
+	first, last := from, to
+
 	for from < to && strings.IndexByte(" \t\r\n", content[from]) >= 0 {
 		from++
 	}
@@ -80,7 +98,8 @@ func (s *server) selection(
 
 	at = &selected{
 		path: path, content: content, fset: token.NewFileSet(), from: from, to: to,
-		methodDecls: snap.MethodDecls,
+		methodDecls:  snap.MethodDecls,
+		createsFiles: s.createsFiles && s.documentChanges,
 	}
 
 	pkg, known, err := snap.PackageOf(path)
@@ -91,6 +110,30 @@ func (s *server) selection(
 	if known {
 		at.siblings = pkg.View.Sources().Dir(pkg.Dir)
 	}
+
+	at.canFill = func(offset int) bool {
+		can, err := snap.CanFill(ctx, path, offset)
+		if err != nil {
+			s.logger.Debug("nothing to fill offered", "file", path, "err", err)
+		}
+
+		return can
+	}
+
+	at.errors = sync.OnceValue(func() []navigation.Diagnostic {
+		if !known {
+			return nil
+		}
+
+		found, err := navigation.CompileErrors(ctx, pkg.View, pkg.Dir)
+		if err != nil {
+			s.logger.Debug("no repairs offered", "file", path, "err", err)
+		}
+
+		return slices.DeleteFunc(found, func(d navigation.Diagnostic) bool {
+			return d.Path != path || d.Offset > last || d.End < first
+		})
+	})
 
 	at.file, err = parser.ParseFile(at.fset, path, content, parser.ParseComments)
 	if err != nil {

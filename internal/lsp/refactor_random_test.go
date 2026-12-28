@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -21,6 +22,7 @@ import (
 
 // TestRandomRefactorings asks for actions at random places of the code below
 // REFACTOR_ROOT, and compiles and tests what each accepted one leaves.
+// REFACTOR_KINDS, if set, holds what the kinds to ask for contain.
 func TestRandomRefactorings(t *testing.T) {
 	source := os.Getenv("REFACTOR_ROOT")
 	if source == "" {
@@ -33,11 +35,16 @@ func TestRandomRefactorings(t *testing.T) {
 	root, mirror := copySources(t, source), copySources(t, source)
 
 	sites := randomSites(t, root)
-	c := refactorClient(t, root, true)
+	c := generateClient(t, root)
 
 	for _, a := range refactorings {
 		of := sites[a.kind]
 		random.Shuffle(len(of), func(i, j int) { of[i], of[j] = of[j], of[i] })
+
+		only := os.Getenv("REFACTOR_KINDS")
+		if only != "" && !slices.ContainsFunc(strings.Split(only, ","), func(k string) bool { return strings.Contains(a.kind, k) }) {
+			continue
+		}
 
 		var offered, accepted, refusedCount, broken int
 
@@ -152,9 +159,22 @@ func checkApplied(t *testing.T, root, mirror string, resolved codeAction, kind s
 
 	restore := map[string][]byte{}
 
-	var dirs []string
+	var dirs, created []string
+
+	defer func() {
+		for _, path := range created {
+			err := os.Remove(path)
+			if err != nil {
+				t.Error(err)
+			}
+		}
+	}()
 
 	for _, d := range resolved.Edit.DocumentChanges {
+		if d.Kind != "" {
+			continue
+		}
+
 		path, err := pathOf(d.TextDocument.URI)
 		if err != nil {
 			t.Fatal(err)
@@ -168,11 +188,16 @@ func checkApplied(t *testing.T, root, mirror string, resolved codeAction, kind s
 		to := filepath.Join(mirror, rel)
 
 		content, err := os.ReadFile(to)
-		if err != nil {
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			created = append(created, to)
+		case err != nil:
 			t.Fatal(err)
+		default:
+			restore[to] = content
 		}
 
-		restore[to] = content
 		after := edited(t, utf16Encoding, string(content), d.Edits)
 
 		err = os.WriteFile(to, []byte(after), 0o644)
@@ -180,7 +205,7 @@ func checkApplied(t *testing.T, root, mirror string, resolved codeAction, kind s
 			t.Fatal(err)
 		}
 
-		for _, comment := range comments(t, string(content)) {
+		for _, comment := range comments(t, restore[to]) {
 			// A removed parameter takes the comments about it along.
 			if !strings.Contains(after, comment) && !strings.HasPrefix(kind, refactorInline) {
 				return "lost the comment " + comment + "\n" + after
@@ -225,6 +250,11 @@ func checkApplied(t *testing.T, root, mirror string, resolved codeAction, kind s
 		return strings.Join(failed[:min(len(failed), 5)], "\n") + "\n" + diffOf(restore)
 	}
 
+	// What is generated may change what the code does, as it is meant to.
+	if kind == sourceAddTest || strings.HasSuffix(kind, "Tags") || strings.Contains(kind, ".fill") {
+		return ""
+	}
+
 	quick := slices.DeleteFunc(slices.Clone(dirs), func(dir string) bool {
 		return dir == "./internal/lsp" || dir == "./internal/mcp" || dir == "./pkg/mutation" || strings.HasPrefix(dir, "./tests") ||
 			dir == "./pkg/refactor" || strings.HasPrefix(dir, "./cmd")
@@ -263,8 +293,12 @@ func diffOf(restore map[string][]byte) string {
 	return out.String()
 }
 
-func comments(t *testing.T, src string) []string {
+func comments(t *testing.T, src []byte) []string {
 	t.Helper()
+
+	if src == nil {
+		return nil // a new file
+	}
 
 	file, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ParseComments)
 	if err != nil {
@@ -334,6 +368,17 @@ func randomSites(t *testing.T, root string) map[string][]site {
 				list = n.Body
 			case *ast.TypeSpec:
 				add("refactor.extract.interface", n.Name.Pos(), n.Name.Pos())
+
+				if _, structure := n.Type.(*ast.StructType); structure {
+					add("refactor.rewrite.addTags", n.Name.Pos(), n.Name.Pos())
+					add("refactor.rewrite.removeTags", n.Name.Pos(), n.Name.Pos())
+				}
+			case *ast.CompositeLit:
+				add("refactor.rewrite.fillStruct", n.Lbrace+1, n.Lbrace+1)
+			case *ast.SwitchStmt:
+				add("refactor.rewrite.fillSwitch", n.Body.Lbrace, n.Body.Lbrace)
+			case *ast.TypeSwitchStmt:
+				add("refactor.rewrite.fillSwitch", n.Body.Lbrace, n.Body.Lbrace)
 			case *ast.BasicLit:
 				add("refactor.extract.constant", n.Pos(), n.Pos())
 			case *ast.BinaryExpr:
@@ -352,6 +397,8 @@ func randomSites(t *testing.T, root string) map[string][]site {
 					add("refactor.inline.variable", n.Pos(), n.Pos())
 				}
 			case *ast.FuncDecl:
+				add(sourceAddTest, n.Name.Pos(), n.Name.Pos())
+
 				var names []*ast.Ident
 				for _, f := range n.Type.Params.List {
 					names = append(names, f.Names...)

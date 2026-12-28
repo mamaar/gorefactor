@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -378,6 +379,7 @@ func placeIn(root string, content []byte, l navigation.Location) string {
 // fileEdit is the changes of one file, in the text they were planned from.
 type fileEdit struct {
 	path    string
+	created bool // there is no file at path yet
 	content []byte
 	changes []types.Change // by start
 }
@@ -392,7 +394,14 @@ func (e staleError) Error() string { return e.path + " changed on disk" }
 func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) error {
 	paths := make([]string, 0, len(files)+len(req.refs))
 	for _, f := range files {
-		paths = append(paths, f.path)
+		if !f.created {
+			paths = append(paths, f.path)
+			continue
+		}
+
+		if _, err := req.open.ReadFile(f.path); !errors.Is(err, fs.ErrNotExist) {
+			return staleError{f.path}
+		}
 	}
 
 	for _, ref := range req.refs {
@@ -614,6 +623,14 @@ func editsOf(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) ([]fileEdi
 		})
 
 		file := set.Sources().File(path)
+		if file == nil && len(changes) == 1 && changes[0].End == 0 {
+			_, err := os.Stat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				out = append(out, fileEdit{path: path, created: true, changes: changes})
+				continue
+			}
+		}
+
 		if file == nil {
 			return nil, fmt.Errorf("plan changes %s, which is not loaded", path)
 		}
@@ -679,6 +696,9 @@ func checkComplete(set *analysis.WorkspaceSet, req *renameRequest, plan *types.R
 }
 
 type documentEdit struct {
+	// Kind and URI are those of an operation on a file, which has no edits.
+	Kind         string `json:"kind,omitempty"`
+	URI          string `json:"uri,omitempty"`
 	TextDocument struct {
 		URI     string `json:"uri"`
 		Version *int   `json:"version"`

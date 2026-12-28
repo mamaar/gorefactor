@@ -128,7 +128,7 @@ func TestServe_FormattingAdvertisesItselfAndLeavesGeneratedFilesAlone(t *testing
 	}
 
 	if !got.Capabilities.Formatting || !slices.Equal(got.Capabilities.CodeAction.Kinds, []string{
-		"quickfix", "source.fixAll", "source.organizeImports", "refactor.extract", "refactor.inline", "refactor.rewrite",
+		"quickfix", "source.fixAll", "source.organizeImports", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.addTest",
 	}) {
 		t.Errorf("advertised %+v", got.Capabilities)
 	}

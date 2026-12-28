@@ -80,7 +80,7 @@ func (op *ExtractInterfaceOperation) Execute(ws *types.Workspace) (*types.Refact
 		return nil, err
 	}
 
-	err = op.checkImports(ws, imports)
+	err = checkImports(ws, imports)
 	if err != nil {
 		return nil, err
 	}
@@ -302,14 +302,14 @@ func unexportedSelector(expr ast.Expr) string {
 }
 
 // checkImports refuses imports the target package may not have.
-func (op *ExtractInterfaceOperation) checkImports(ws *types.Workspace, imports *interfaceImports) error {
+func checkImports(ws *types.Workspace, imports *interfaceImports) error {
 	importer := packagePathToImportPath(ws, imports.target.Path)
 
 	var local []string
 
 	for _, path := range slices.Sorted(maps.Keys(imports.names)) {
 		if !mayImport(importer, path) {
-			return op.refuse("%s may not import the internal package %s, whose types the methods use", importer, path)
+			return refuseGenerating("%s may not import the internal package %s, whose types would be used", importer, path)
 		}
 
 		dir, ok := ws.ImportToPath[path]
@@ -318,7 +318,7 @@ func (op *ExtractInterfaceOperation) checkImports(ws *types.Workspace, imports *
 		}
 
 		if ws.Packages[dir].Name == "main" {
-			return op.refuse("the methods use types of the main package %s, which cannot be imported", path)
+			return refuseGenerating("types of the main package %s would be used, which cannot be imported", path)
 		}
 
 		local = append(local, dir)
@@ -333,7 +333,7 @@ func (op *ExtractInterfaceOperation) checkImports(ws *types.Workspace, imports *
 		cycle[i] = rootRelative(ws, dir)
 	}
 
-	return op.refuse("the interface would close an import cycle: %s", strings.Join(cycle, " -> "))
+	return refuseGenerating("the result would close an import cycle: %s", strings.Join(cycle, " -> "))
 }
 
 // interfaceImports picks the name by which file refers to each package.

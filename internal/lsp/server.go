@@ -935,7 +935,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		s.encoding = utf8Encoding
 	}
 
-	kinds := []string{quickFix, sourceFixAll, organizeImports, refactorExtract, refactorInline, refactorRewrite}
+	kinds := []string{quickFix, sourceFixAll, organizeImports, refactorExtract, refactorInline, refactorRewrite, sourceAddTest}
 	if s.appliesEdits {
 		kinds = append(kinds, tidyKind)
 	}

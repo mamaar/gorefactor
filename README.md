@@ -166,24 +166,38 @@ on disk without notice, is answered with `ContentModified`.
 
 ### Refactoring actions
 
-`textDocument/codeAction` also offers the refactorings below. The text alone decides what is offered; the plan is made
-when the action is resolved, on the same strict workspaces as rename and with unsaved text, and a refusal says why. A
-client that cannot resolve actions gets the edit with the action, only for refactoring kinds it asks for by name, and only
-what is not refused.
+`textDocument/codeAction` also offers the refactorings below. The syntax of the package's files decides what is offered,
+leaving out what the planner is sure to refuse; the plan is made when the action is resolved, on the same strict
+workspaces as rename and with unsaved text, and a refusal says why. A client that cannot resolve actions gets the edit
+with the action, only for the kinds it asks for by name (and for the repairs of errors), and only what is not refused.
 
 | Kind | Offered on |
 |---|---|
 | `refactor.extract.function`, `.method` | whole statements; `.method` inside a method |
 | `refactor.extract.variable` | a selected expression |
 | `refactor.extract.constant` | a literal; replaces every equal literal of the package |
-| `refactor.extract.interface` | the name of a struct type; its exported methods, or all, in the same file |
-| `refactor.inline.variable` | a local variable declared alone with its value |
+| `refactor.extract.interface` | the name of a struct type with methods; its exported methods, or all, in the same file |
+| `refactor.inline.variable` | a local variable declared alone with its value and not assigned again |
 | `refactor.inline.call` | the name in a call; that call only, a function's within its package |
 | `refactor.rewrite.removeParam`, `.moveParamLeft`, `.moveParamRight` | the name of a parameter |
 | `refactor.rewrite.groupParams` | two or more selected parameters |
 
 New names (`extracted`, `value`, `constant`, `params`) are ones the package does not use yet; rename them afterwards.
 Generic functions are refused where the planners cannot write their type parameters.
+
+### Generating code
+
+Code actions that write code. Filling is offered where the types of the package show that something lacks. What they write is type-checked before it is offered to the editor, with the imports it
+needs, except a test file that is new.
+
+| Kind | Offered on | Writes |
+|---|---|---|
+| `quickfix.stubMethods` | the error "does not implement ... (missing method ...)" | the missing methods after the type's, panicking, with the receiver name the type has. For `var _ I = (*T)(nil)` too, which is how to ask for an interface by name |
+| `quickfix.declare` | an undefined name | a function or method where it is called, else a struct field or a variable, typed by what the code around asks |
+| `refactor.rewrite.fillStruct` | a literal with fields left out | each missing field: the variable in scope of that name and type, else the zero value |
+| `refactor.rewrite.fillSwitch` | a `switch`, outside its cases | a case for each constant of the type, or each type of the workspace that implements the interface, before `default` |
+| `refactor.rewrite.addTags`, `.removeTags` | a struct's name (all fields) or selected fields | `json` tags in snake case; or no tags |
+| `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files |
 
 ### Rename
 
