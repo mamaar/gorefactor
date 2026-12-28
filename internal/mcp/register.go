@@ -18,6 +18,7 @@ func RegisterAllTools(s *mcpsdk.Server, state *MCPServer) {
 	registerRenameTools(s, state)
 	registerExtractTools(s, state)
 	registerInlineTools(s, state)
+	registerGenerateTools(s, state)
 	registerAnalysisTools(s, state)
 	registerImportTools(s, state)
 	registerFacadeTools(s, state)

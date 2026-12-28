@@ -18,6 +18,7 @@ var requiredArgs = map[string]map[string]any{
 	"extract_interface":    {"source_struct": "S", "interface_name": "I", "methods": []string{"M"}},
 	"field_usage":          {"type": "S"},
 	"find_implementations": {"type": "I"},
+	"implement_interface":  {"type": "S", "interface": "error"},
 	"function_summary":     {"symbol": "F"},
 	"object_mutations":     {"type": "S"},
 	"rename_field":         {"type_name": "S", "field_name": "A", "new_field_name": "B"},

@@ -199,6 +199,9 @@ needs, except a test file that is new.
 | `refactor.rewrite.addTags`, `.removeTags` | a struct's name (all fields) or selected fields | `json` tags in snake case; or no tags |
 | `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files |
 
+The MCP tool `implement_interface` does what `quickfix.stubMethods` does, for a named type and interface, generic ones
+and those outside the workspace included.
+
 ### Rename
 
 `textDocument/rename` and `prepareRename` rename local names, package-level names, methods, fields of any struct
@@ -374,6 +377,7 @@ If `gorefactor-lint` prints `analysis skipped due to errors in package` for the 
 
 | Tool | Description |
 |------|-------------|
+| `implement_interface` | Declare the methods a type lacks to implement an interface (`io.Reader`, `shapes.Shape`, `Set[int]`), with bodies that panic |
 | `move_symbol` | Move a function, type, constant, or variable between packages; refused when it would leave another build configuration broken |
 | `move_package` | Move an entire package to a new location. Non-Go files move with it (embed assets, `testdata`, scripts, with their file modes), and so does every file below it that no other package owns: a file stays behind when a directory between the package and the file directly holds `.go` files outside `testdata`, or a `go.mod`. A symlink or a `.git` directory among the carried files is refused, and so is a target file that already exists. Empty directories are not moved. Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |
 | `move_dir` | Move a directory of packages. Every other file under it moves too, hidden files included, with its file mode. A symlink, a `.git` directory outside `testdata`, a `go.mod` below the directory (outside `testdata`), or an existing target file is refused. Empty directories are not moved. Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |
