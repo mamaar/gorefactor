@@ -174,6 +174,17 @@ func declaredNames(decl ast.Decl, methods bool) []*ast.Ident {
 // standardFile returns the path of a standard library file of the toolchain
 // the root selects.
 func (n *Navigator) standardFile(name string) (string, error) {
+	goroot, _, err := n.goDirs()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(goroot, "src", filepath.FromSlash(name)), nil
+}
+
+// goDirs returns the GOROOT and the module cache of the toolchain the root
+// selects.
+func (n *Navigator) goDirs() (goroot, modcache string, err error) {
 	n.gorootMu.Lock()
 	defer n.gorootMu.Unlock()
 
@@ -183,25 +194,30 @@ func (n *Navigator) standardFile(name string) (string, error) {
 			dir = n.folders[0]
 		}
 
-		goroot, err := GoRoot(dir)
+		n.modcache, err = goEnv(dir, "GOMODCACHE")
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 
-		n.goroot = goroot
+		n.goroot, err = GoRoot(dir)
+		if err != nil {
+			return "", "", err
+		}
 	}
 
-	return filepath.Join(n.goroot, "src", filepath.FromSlash(name)), nil
+	return n.goroot, n.modcache, nil
 }
 
 // GoRoot returns the GOROOT of the toolchain that the go command selects in dir.
-func GoRoot(dir string) (string, error) {
-	cmd := exec.Command("go", "env", "GOROOT")
+func GoRoot(dir string) (string, error) { return goEnv(dir, "GOROOT") }
+
+func goEnv(dir, name string) (string, error) {
+	cmd := exec.Command("go", "env", name)
 	cmd.Dir = dir
 
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("go env GOROOT: %w", err)
+		return "", fmt.Errorf("go env %s: %w", name, err)
 	}
 
 	return strings.TrimSpace(string(out)), nil

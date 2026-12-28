@@ -39,9 +39,8 @@ The types of dependencies come from the Go build cache. The first load after a G
 ## Language server
 
 `gorefactor-lsp` answers go to definition, go to type definition, go to implementations, find references, hover, call
-hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, quick fixes, rename, formatting and sorting
-imports
-over the Language Server Protocol on stdio, for editors and viewers.
+hierarchy, type hierarchy, document symbols, workspace symbols, diagnostics, quick fixes, rename, formatting and organizing
+imports over the Language Server Protocol on stdio, for editors and viewers.
 
 - Files with syntax errors and test files with missing imports are searched too. The refactoring tools leave both out.
 - References to a method include the ones made through an interface it satisfies, and those to an interface method
@@ -67,8 +66,7 @@ over the Language Server Protocol on stdio, for editors and viewers.
   its own name unless the query has a dot. Files that build constraints leave out are searched; dependencies are not.
 - Definitions can be followed from inside the standard library and dependencies. Their own uses are not listed as references.
 - [Diagnostics](#diagnostics) are compiler errors, `go vet` findings and gorefactor's own findings.
-- Formatting is `gofmt`. The code action `source.organizeImports` groups and sorts the imports as the MCP tool `touch`
-  does; it adds none that are missing and removes none that are unused. Generated files are left alone.
+- [Formatting and imports](#formatting-and-imports) are `gofmt` and what gopls does on save.
 
 It serves every workspace folder, and follows `workspace/didChangeWorkspaceFolders`. Without a folder it serves the
 module around the first file opened. Requests are answered concurrently, each for the text as it was when sent, and can
@@ -80,6 +78,26 @@ itself. Either way a folder that is removed, renamed or moved takes its packages
 `go.work` closest above a folder are followed too. Files that no package includes,
 such as those tagged `//go:build ignore`, are not answered for. References are searched under the host's build
 configuration, or that of the file asked from if the host's leaves it out.
+
+### Formatting and imports
+
+`textDocument/formatting` is `gofmt`. `textDocument/rangeFormatting` makes those of its changes that reach into the
+selected lines, and none when these alone would not be formatted as the whole file is, as with imports that move.
+
+The code action `source.organizeImports` removes the imports the file does not use, adds those it lacks and groups them
+as the MCP tool `touch` does. A file that is gofmt'ed stays so. A file with a syntax error and a generated file get no
+edits.
+
+- An import is kept when its package cannot be read, as a module that is not downloaded, and so are blank, dot and `C`
+  imports. A comment on the line of a removed import goes with it.
+- A name is imported when something is selected from it that neither the file nor its package declares, from a package
+  that has every name selected: of the module or its `go.work`, else of the standard library, else of a module `go.mod`
+  requires directly, else indirectly. `go.mod` is never changed and nothing is downloaded.
+- With two such packages of one rank none is added, as for `rand.Read` or `template.New`. A later version of a standard
+  package, as `encoding/json/v2`, is taken only for what the first lacks, and no package newer than the module's `go`
+  line.
+- A name that no package has is imported as the other files of the folder import it, so aliases are found.
+- Without a `go.mod` only the standard library is added.
 
 ### Quick fixes
 

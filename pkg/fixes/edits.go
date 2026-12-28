@@ -168,54 +168,71 @@ func UnusedImportRemovals(ws *types.Workspace, changes []types.Change, errs []st
 		}
 	}
 
-	offset := func(p token.Pos) int { return ws.FileSet.PositionFor(p, false).Offset }
-
 	var removals []types.Change
 
 	for _, f := range files {
-		if f.AST == nil {
+		if f.AST != nil {
+			removals = append(removals, ImportRemovals(ws.FileSet, f.Path, f.OriginalContent, f.AST, unused, changes)...)
+		}
+	}
+
+	return removals
+}
+
+// ImportRemovals returns deletions for the imports of file, the parse of
+// content, that are in unused. An import whose lines changes edit is left.
+func ImportRemovals(
+	fset *token.FileSet, path string, content []byte, file *ast.File, unused map[*ast.ImportSpec]bool, changes []types.Change,
+) []types.Change {
+	offset := func(p token.Pos) int { return fset.PositionFor(p, false).Offset }
+
+	var removals []types.Change
+
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
 			continue
 		}
 
-		for _, decl := range f.AST.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok {
-				continue
+		var gone []*ast.ImportSpec
+
+		for _, spec := range gd.Specs {
+			if is, ok := spec.(*ast.ImportSpec); ok && unused[is] {
+				gone = append(gone, is)
+			}
+		}
+
+		// Another change inserting into a parenthesized decl must keep its parentheses.
+		if len(gone) > 0 && len(gone) == len(gd.Specs) && (!gd.Lparen.IsValid() || !insertedInside(path, offset(gd.Pos()), offset(gd.End()), changes)) {
+			end := gd.End()
+			// The comment after an import without parentheses is on the line that goes.
+			if c := gone[len(gone)-1].Comment; c != nil && c.End() > end {
+				end = c.End()
 			}
 
-			var gone []*ast.ImportSpec
+			removals = append(removals, removalRange(path, offset(gd.Pos()), offset(end), slices.Concat(changes, removals))...)
 
-			for _, spec := range gd.Specs {
-				if is, ok := spec.(*ast.ImportSpec); ok && unused[is] {
-					gone = append(gone, is)
-				}
+			continue
+		}
+
+		for _, spec := range gone {
+			end := spec.End()
+			if spec.Comment != nil {
+				end = spec.Comment.End()
 			}
 
-			// Another change inserting into a parenthesized decl must keep its parentheses.
-			if len(gone) > 0 && len(gone) == len(gd.Specs) && (!gd.Lparen.IsValid() || !insertedInside(f.Path, offset(gd.Pos()), offset(gd.End()), changes)) {
-				removals = append(removals, removalRange(f.Path, offset(gd.Pos()), offset(gd.End()), slices.Concat(changes, removals))...)
-				continue
+			// Take the line break before the spec so the group keeps no gap.
+			first := spec.Pos()
+			if spec.Doc != nil {
+				first = spec.Doc.Pos()
 			}
 
-			for _, spec := range gone {
-				end := spec.End()
-				if spec.Comment != nil {
-					end = spec.Comment.End()
-				}
-
-				// Take the line break before the spec so the group keeps no gap.
-				first := spec.Pos()
-				if spec.Doc != nil {
-					first = spec.Doc.Pos()
-				}
-
-				start := offset(first)
-				if nl := bytes.LastIndexByte(f.OriginalContent[:start], '\n'); len(bytes.TrimSpace(f.OriginalContent[nl+1:start])) == 0 {
-					start = nl
-				}
-
-				removals = append(removals, removalRange(f.Path, start, offset(end), slices.Concat(changes, removals))...)
+			start := offset(first)
+			if nl := bytes.LastIndexByte(content[:start], '\n'); len(bytes.TrimSpace(content[nl+1:start])) == 0 {
+				start = nl
 			}
+
+			removals = append(removals, removalRange(path, start, offset(end), slices.Concat(changes, removals))...)
 		}
 	}
 

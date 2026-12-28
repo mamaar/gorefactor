@@ -148,7 +148,7 @@ func TestServe_OrganizesImportsByGroupInTheFilesOwnModule(t *testing.T) {
 	write(t, filepath.Join(nested, "go.mod"), "module example.com/nested\n\ngo 1.22\n")
 
 	path := filepath.Join(nested, "n.go")
-	text := "package n\n\nimport (\n\t\"example.com/nested/b\"\n\t\"os\"\n\t\"example.com/a/c\"\n)\n\nvar  x=1\n"
+	text := "package n\n\nimport (\n\t\"example.com/nested/b\"\n\t\"os\"\n\t\"example.com/a/c\"\n)\n\nvar  x=os.Args\n"
 
 	write(t, path, "package n\n")
 
@@ -178,7 +178,7 @@ func TestServe_OrganizesImportsByGroupInTheFilesOwnModule(t *testing.T) {
 		return out
 	}
 
-	want := "package n\n\nimport (\n\t\"os\"\n\n\t\"example.com/a/c\"\n\n\t\"example.com/nested/b\"\n)\n\nvar  x=1\n"
+	want := "package n\n\nimport (\n\t\"os\"\n\n\t\"example.com/a/c\"\n\n\t\"example.com/nested/b\"\n)\n\nvar  x=os.Args\n"
 
 	for _, only := range []string{"source.organizeImports", "source"} {
 		got := actions(only)

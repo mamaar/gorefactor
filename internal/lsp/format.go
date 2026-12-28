@@ -1,11 +1,14 @@
 package lsp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/format"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -40,10 +43,26 @@ type codeAction struct {
 // formatting is gofmt. A file with a syntax error stays as it is, which the
 // diagnostics explain.
 func (s *server) formatting(_ context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	return s.formatted(snap, params, func(content []byte, formatted string, _ *span) []textEdit {
+		return s.lineEdits(content, formatted)
+	})
+}
+
+// rangeFormatting is those changes of gofmt that reach into the range.
+func (s *server) rangeFormatting(_ context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
+	return s.formatted(snap, params, s.editsWithin)
+}
+
+// formatted answers a request to format the file named in params with what
+// edits makes of gofmt's text.
+func (s *server) formatted(
+	snap *navigation.Snapshot, params json.RawMessage, edits func(content []byte, formatted string, within *span) []textEdit,
+) (any, error) {
 	var p struct {
 		TextDocument struct {
 			URI string `json:"uri"`
 		} `json:"textDocument"`
+		Range *span `json:"range"`
 	}
 
 	err := json.Unmarshal(params, &p)
@@ -61,11 +80,85 @@ func (s *server) formatting(_ context.Context, snap *navigation.Snapshot, params
 		return []textEdit{}, nil //nolint:nilerr // see above
 	}
 
-	return s.lineEdits(content, string(formatted)), nil
+	return edits(content, string(formatted), p.Range), nil
 }
 
-// codeAction offers the fixes of analyzers, and to group and sort the imports
-// when they are not.
+// editsWithin returns the changes from content to formatted that reach into
+// the lines of within, or none when these alone would not be formatted as the
+// whole is: gofmt also moves lines, as those of imports.
+func (s *server) editsWithin(content []byte, formatted string, within *span) []textEdit {
+	if within == nil {
+		return []textEdit{}
+	}
+
+	first, last := within.Start.Line, within.End.Line
+	// A selection that ends before a line's first character leaves the line out.
+	if within.End.Character == 0 && last > first {
+		last--
+	}
+
+	from, to := strings.SplitAfter(string(content), "\n"), strings.SplitAfter(formatted, "\n")
+
+	var chosen []hunk
+
+	for _, h := range byLine(from, to, diffLines(from, to)) {
+		if h.from <= last && max(h.fromEnd, h.from+1) > first {
+			chosen = append(chosen, h)
+		}
+	}
+
+	var after strings.Builder
+
+	done := 0
+
+	for _, h := range chosen {
+		after.WriteString(strings.Join(from[done:h.from], ""))
+		after.WriteString(strings.Join(to[h.to:h.toEnd], ""))
+		done = h.fromEnd
+	}
+
+	after.WriteString(strings.Join(from[done:], ""))
+
+	again, err := format.Source([]byte(after.String()))
+	if err != nil || string(again) != formatted {
+		return []textEdit{}
+	}
+
+	return s.hunkEdits(content, from, to, chosen)
+}
+
+// byLine splits the hunks that only change the space within lines into one
+// for each line.
+func byLine(from, to []string, hunks []hunk) []hunk {
+	bare := func(line string) string { return strings.Join(strings.Fields(line), "") }
+
+	var out []hunk
+
+	for _, h := range hunks {
+		n := h.fromEnd - h.from
+
+		spacing := n == h.toEnd-h.to
+		for i := 0; spacing && i < n; i++ {
+			spacing = bare(from[h.from+i]) == bare(to[h.to+i])
+		}
+
+		if !spacing {
+			out = append(out, h)
+			continue
+		}
+
+		for i := range n {
+			if from[h.from+i] != to[h.to+i] {
+				out = append(out, hunk{h.from + i, h.from + i + 1, h.to + i, h.to + i + 1})
+			}
+		}
+	}
+
+	return out
+}
+
+// codeAction offers the fixes of analyzers, and to organize the imports when
+// they are not.
 func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
 	var p struct {
 		TextDocument struct {
@@ -100,18 +193,57 @@ func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, para
 		return actions, nil
 	}
 
-	module, siblings, err := modulesOf(path)
-	if err != nil || module == "" {
-		return actions, err
+	after, err := organized(ctx, snap, path, content)
+	if err != nil {
+		return nil, err
 	}
 
-	edits := s.lineEdits(content, refactor.OrganizeImports(string(content), module, siblings))
+	edits := s.lineEdits(content, string(after))
 	if len(edits) > 0 {
 		edit := workspaceEdit{Changes: map[string][]textEdit{p.TextDocument.URI: edits}}
 		actions = append(actions, codeAction{Title: "Organize imports", Kind: organizeImports, Edit: edit})
 	}
 
 	return actions, nil
+}
+
+// organized returns content, the text of the file at path, with the imports it
+// lacks added, those it does not use removed and the rest grouped. A file that
+// gofmt left as it is stays formatted. One with a syntax error stays as it is.
+func organized(ctx context.Context, snap *navigation.Snapshot, path string, content []byte) ([]byte, error) {
+	fixed, err := snap.FixImports(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+
+	module, siblings, err := modulesOf(path)
+	if err != nil {
+		return nil, err
+	}
+
+	after := fixed
+
+	// A lone import has no group to be in.
+	file, err := parser.ParseFile(token.NewFileSet(), path, fixed, parser.ImportsOnly)
+	if err == nil && len(file.Imports) > 1 {
+		after = []byte(refactor.OrganizeImports(string(fixed), module, siblings))
+	}
+
+	if bytes.Equal(after, content) {
+		return content, nil
+	}
+
+	before, err := format.Source(content)
+	if err != nil || !bytes.Equal(before, content) {
+		return after, nil //nolint:nilerr // not formatted before either
+	}
+
+	after, err = format.Source(after)
+	if err != nil {
+		return nil, fmt.Errorf("organize imports: %w", err)
+	}
+
+	return after, nil
 }
 
 // wanted reports whether kind is among the kinds asked for, or within one. No
@@ -172,6 +304,11 @@ func modulesOf(path string) (module string, siblings []string, err error) {
 func (s *server) lineEdits(before []byte, after string) []textEdit {
 	from, to := strings.SplitAfter(string(before), "\n"), strings.SplitAfter(after, "\n")
 
+	return s.hunkEdits(before, from, to, diffLines(from, to))
+}
+
+// hunkEdits returns hunks, of the lines from of before and the lines to, as edits.
+func (s *server) hunkEdits(before []byte, from, to []string, hunks []hunk) []textEdit {
 	place := func(line int) position {
 		if line < len(from) {
 			return position{Line: line}
@@ -181,7 +318,7 @@ func (s *server) lineEdits(before []byte, after string) []textEdit {
 	}
 
 	edits := []textEdit{}
-	for _, h := range diffLines(from, to) {
+	for _, h := range hunks {
 		edits = append(edits, textEdit{Range: span{Start: place(h.from), End: place(h.fromEnd)}, NewText: strings.Join(to[h.to:h.toEnd], "")})
 	}
 

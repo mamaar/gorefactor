@@ -1,0 +1,354 @@
+package lsp
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// writeTree writes files, by slash path, into a new folder.
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	root := t.TempDir()
+
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		write(t, path, content)
+	}
+
+	return root
+}
+
+// organizedText is text as the file at path after source.organizeImports.
+func organizedText(t *testing.T, c *client, path, text string) string {
+	t.Helper()
+
+	r := c.ask(t, "textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"range":        span{},
+		"context":      map[string]any{"diagnostics": []any{}, "only": []string{organizeImports}},
+	})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	var actions []codeAction
+
+	err := json.Unmarshal(r.Result, &actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(actions) == 0 {
+		return text
+	}
+
+	return edited(t, utf16Encoding, text, actions[0].Edit.Changes[uriOf(path)])
+}
+
+func TestServe_OrganizeImportsAddsAndRemoves(t *testing.T) {
+	modcache := writeTree(t, map[string]string{
+		"example.com/!dep@v1.0.0/go.mod":               "module example.com/Dep\n\ngo 1.22\n",
+		"example.com/!dep@v1.0.0/go-shape/shape.go":    "package shape\n\nfunc Area() {}\n\nfunc Volume() {}\n",
+		"example.com/!dep@v1.0.0/strings/strings.go":   "package strings\n\nfunc Repeat() {}\n\nfunc Own() {}\n",
+		"example.com/!dep@v1.0.0/internal/in/in.go":    "package in\n\nfunc Hidden() {}\n",
+		"example.com/!dep@v1.0.0/twice/a/twice.go":     "package twice\n\nfunc F() {}\n",
+		"example.com/indirect@v1.0.0/go.mod":           "module example.com/indirect\n\ngo 1.22\n",
+		"example.com/indirect@v1.0.0/shape/shape.go":   "package shape\n\nfunc Area() {}\n",
+		"example.com/unrequired@v1.0.0/go.mod":         "module example.com/unrequired\n\ngo 1.22\n",
+		"example.com/unrequired@v1.0.0/nowhere/a.go":   "package nowhere\n\nfunc F() {}\n",
+		"example.com/other@v1.0.0/go.mod":              "module example.com/other\n\ngo 1.22\n",
+		"example.com/other@v1.0.0/twice/twice.go":      "package twice\n\nfunc F() {}\n",
+		"example.com/other@v1.0.0/unbuilt/unbuilt.go":  "//go:build ignore\n\npackage unbuilt\n\nfunc F() {}\n",
+		"example.com/other@v1.0.0/generic/generics.go": "package generic\n\ntype List[T any] []T\n",
+	})
+	t.Setenv("GOMODCACHE", modcache)
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.mod": "module example.com/a\n\ngo 1.22\n\nrequire (\n\texample.com/Dep v1.0.0\n\texample.com/other v1.0.0\n" +
+			"\texample.com/indirect v1.0.0 // indirect\n\texample.com/absent v1.0.0\n)\n",
+		"a.go":                      "package a\n",
+		"alias.go":                  "package a\n\nimport gostrings \"strings\"\n\nvar _ = gostrings.ToLower\n",
+		"decl.go":                   "package a\n\nvar declared struct{ F int }\n",
+		"strings/strings.go":        "package strings\n\nfunc Own() {}\n",
+		"sort/sort.go":              "package sort\n\nfunc Mine() {}\n",
+		"gen/gen.go":                "package gen\n\nfunc Map[T any](v T) T { return v }\n",
+		"win/win_windows.go":        "package win\n\nfunc Only() {}\n",
+		"cycle/cycle.go":            "package cycle\n\nimport _ \"example.com/a\"\n\nfunc Back() {}\n",
+		"nested/go.mod":             "module example.com/nested\n\ngo 1.22\n",
+		"nested/lib/lib.go":         "package lib\n\nfunc F() {}\n",
+		"nested/internal/x/x.go":    "package x\n\nfunc F() {}\n",
+		"internal/hid/hid.go":       "package hid\n\nfunc F() {}\n",
+		"one/same/same.go":          "package same\n\nfunc F() {}\n\nfunc One() {}\n",
+		"two/same/same.go":          "package same\n\nfunc F() {}\n",
+		"testdata/td/td.go":         "package td\n\nfunc F() {}\n",
+		"cmd/tool/main.go":          "package main\n\nfunc F() {}\n\nfunc main() {}\n",
+		"tagged/tagged.go":          "//go:build special\n\npackage tagged\n\nfunc F() {}\n",
+		"b_test.go":                 "package a_test\n",
+		"helpers/helpers.go":        "package helpers\n",
+		"helpers/helpers_test.go":   "package helpers\n\nfunc OnlyInTests() {}\n",
+		"sibling/unsaved/unused.go": "package unsaved\n",
+	})
+
+	c := connect(t)
+	c.start(t, root)
+
+	open(t, c, filepath.Join(root, "sibling", "unsaved", "unused.go"), "package unsaved\n\nfunc Typed() {}\n")
+
+	version := 0
+
+	for name, tt := range map[string]struct {
+		file, text, want string // want is text when empty
+	}{
+		"adds to a file without imports": {
+			text: "package a\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+		},
+		"adds several and groups them": {
+			text: "package a\n\nimport \"os\"\n\nfunc f() { fmt.Println(os.Args); gen.Map(1) }\n",
+			want: "package a\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\n\t\"example.com/a/gen\"\n)\n\nfunc f() { fmt.Println(os.Args); gen.Map(1) }\n",
+		},
+		"adds to an empty block": {
+			text: "package a\n\nimport (\n)\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport (\n\t\"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
+		},
+		"removes the last one": {
+			text: "package a\n\nimport \"os\" // gone\n\nfunc f() {}\n",
+			want: "package a\n\nfunc f() {}\n",
+		},
+		"removes and adds in one block": {
+			text: "package a\n\nimport (\n\t\"os\"\n)\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport (\n\t\"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
+		},
+		"a local of the name is no use of the import": {
+			text: "package a\n\nimport \"os\"\n\nfunc f() { var os struct{ A int }; _ = os.A }\n",
+			want: "package a\n\nfunc f() { var os struct{ A int }; _ = os.A }\n",
+		},
+		"the workspace before the standard library": {
+			text: "package a\n\nfunc f() { strings.Own() }\n",
+			want: "package a\n\nimport \"example.com/a/strings\"\n\nfunc f() { strings.Own() }\n",
+		},
+		"the standard library when the workspace lacks a name": {
+			text: "package a\n\nfunc f() { strings.Repeat(\"\", 1) }\n",
+			want: "package a\n\nimport \"strings\"\n\nfunc f() { strings.Repeat(\"\", 1) }\n",
+		},
+		"a requirement, named as its path does not say": {
+			text: "package a\n\nfunc f() { shape.Volume() }\n",
+			want: "package a\n\nimport \"example.com/Dep/go-shape\"\n\nfunc f() { shape.Volume() }\n",
+		},
+		"a direct requirement before an indirect one": {
+			text: "package a\n\nfunc f() { shape.Area() }\n",
+			want: "package a\n\nimport \"example.com/Dep/go-shape\"\n\nfunc f() { shape.Area() }\n",
+		},
+		"generic types": {
+			text: "package a\n\nvar _ generic.List[int]\n",
+			want: "package a\n\nimport \"example.com/other/generic\"\n\nvar _ generic.List[int]\n",
+		},
+		"two of one rank":  {text: "package a\n\nfunc f() { same.F() }\n"},
+		"two requirements": {text: "package a\n\nfunc f() { twice.F() }\n"},
+		"one of them has it": {
+			text: "package a\n\nfunc f() { same.One() }\n",
+			want: "package a\n\nimport \"example.com/a/one/same\"\n\nfunc f() { same.One() }\n",
+		},
+		"not required":             {text: "package a\n\nfunc f() { nowhere.F() }\n"},
+		"not built":                {text: "package a\n\nfunc f() { unbuilt.F(); tagged.F(); win.Only() }\n"},
+		"another module's insides": {text: "package a\n\nfunc f() { in.Hidden(); x.F() }\n"},
+		"a nested module":          {text: "package a\n\nfunc f() { lib.F() }\n"},
+		"a command and testdata":   {text: "package a\n\nfunc f() { main.F(); td.F() }\n"},
+		"a cycle":                  {text: "package a\n\nfunc f() { cycle.Back() }\n"},
+		"declared in another file": {text: "package a\n\nfunc f() { _ = declared.F }\n"},
+		"unsaved text of another file": {
+			text: "package a\n\nfunc f() { unsaved.Typed() }\n",
+			want: "package a\n\nimport \"example.com/a/sibling/unsaved\"\n\nfunc f() { unsaved.Typed() }\n",
+		},
+		"the module's own internal": {
+			text: "package a\n\nfunc f() { hid.F() }\n",
+			want: "package a\n\nimport \"example.com/a/internal/hid\"\n\nfunc f() { hid.F() }\n",
+		},
+		"from a nested module": {
+			file: "nested/n.go",
+			text: "package n\n\nfunc f() { lib.F(); x.F(); gen.Map(1) }\n",
+			want: "package n\n\nimport (\n\t\"example.com/nested/internal/x\"\n\t\"example.com/nested/lib\"\n)\n\nfunc f() { lib.F(); x.F(); gen.Map(1) }\n",
+		},
+		"an external test imports what imports its package": {
+			file: "b_test.go",
+			text: "package a_test\n\nfunc f() { cycle.Back() }\n",
+			want: "package a_test\n\nimport \"example.com/a/cycle\"\n\nfunc f() { cycle.Back() }\n",
+		},
+		"what a test declares is not exported": {text: "package a\n\nfunc f() { helpers.OnlyInTests() }\n"},
+		"a syntax error":                       {text: "package a\n\nimport \"os\"\n\nfunc f() { fmt.Println( }\n"},
+		"packages that do not load": {
+			text: "package a\n\nimport (\n\tb \"example.com/absent/b\"\n\t\"example.com/unrequired/nowhere\"\n\n\t\"example.com/a/gone\"\n)\n",
+		},
+		"blank, dot and cgo stay": {
+			text: "package a\n\n/*\n#include <stdio.h>\n*/\nimport \"C\"\n\nimport (\n\t. \"math\"\n\t_ \"os\"\n)\n\nfunc f() { C.puts(nil) }\n",
+		},
+		"used only for another system": {
+			file: "c_windows.go",
+			text: "//go:build windows\n\npackage a\n\nimport \"os\"\n\nfunc f() { _ = os.Args; win.Only() }\n",
+			want: "//go:build windows\n\npackage a\n\nimport (\n\t\"os\"\n\n\t\"example.com/a/win\"\n)\n\nfunc f() { _ = os.Args; win.Only() }\n",
+		},
+		"after an emoji, in a formatted file": {
+			text: "package a\n\nimport \"os\"\n\nvar s = \"\U0001F600\" + strconv.Itoa(1) // \U0001F600\n",
+			want: "package a\n\nimport \"strconv\"\n\nvar s = \"\U0001F600\" + strconv.Itoa(1) // \U0001F600\n",
+		},
+		"generated": {text: "// Code generated by x. DO NOT EDIT.\n\npackage a\n\nimport \"os\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tt.file == "" {
+				tt.file = "a.go"
+			}
+
+			if tt.want == "" {
+				tt.want = tt.text
+			}
+
+			path := filepath.Join(root, filepath.FromSlash(tt.file))
+			version++
+
+			c.send(t, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+				"textDocument": map[string]any{"uri": uriOf(path), "languageId": "go", "version": version, "text": tt.text},
+			}})
+
+			if got := organizedText(t, c, path, tt.text); got != tt.want {
+				t.Errorf("got %q\nwant %q", got, tt.want)
+			}
+
+			c.send(t, map[string]any{"method": "textDocument/didClose", "params": map[string]any{"textDocument": map[string]any{"uri": uriOf(path)}}})
+		})
+	}
+}
+
+func TestServe_OrganizeImportsUsesTheModulesOfGoWork(t *testing.T) {
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.work":    "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod":   "module example.com/a\n\ngo 1.22\n",
+		"a/a.go":     "package a\n",
+		"b/go.mod":   "module example.com/b\n\ngo 1.22\n",
+		"b/lib/l.go": "package lib\n\nfunc F() {}\n",
+	})
+	path := filepath.Join(root, "a", "a.go")
+	text := "package a\n\nfunc f() { lib.F() }\n"
+
+	// Only the module of the file is a folder of the client.
+	c := connect(t)
+	c.start(t, filepath.Join(root, "a"))
+	open(t, c, path, text)
+
+	want := "package a\n\nimport \"example.com/b/lib\"\n\nfunc f() { lib.F() }\n"
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestServe_OrganizeImportsReadsTheVersionThatGoWorkSelects(t *testing.T) {
+	modcache := writeTree(t, map[string]string{
+		"example.com/dep@v1.1.0/go.mod":   "module example.com/dep\n\ngo 1.22\n",
+		"example.com/dep@v1.1.0/pkg/p.go": "package pkg\n\nfunc F() {}\n",
+	})
+	t.Setenv("GOMODCACHE", modcache)
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.work":  "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n",
+		"a/go.mod": "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n",
+		"a/a.go":   "package a\n",
+		"b/go.mod": "module example.com/b\n\ngo 1.22\n\nrequire example.com/dep v1.1.0\n",
+		"b/b.go":   "package b\n",
+	})
+	path := filepath.Join(root, "a", "a.go")
+	text := "package a\n\nfunc f() { pkg.F() }\n"
+
+	c := connect(t)
+	c.start(t, root)
+	open(t, c, path, text)
+
+	want := "package a\n\nimport \"example.com/dep/pkg\"\n\nfunc f() { pkg.F() }\n"
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestServe_OrganizeImportsReadsWhatIsVendored(t *testing.T) {
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("GOWORK", "")
+
+	root := writeTree(t, map[string]string{
+		"go.mod":                          "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n",
+		"a.go":                            "package a\n",
+		"vendor/modules.txt":              "# example.com/dep v1.0.0\n## explicit; go 1.22\nexample.com/dep/pkg\n",
+		"vendor/example.com/dep/pkg/p.go": "package pkg\n\nfunc F() {}\n",
+	})
+	path := filepath.Join(root, "a.go")
+	text := "package a\n\nfunc f() { pkg.F() }\n"
+
+	c := connect(t)
+	c.start(t, root)
+	open(t, c, path, text)
+
+	want := "package a\n\nimport \"example.com/dep/pkg\"\n\nfunc f() { pkg.F() }\n"
+	if got := organizedText(t, c, path, text); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestServe_RangeFormattingChangesOnlyTheLinesSelected(t *testing.T) {
+	text := "package a\n\nvar  x=1\nvar  y=2\n\n// \U0001F600\nfunc f[T any]( v T ) {}\n"
+
+	for name, tt := range map[string]struct {
+		text       string
+		start, end position
+		want       string
+	}{
+		"one line of two": {text, position{3, 0}, position{3, 5}, "package a\n\nvar  x=1\nvar y = 2\n\n// \U0001F600\nfunc f[T any]( v T ) {}\n"},
+		"up to the start of a line": {
+			text, position{2, 0}, position{3, 0}, "package a\n\nvar x = 1\nvar  y=2\n\n// \U0001F600\nfunc f[T any]( v T ) {}\n",
+		},
+		"generic function": {text, position{6, 3}, position{6, 3}, "package a\n\nvar  x=1\nvar  y=2\n\n// \U0001F600\nfunc f[T any](v T) {}\n"},
+		"imports that move": {
+			"package a\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n", position{3, 0}, position{3, 2},
+			"package a\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n",
+		},
+		"syntax error": {"package a\n\nvar  x=(\n", position{2, 0}, position{2, 3}, "package a\n\nvar  x=(\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := writeModule(t, "package a\n")
+			path := filepath.Join(root, "a_test.go")
+
+			c := connect(t)
+			c.start(t, root)
+			open(t, c, path, tt.text)
+
+			r := c.ask(t, "textDocument/rangeFormatting", map[string]any{
+				"textDocument": map[string]any{"uri": uriOf(path)},
+				"range":        span{Start: tt.start, End: tt.end},
+			})
+			if r.Error != nil {
+				t.Fatal(r.Error)
+			}
+
+			var edits []textEdit
+
+			err := json.Unmarshal(r.Result, &edits)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := edited(t, utf16Encoding, tt.text, edits); got != tt.want {
+				t.Errorf("got %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}

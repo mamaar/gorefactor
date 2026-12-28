@@ -70,7 +70,10 @@ type Navigator struct {
 	depMu sync.Mutex
 
 	gorootMu sync.Mutex
-	goroot   string // set on first use
+	goroot   string // set on first use, as is modcache
+	modcache string
+
+	packages analysis.PackageIndex
 }
 
 type module struct {

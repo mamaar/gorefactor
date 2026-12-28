@@ -1,6 +1,6 @@
 // Package lsp serves go to definition, type definition and implementations,
 // find references, rename, hover, call and type hierarchies, symbols,
-// diagnostics, quick fixes, formatting and sorted imports over the Language Server Protocol. It answers
+// diagnostics, quick fixes, formatting and organized imports over the Language Server Protocol. It answers
 // for the text of open documents. Edits to other files it learns from the
 // client, or else by watching the folders.
 package lsp
@@ -129,6 +129,7 @@ var methods = map[string]method{
 	"textDocument/prepareCallHierarchy": (*server).prepareCallHierarchy,
 	"textDocument/prepareRename":        (*server).prepareRename,
 	"textDocument/prepareTypeHierarchy": (*server).prepareTypeHierarchy,
+	"textDocument/rangeFormatting":      (*server).rangeFormatting,
 	"textDocument/references":           (*server).references,
 	"textDocument/rename":               (*server).rename,
 	"textDocument/typeDefinition":       (*server).typeDefinition,
@@ -753,9 +754,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		"typeHierarchyProvider":   true,
 		"workspaceSymbolProvider": true,
 
-		"renameProvider":             map[string]any{"prepareProvider": true},
-		"documentFormattingProvider": true,
-		"codeActionProvider":         map[string]any{"codeActionKinds": []string{quickFix, sourceFixAll, organizeImports}},
+		"renameProvider":                  map[string]any{"prepareProvider": true},
+		"documentFormattingProvider":      true,
+		"documentRangeFormattingProvider": true,
+		"codeActionProvider":              map[string]any{"codeActionKinds": []string{quickFix, sourceFixAll, organizeImports}},
 
 		"workspace": map[string]any{
 			"workspaceFolders": map[string]any{"supported": true, "changeNotifications": true},
