@@ -107,7 +107,19 @@ func (s *Snapshot) SemanticTokens(ctx context.Context, path string, from, to int
 	// Operators come after what is around them.
 	slices.SortFunc(t.tokens, func(a, b Token) int { return cmp.Compare(a.Offset, b.Offset) })
 
-	return t.tokens, nil
+	// The names the parser makes up in broken code can lie over others, which
+	// the protocol forbids.
+	end := 0
+
+	return slices.DeleteFunc(t.tokens, func(token Token) bool {
+		if token.Offset < end {
+			return true
+		}
+
+		end = token.End
+
+		return false
+	}), nil
 }
 
 type tokenizer struct {

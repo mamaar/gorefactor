@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strconv"
 
@@ -250,7 +249,7 @@ func (s *server) changeModule(ctx context.Context, mod string, change modChange)
 		}
 	}
 
-	env := []string{"GOFLAGS=" + os.Getenv("GOFLAGS") + " -mod=mod"}
+	env := []string{modFlag("mod")}
 
 	c, err := copyModule(filepath.Dir(mod), before[0].content, before[1].content, s.nav.Unsaved(), env)
 	if err != nil {
@@ -345,10 +344,12 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 		return nil
 	}
 
-	var edit any = s.editOfFiles(files, versions)
+	changes := s.editOfFiles(files, versions)
+
+	var edit any = changes
 
 	if len(created) > 0 {
-		for _, d := range s.editOfFiles(files, versions).DocumentChanges {
+		for _, d := range changes.DocumentChanges {
 			created = append(created, d)
 		}
 

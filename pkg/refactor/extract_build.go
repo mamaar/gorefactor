@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mamaar/gorefactor/pkg/analyzers/srctext"
 	"github.com/mamaar/gorefactor/pkg/refactor/extractsig"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
@@ -551,12 +552,23 @@ func buildVerifiedExtractPlan(
 		}
 	}
 
+	block := content[blockStart:blockEnd]
+	// Nothing indents the call in a file that gofmt has not seen.
+	if formatted, err := format.Source([]byte(content)); err == nil && string(formatted) != content {
+		call = srctext.IndentLines(call, block[:len(block)-len(strings.TrimLeft(block, " \t"))])
+	}
+
+	added := "\n\n" + decl
+	if insertAt == len(content) {
+		added += "\n"
+	}
+
 	changes := []types.Change{
 		{
 			File:        sourceFile.Path,
 			Start:       blockStart,
 			End:         blockEnd,
-			OldText:     content[blockStart:blockEnd],
+			OldText:     block,
 			NewText:     call,
 			Description: fmt.Sprintf("Replace extracted code with call to %s", name),
 		},
@@ -565,7 +577,7 @@ func buildVerifiedExtractPlan(
 			Start:       insertAt,
 			End:         insertAt,
 			OldText:     "",
-			NewText:     "\n\n" + decl + "\n",
+			NewText:     added,
 			Description: fmt.Sprintf("Add extracted %s %s", kind, name),
 		},
 	}

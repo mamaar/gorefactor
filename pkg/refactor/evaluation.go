@@ -206,7 +206,18 @@ func (e *evaluator) callEffect(call *ast.CallExpr) (eff effect, ok bool) {
 
 	if fun.IsType() {
 		_, slice := fun.Type.Underlying().(*gotypes.Slice)
-		return creates, slice
+		if slice {
+			return creates, true
+		}
+
+		// string(b) and [2]int(b) read the elements of b.
+		switch gotypes.Unalias(e.info.TypeOf(call.Args[0])).Underlying().(type) {
+		case *gotypes.Slice, *gotypes.Interface:
+			_, boxes := fun.Type.Underlying().(*gotypes.Interface)
+			return reads, !boxes
+		}
+
+		return creates, false
 	}
 
 	id, _ := ast.Unparen(call.Fun).(*ast.Ident)

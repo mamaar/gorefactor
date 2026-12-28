@@ -35,9 +35,27 @@ const queued = 1024
 // Requests are answered concurrently, each for the text as it was when sent.
 // Work under way when it returns is told to stop and not waited for.
 func Serve(in io.Reader, out io.Writer, logger *slog.Logger) error {
-	_, err := answerClient(in, out, logger)
+	wait, err := answerClient(in, out, logger)
+
+	// What runs has been told to end: go commands are killed and their copies removed.
+	ended := make(chan struct{})
+
+	go func() {
+		wait()
+		close(ended)
+	}()
+
+	select {
+	case <-ended:
+	case <-time.After(exitGrace):
+		logger.Warn("leaving work behind")
+	}
+
 	return err
 }
+
+// exitGrace is how long an editor that leaves may be kept waiting.
+const exitGrace = 5 * time.Second
 
 // answerClient is Serve, and returns what waits for the goroutines it started to end.
 func answerClient(in io.Reader, out io.Writer, logger *slog.Logger) (wait func(), err error) {
@@ -238,6 +256,14 @@ func (s *server) handle(m message) {
 	s.respond(m.ID, result, err)
 }
 
+type epochKey struct{}
+
+// epochOf returns what ends with the first change that follows the request of ctx.
+func epochOf(ctx context.Context) context.Context {
+	epoch, _ := ctx.Value(epochKey{}).(context.Context)
+	return epoch
+}
+
 // start answers the request m on a goroutine of its own, from the text as it
 // is now.
 func (s *server) start(m message) error {
@@ -268,20 +294,23 @@ func (s *server) start(m message) error {
 		return err
 	}
 
+	// Taken in message order: a handler that asked for it later could get that of an edit sent after it.
+	epoch := s.diagnosis.current()
+
 	// Those that run analyzers, and those an edit overtakes.
-	ctx, done, changed := r.ctx, func() {}, 0
+	ctx, done, changed := context.WithValue(r.ctx, epochKey{}, epoch), func() {}, 0
 
 	switch m.Method {
 	case "textDocument/diagnostic":
-		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		ctx, done = whileUnchanged(ctx, epoch)
 		changed = codeServerCancelled
 	case "textDocument/codeAction", "codeAction/resolve":
-		ctx, done = whileUnchanged(r.ctx, s.diagnosis.current())
+		ctx, done = whileUnchanged(ctx, epoch)
 		changed = codeContentModified
 	}
 
 	if overtaken[m.Method] {
-		ctx, done = whileUnchanged(r.ctx, s.editionOf(m.Params))
+		ctx, done = whileUnchanged(ctx, s.editionOf(m.Params))
 		changed = codeContentModified
 	}
 
@@ -658,8 +687,12 @@ func (s *server) changed(paths []string) error {
 		return nil
 	}
 
-	s.diagnosis.change(s.ctx, paths...)
-	defer s.diagnosis.change(s.ctx, paths...)
+	// A watcher may tell of a write that was read already, which overtakes nothing.
+	if altered := s.nav.Altered(paths); len(altered) > 0 {
+		s.diagnosis.change(s.ctx, altered...)
+		defer s.diagnosis.change(s.ctx, altered...)
+	}
+
 	defer s.moduleDocs.recheck(s.ctx)
 
 	s.refactorer.changed(paths...)

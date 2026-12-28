@@ -313,6 +313,45 @@ func (n *Navigator) Concerns(paths []string) []string {
 	})
 }
 
+// Altered returns the paths, of those that may have changed, which do not read
+// as the modules hold them.
+func (n *Navigator) Altered(paths []string) []string {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+
+	return slices.DeleteFunc(slices.Clone(paths), n.holdsTextOf)
+}
+
+// holdsTextOf reports whether every module that has the Go file at path has the
+// text it reads as now. n.mu must be held.
+func (n *Navigator) holdsTextOf(path string) bool {
+	if n.stale || !strings.HasSuffix(path, ".go") {
+		return false
+	}
+
+	content, err := n.open.ReadFile(path)
+	if err != nil {
+		return false
+	}
+
+	held := false
+
+	for _, m := range n.modules {
+		file := m.set.Sources().File(path)
+		if file == nil {
+			continue
+		}
+
+		if !bytes.Equal(file.Content, content) {
+			return false
+		}
+
+		held = true
+	}
+
+	return held
+}
+
 // Changed takes in files and folders that were created, edited or removed on disk.
 func (n *Navigator) Changed(paths []string) error {
 	n.mu.Lock()

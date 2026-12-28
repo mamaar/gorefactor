@@ -249,9 +249,6 @@ type renameRequest struct {
 }
 
 func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params json.RawMessage) (any, error) {
-	// Ended by any change from here on, which the snapshot so far holds off.
-	unchanged := s.diagnosis.current()
-
 	var p renameParams
 
 	err := json.Unmarshal(params, &p)
@@ -270,7 +267,7 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 
 	files, generated, err := s.plan(ctx, req)
 
-	err = s.settled(unchanged, err)
+	err = s.settled(epochOf(ctx), err)
 	if err != nil {
 		return nil, err
 	}

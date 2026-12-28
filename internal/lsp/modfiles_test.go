@@ -15,6 +15,10 @@ import (
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
+	"io"
+	"log/slog"
+	"os/exec"
+	"time"
 )
 
 // moduleProxy serves the modules example.com/dep and example.com/other from the
@@ -583,5 +587,138 @@ func TestServe_AdvertisesTidyBesideTheOtherActions(t *testing.T) {
 		if !strings.Contains(string(r.Result), want) {
 			t.Errorf("%s lacks %s", r.Result, want)
 		}
+	}
+}
+
+// Some editors show the first line of a failure only.
+func TestServe_AFailedTidyStartsWithItsReason(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": "package a\n\nimport _ \"example.com/nowhere\"\n"})
+	c := moduleEditor(t, root)
+
+	_, r := c.run(t, pick(t, c.actionsAt(t, filepath.Join(root, "go.mod"), span{}), "Run go mod tidy"))
+	if r.Error == nil {
+		t.Fatal("tidy did not fail")
+	}
+
+	first, _, _ := strings.Cut(r.Error.Message, "\n")
+	if strings.Contains(first, "finding module") || strings.Contains(first, "downloading") || !strings.Contains(first, "example.com/nowhere") {
+		t.Errorf("message starts %q", first)
+	}
+}
+
+func TestServe_AGoVersionTooNewIsSaidInTheTermsOfTheModule(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": usesDep})
+	mod := filepath.Join(root, "go.mod")
+
+	c := moduleEditor(t, root)
+	c.openText(t, mod, "go.mod", text)
+	newer := strings.Replace(text, "go 1.22", "go 1.99", 1)
+	c.change(t, mod, newer)
+
+	p := c.publishedFor(t, mod, mentions("1.99"))
+
+	if got := strings.Join(lines(p.Diagnostics), "\n"); strings.Contains(got, "gorefactor-mod") {
+		t.Errorf("diagnostics name the copy: %s", got)
+	}
+
+	// Saved, so that the folder itself asks for the newer toolchain.
+	write(t, mod, newer)
+
+	r := c.ask(t, "textDocument/hover", at(mod, 4, 14))
+	if r.Error != nil {
+		t.Errorf("hover: %s", r.Error.Message)
+	}
+}
+
+// go build takes a vendor folder, so what is not in the module cache is no error.
+func TestServe_AVendoredRequirementIsFoundInTheVendorFolder(t *testing.T) {
+	moduleProxy(t)
+
+	text := "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v1.0.0\n"
+	root := writeTree(t, map[string]string{
+		"go.mod": text, "a.go": usesDep,
+		"vendor/modules.txt":          "# example.com/dep v1.0.0\n## explicit; go 1.22\nexample.com/dep\n",
+		"vendor/example.com/dep/x.go": "package dep\n\nfunc D[T any](v T) T { return v }\n",
+	})
+	mod := filepath.Join(root, "go.mod")
+
+	c := moduleEditor(t, root)
+	c.openText(t, mod, "go.mod", text)
+
+	p := c.publishedFor(t, mod, func(published) bool { return true })
+	if len(p.Diagnostics) != 0 {
+		t.Errorf("diagnostics: %v", lines(p.Diagnostics))
+	}
+
+	got := replied[hover](t, c.ask(t, "textDocument/hover", at(mod, 4, 14)))
+	if strings.Contains(got.Contents.Value, "No package of the module needs it") {
+		t.Errorf("hover: %s", got.Contents.Value)
+	}
+}
+
+// The go command of an editor that leaves is stopped, and its copy removed.
+func TestServe_LeavingStopsGoCommandsAndRemovesTheirCopies(t *testing.T) {
+	moduleProxy(t)
+
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin, temp := t.TempDir(), t.TempDir()
+	started := filepath.Join(bin, "started")
+	// Stands in for a go list that takes long on the copy of go.mod.
+	script := "#!/bin/sh\ncase \"$*\" in *-modfile=*) touch " + started + "; exec sleep 60;; esac\nexec " + goTool + " \"$@\"\n"
+
+	err = os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := "module example.com/a\n\ngo 1.22\n"
+	root := writeTree(t, map[string]string{"go.mod": text, "a.go": "package a\n"})
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMPDIR", temp)
+
+	inR, inW := io.Pipe()
+	served := make(chan error, 1)
+
+	go func() { served <- Serve(inR, io.Discard, slog.New(slog.DiscardHandler)) }()
+
+	c := &client{in: inW}
+	c.send(t, map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"rootUri": uriOf(root), "capabilities": map[string]any{
+		"textDocument": map[string]any{"publishDiagnostics": map[string]any{}},
+	}}})
+	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
+	c.openText(t, filepath.Join(root, "go.mod"), "go.mod", text)
+
+	for deadline := time.Now().Add(patience); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("go did not start")
+		}
+	}
+
+	c.send(t, map[string]any{"id": 2, "method": "shutdown"})
+	c.send(t, map[string]any{"method": "exit"})
+
+	err = <-served
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	left, err := filepath.Glob(filepath.Join(temp, "gorefactor-mod-*"))
+	if err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v %v", left, err)
 	}
 }

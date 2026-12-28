@@ -148,8 +148,8 @@ edits.
 
 ### Quick fixes
 
-`textDocument/codeAction` answers `quickfix` for the findings at the range and `source.fixAll` for the file, with the
-fixes the `go vet` passes and gorefactor's analyzers suggest. Both are worked out anew from the text as it is, and give
+`textDocument/codeAction` answers `quickfix` for the findings at the range, and `source.fixAll` for the file when
+`context.only` asks for it or for `source`, with the fixes the `go vet` passes and gorefactor's analyzers suggest. Both are worked out anew from the text as it is, and give
 document versions to a client that takes `documentChanges`. A request that a change overtakes, or whose file changed
 on disk without notice, is answered with `ContentModified`.
 
@@ -183,7 +183,8 @@ with the action, only for the kinds it asks for by name (and for the repairs of 
 | `refactor.rewrite.groupParams` | two or more selected parameters |
 
 New names (`extracted`, `value`, `constant`, `params`) are ones the package does not use yet; rename them afterwards.
-Generic functions are refused where the planners cannot write their type parameters.
+Generic functions are refused where the planners cannot write their type parameters. A refactoring that edits generated
+files is warned about as a rename is.
 
 ### Generating code
 
@@ -245,6 +246,7 @@ pkg.go.dev link on each requirement. The other features answer nothing for them.
   says of loading the module without the network: imports that no requirement provides, modules that are not
   downloaded, missing `go.sum` entries. They are worked out from the unsaved text, again after a change to the file, a
   save or a change on disk. Packages are loaded from the saved `go.mod`.
+  A module with a vendor folder that `go build` takes is checked against it, and its hover has no `go mod why`.
 - Hover gives the version, what `go mod why` says and the link; on a `use` line of a `go.work`, the module there. The
   link is to what replaces a requirement. `GOPRIVATE` modules get none.
 - "Run go mod tidy" (kind `source.tidy`), and the quick fix "Add ... to go.mod" at the `go.mod` diagnostic or at the

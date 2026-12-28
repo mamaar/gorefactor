@@ -279,7 +279,7 @@ func TestServe_FixesAreForTheTextAsItIs(t *testing.T) {
 
 	write(t, path, moved)
 
-	r = actionsAt(t, c, path, moved, "!(a")
+	r = actionsAt(t, c, path, moved, "!(a", sourceFixAll)
 	if r.Error == nil || r.Error.Code != codeContentModified {
 		t.Errorf("got %s %v, want ContentModified", r.Result, r.Error)
 	}
@@ -369,5 +369,25 @@ func TestServe_QuickFixEndsItsLinesAsTheFileDoes(t *testing.T) {
 	after := edited(t, utf16Encoding, text, got[0].Edit.Changes[uriOf(path)])
 	if strings.Count(after, "\n") != strings.Count(after, "\r\n") {
 		t.Errorf("mixed line ends:\n%q", after)
+	}
+}
+
+// An editor that asks for every action at a place gets none that edits the whole file.
+func TestServe_FixAllIsOfferedOnlyWhenAskedForByKind(t *testing.T) {
+	const text = "package a\n\nfunc F(s string) bool { return !(s != \"a\") }\n"
+
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "a.go": text})
+	path := filepath.Join(root, "a.go")
+	c := connect(t)
+	c.start(t, root)
+
+	for _, only := range [][]string{nil, {quickFix}, {"source"}, {sourceFixAll}} {
+		got := result[[]codeAction](t, actionsAt(t, c, path, text, "", only...))
+		offered := slices.ContainsFunc(got, func(a codeAction) bool { return a.Kind == sourceFixAll })
+		want := len(only) > 0 && only[0] != quickFix
+
+		if offered != want {
+			t.Errorf("only %q: fix all offered %v, want %v", only, offered, want)
+		}
 	}
 }

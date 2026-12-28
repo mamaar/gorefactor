@@ -514,7 +514,8 @@ func TestServe_RenameWithASyntaxErrorElsewhere(t *testing.T) {
 }
 
 func TestServe_RenameIsContentModifiedWhenADocumentChangesMeanwhile(t *testing.T) {
-	texts := map[string]string{"a.go": "package a\n\nfunc Old() {}\n"}
+	// The import keeps the plan busy until the server has read the change.
+	texts := map[string]string{"a.go": "package a\n\nfunc Old() {}\n", "b.go": "package a\n\nimport _ \"net/http\"\n"}
 	c, root := renaming(t, texts, false)
 	a := filepath.Join(root, "a.go")
 	open(t, c, a, texts["a.go"])
@@ -790,4 +791,25 @@ func TestServe_RenameChangesUsesInGeneratedFilesAndSaysWhich(t *testing.T) {
 			renamed(t, c.receive(t), root, texts)
 		})
 	}
+}
+
+// A watcher may tell of a write that the server has read already.
+func TestServe_RenameIsNotOvertakenByAnEventForAFileThatReadsAsBefore(t *testing.T) {
+	// The import keeps the plan busy until the server has read the event.
+	texts := map[string]string{"a.go": "package a\n\nfunc Old() {}\n", "b.go": "package a\n\nimport _ \"net/http\"\n"}
+	c, root := renaming(t, texts, false)
+	a := filepath.Join(root, "a.go")
+	open(t, c, a, texts["a.go"])
+
+	// The modules are loaded, and hold b.go.
+	result[json.RawMessage](t, c.ask(t, "textDocument/definition", cursor(t, a, texts["a.go"], "func ")))
+
+	params := cursor(t, a, texts["a.go"], "func ")
+	params["newName"] = "New"
+	c.send(t, map[string]any{"id": 99, "method": "textDocument/rename", "params": params})
+	c.send(t, map[string]any{"method": "workspace/didChangeWatchedFiles", "params": map[string]any{
+		"changes": []map[string]any{{"uri": uriOf(filepath.Join(root, "b.go")), "type": 2}},
+	}})
+
+	wantTexts(t, renamed(t, c.receive(t), root, texts), replaced(texts, "Old", "New", "a.go"))
 }

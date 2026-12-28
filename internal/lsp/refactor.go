@@ -100,9 +100,6 @@ func (s *server) refactorActions(
 		return actions, nil
 	}
 
-	// Ended by any change from here on, which snap so far holds off.
-	unchanged := s.diagnosis.current()
-
 	// Each plan gives up its snapshot, so it takes one of its own, which this one must not be in the way of.
 	snap.Release()
 
@@ -130,7 +127,7 @@ func (s *server) refactorActions(
 		}
 	}
 
-	if unchanged.Err() != nil {
+	if epochOf(ctx).Err() != nil {
 		return nil, rpcError{Code: codeContentModified, Message: "the text changed while planning"}
 	}
 
@@ -193,9 +190,6 @@ func (s *server) resolveCodeAction(ctx context.Context, snap *navigation.Snapsho
 func (s *server) refactorEdit(
 	ctx context.Context, snap *navigation.Snapshot, path string, r *refactoring,
 ) (*workspaceEdit, error) {
-	// Ended by any change from here on, which the snapshot so far holds off.
-	unchanged := s.diagnosis.current()
-
 	plan, err := r.prepare(ctx, snap)
 	if err != nil {
 		return nil, refused(err)
@@ -226,7 +220,7 @@ func (s *server) refactorEdit(
 
 	files, generated, err := s.planRefactoring(ctx, req, path, plan)
 
-	err = s.settled(unchanged, err)
+	err = s.settled(epochOf(ctx), err)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +300,7 @@ func (s *server) planRefactoring(
 
 	err = checkPlan(req.root, planned)
 	if err != nil {
-		return nil, nil, refused(err)
+		return nil, nil, planRefused(req.root, err)
 	}
 
 	files, err := editsOf(set, planned)
@@ -319,7 +313,15 @@ func (s *server) planRefactoring(
 		return nil, nil, err
 	}
 
-	return files, refactor.EditedGeneratedFiles(planned.Changes), nil
+	var generated []string
+
+	for _, f := range files {
+		if refactor.IsGeneratedSource(f.path, f.content) {
+			generated = append(generated, f.path)
+		}
+	}
+
+	return files, generated, nil
 }
 
 // planRefused is refused for a planner's error: the reason and the first place
