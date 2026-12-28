@@ -8,8 +8,9 @@ import (
 )
 
 type opened struct {
-	kind token.Token
-	ifs  bool // the brace of an if's block
+	kind    token.Token
+	ifs     bool // the brace of an if's block
+	clauses bool // the brace of a switch or select
 }
 
 // lexAt reads the tokens of content up to offset.
@@ -21,6 +22,7 @@ func lexAt(content []byte, offset int) lexed {
 		importAt int // depth of the brackets of the import declaration, or -1
 		closedIf bool
 		ifs      bool // an if or else has its block to come
+		clauses  bool // as has a switch or select
 	)
 
 	importAt = -1
@@ -72,11 +74,14 @@ func lexAt(content []byte, offset int) lexed {
 			importAt = -1
 		case token.IF:
 			ifs = true
+		case token.SWITCH, token.SELECT:
+			clauses = true
 		case token.LPAREN, token.LBRACK, token.LBRACE:
-			stack = append(stack, opened{kind: tok, ifs: tok == token.LBRACE && ifs})
+			brace := tok == token.LBRACE
+			stack = append(stack, opened{kind: tok, ifs: brace && ifs, clauses: brace && clauses})
 
-			if tok == token.LBRACE {
-				ifs = false
+			if brace {
+				ifs, clauses = false, false
 			}
 		case token.RPAREN, token.RBRACK, token.RBRACE:
 			closedIf = false
@@ -90,6 +95,7 @@ func lexAt(content []byte, offset int) lexed {
 		// Semicolons the scanner adds are not of the text.
 		if at < start && (tok != token.SEMICOLON || lit == ";") {
 			out.previous = tok
+			out.firstClause = tok == token.LBRACE && stack[len(stack)-1].clauses
 			out.closedIf = tok == token.RBRACE && closedIf && !bytes.ContainsRune(content[at:start], '\n')
 		}
 	}

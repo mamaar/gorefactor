@@ -164,6 +164,9 @@ func (q *completion) gather() error {
 	case at.closedIf:
 		q.keywords("else")
 		return nil
+	case at.firstClause:
+		q.keywords("case", "default")
+		return nil
 	}
 
 	checked, err := q.check()
@@ -184,6 +187,8 @@ type lexed struct {
 	previous token.Token
 	topLevel bool // at the start of a line outside every declaration
 	closedIf bool // after the closing brace of an if, on its line
+
+	firstClause bool // after the brace of a switch or select
 }
 
 // Documentation returns the doc comment of what is declared at p, or "".

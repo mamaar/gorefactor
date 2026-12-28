@@ -159,7 +159,7 @@ func (q *completion) parse(fset *token.FileSet) *ast.File {
 	line, _, _ := bytes.Cut(rest, []byte("\n"))
 
 	after := rest[len(line):]
-	closing := closersFor(head)
+	closing := closersFor(head, bracesOfLastLine)
 	texts := [][]byte{slices.Concat(head, rest)}
 
 	if bytes.HasSuffix(bytes.TrimSpace(line), []byte("{")) {
@@ -223,12 +223,60 @@ func (q *completion) parse(fset *token.FileSet) *ast.File {
 		}
 	}
 
-	return file
+	if file != nil && pathTo(file, marker) != nil {
+		return file
+	}
+
+	// Several unfinished lines below can take the marker's with them.
+	alone, err := parser.ParseFile(fset, q.path, blankedBelow(head, after), mode|parser.AllErrors)
+	if err != nil {
+		if alone != nil {
+			fset.RemoveFile(fset.File(alone.FileStart))
+		}
+
+		return file
+	}
+
+	if file != nil {
+		fset.RemoveFile(fset.File(file.FileStart))
+	}
+
+	return alone
 }
 
+// blankedBelow returns head and after, what follows its line, with the rest of
+// the declaration around head blank and its brackets closed.
+func blankedBelow(head, after []byte) []byte {
+	end := bytes.Index(after, []byte("\n}"))
+	closers := closersFor(head, everyBrace)
+
+	// The declaration has its own brace, if it is there.
+	if end < 0 {
+		end = len(after)
+	} else {
+		closers = closers[:max(len(closers)-1, 0)]
+	}
+
+	below := bytes.Map(func(r rune) rune {
+		if r == '\n' {
+			return r
+		}
+
+		return ' '
+	}, after[:end])
+
+	return slices.Concat(head, closers, below, after[end:])
+}
+
+// Which of the braces left open closersFor closes.
+const (
+	bracesOfLastLine = iota
+	everyBrace
+)
+
 // closersFor returns what closes the brackets that text leaves open in its last
-// declaration, braces only on its last line.
-func closersFor(text []byte) []byte {
+// declaration, with those of braces that reach asks for.
+func closersFor(text []byte, reach int) []byte {
 	var (
 		s     scanner.Scanner
 		stack []opened
@@ -270,7 +318,7 @@ func closersFor(text []byte) []byte {
 			out = append(out, ')')
 		case open.kind == token.LBRACK:
 			out = append(out, ']')
-		case ats[i] >= lastLine:
+		case reach == everyBrace || ats[i] >= lastLine:
 			out = append(out, '}')
 		default:
 			return out
