@@ -123,6 +123,34 @@ func TestServe_OrganizeImportsAddsAndRemoves(t *testing.T) {
 			text: "package a\n\nimport (\n)\n\nfunc f() { fmt.Println() }\n",
 			want: "package a\n\nimport (\n\t\"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
 		},
+		"removes the second of a line": {
+			text: "package a\n\nimport \"fmt\"; import \"os\"\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+		},
+		"removes the first of a line": {
+			text: "package a\n\nimport \"os\"; import \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport \"fmt\"\n\nfunc f() { fmt.Println() }\n",
+		},
+		"removes both of a line": {
+			text: "package a\n\nimport \"os\"; import \"fmt\" // gone\n\nfunc f() {}\n",
+			want: "package a\n\n\n\nfunc f() {}\n",
+		},
+		"removes one on the line of the package": {
+			text: "package a; import \"os\"\n\nfunc f() {}\n",
+			want: "package a\n\nfunc f() {}\n",
+		},
+		"removes one before other code": {
+			text: "package a\n\nimport \"os\"; func f() {}\n",
+			want: "package a\n\nfunc f() {}\n",
+		},
+		"removes the second of a line, not formatted": {
+			text: "package a\n\nimport \"fmt\"; import \"os\"\n\nvar  x = fmt.Sprint\n",
+			want: "package a\n\nimport \"fmt\"\n\nvar  x = fmt.Sprint\n",
+		},
+		"removes one of a line in a block": {
+			text: "package a\n\nimport (\n\t\"os\"; \"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
+			want: "package a\n\nimport (\"fmt\"\n)\n\nfunc f() { fmt.Println() }\n",
+		},
 		"removes the last one": {
 			text: "package a\n\nimport \"os\" // gone\n\nfunc f() {}\n",
 			want: "package a\n\nfunc f() {}\n",
