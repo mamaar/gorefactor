@@ -760,3 +760,28 @@ func TestServe_SemanticTokensOfBrokenCodeDoNotOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestServe_SelectionRangesHoldThePositionAskedAbout(t *testing.T) {
+	for name, text := range map[string]string{
+		"end of the file":         "package a\n\nfunc f() {}\n\n|",
+		"a broken package clause": "packag| a\n\nfunc f() {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := show(t, map[string]string{"a.go": strings.Replace(text, "|", "", 1)}, nil, nil)
+			at := utf16Encoding.position([]byte(s.texts["a.go"]), strings.Index(text, "|"))
+
+			var found []selectionRange
+
+			params := s.document("a.go")
+			params["positions"] = []position{at}
+			s.result("textDocument/selectionRange", params, &found)
+
+			for r := &found[0]; r != nil; r = r.Parent {
+				before := func(a, b position) bool { return a.Line < b.Line || a.Line == b.Line && a.Character <= b.Character }
+				if !before(r.Range.Start, at) || !before(at, r.Range.End) {
+					t.Errorf("%+v does not hold %+v", r.Range, at)
+				}
+			}
+		})
+	}
+}
