@@ -195,7 +195,7 @@ Generating and extracting refuse, naming the file, to declare what a file that t
 | Kind | Offered on | Writes |
 |---|---|---|
 | `quickfix.stubMethods` | the error "does not implement ... (missing method ...)" | the missing methods after the type's, panicking, with the receiver name the type has. For `var _ I = (*T)(nil)` too, which is how to ask for an interface by name |
-| `quickfix.declare` | an undefined name | a function or method where it is called, else a struct field or a variable, typed by what the code around asks |
+| `quickfix.declare` | an undefined name | a function or method where it is called, else a struct field or a variable, typed by what the code around asks. A variable that a loop adds to is declared before the loops |
 | `quickfix` | a package name that is not imported | its import, when it is clear which package is meant |
 | `refactor.rewrite.fillStruct` | a literal with fields left out | each missing field that the module's Go version has: the variable in scope of that name and type, else the zero value |
 | `refactor.rewrite.fillSwitch` | a `switch` without a `default`, outside its cases | a case for each constant of the type, or each type of the workspace that implements the interface |

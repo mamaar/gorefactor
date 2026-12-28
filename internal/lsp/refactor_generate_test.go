@@ -286,6 +286,34 @@ var generateCases = []generateCase{
 		want: []string{"func (s *S) Get(n int) (string, error) {"},
 	},
 	{
+		name: "declare a sum before the loops and the comment above them", kind: "quickfix.declare", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f(n int) {\n\t// Add them up.\n\t// All of them.\n\tfor range n {\n\t\tfor i := range n {\n\t\t\t|total += i\n\t\t}\n\t}\n}\n",
+		},
+		want: []string{"\tvar total int\n\t// Add them up.\n\t// All of them.\n\tfor range n {"}, broken: true,
+	},
+	{
+		name: "declare a counter before a labelled loop", kind: "quickfix.declare", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f(n int) {\nouter:\n\tfor range n {\n\t\t|count++\n\t\tbreak outer\n\t}\n\tprintln(count)\n}\n",
+		},
+		want: []string{"var count int\nouter:\n\tfor range n {"},
+	},
+	{
+		name: "declare above the comment of the statement", kind: "quickfix.declare", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f() {\n\t// Say it.\n\tprintln(|word == \"\")\n}\n",
+		},
+		want: []string{"\tvar word string\n\t// Say it.\n\tprintln("},
+	},
+	{
+		name: "declare a sum that is assigned to itself with var", kind: "quickfix.declare", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f(n int) {\n\tfor i := range n {\n\t\t|total = i + len([]int{total})\n\t}\n}\n",
+		},
+		want: []string{"\tvar total int\n\tfor i := range n {"},
+	},
+	{
 		name: "invert an if with an else, its comparisons and and", kind: "refactor.rewrite.invertIf", marked: "a.go",
 		files: map[string]string{
 			"a.go": "package a\n\nfunc f(n int, s string) int {\n\tif |n < 1 && s != \"\" {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",

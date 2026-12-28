@@ -387,7 +387,7 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 
 	// x = v declares x where it stands.
 	assign, ok := c.Parent().Node().(*ast.AssignStmt)
-	if ok && assign.Tok == token.ASSIGN && len(assign.Lhs) == 1 && assign.Lhs[0] == id && inStmtList(c.Parent()) {
+	if ok && assign.Tok == token.ASSIGN && len(assign.Lhs) == 1 && assign.Lhs[0] == id && inStmtList(c.Parent()) && !addsTo(c) {
 		at := g.offset(assign.TokPos)
 		g.changes = append(g.changes, types.Change{
 			File: ev.file.Path, Start: at, End: at + 1, OldText: "=", NewText: ":=", Description: "Declare " + id.Name,
@@ -408,7 +408,7 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 
 	declaration := "var " + id.Name + " " + text
 
-	for s := c; ; s = s.Parent() {
+	for s := before(c); ; s = s.Parent() {
 		if _, ok := s.Parent().Node().(*ast.File); ok {
 			err := refuseDeclaredInLeftOut(g.ws, ev.file, "", id.Name)
 			if err != nil {
@@ -421,7 +421,7 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 		}
 
 		if inStmtList(s) {
-			start := g.offset(s.Node().Pos())
+			start := g.commentedFrom(ev.file, g.offset(s.Node().Pos()))
 			line := bytes.LastIndexByte(ev.file.OriginalContent[:start], '\n') + 1
 			before := ev.file.OriginalContent[line:start]
 			indent := before[:len(before)-len(bytes.TrimLeft(before, " \t"))]
@@ -432,6 +432,72 @@ func (g *generator) declareName(ev *evaluator, c inspector.Cursor, id *ast.Ident
 	}
 
 	return g.plan("declaring the variable " + id.Name)
+}
+
+// addsTo reports whether the statement gives the name at c a value made of the
+// one it has.
+func addsTo(c inspector.Cursor) bool {
+	id := c.Node().(*ast.Ident)
+
+	switch p := c.Parent().Node().(type) {
+	case *ast.IncDecStmt:
+		return true
+	case *ast.AssignStmt:
+		if !slices.Contains(p.Lhs, ast.Expr(id)) || p.Tok == token.DEFINE {
+			return false
+		}
+
+		return p.Tok != token.ASSIGN || slices.ContainsFunc(p.Rhs, func(value ast.Expr) bool {
+			found := false
+
+			ast.Inspect(value, func(n ast.Node) bool {
+				other, ok := n.(*ast.Ident)
+				found = found || ok && other.Name == id.Name
+
+				return !found
+			})
+
+			return found
+		})
+	}
+
+	return false
+}
+
+// before returns what the declaration of the name at c is written before: its
+// statement, or for one that is added to, the outermost loop around it, which
+// would else start it from zero each time.
+func before(c inspector.Cursor) inspector.Cursor {
+	if !addsTo(c) {
+		return c
+	}
+
+	out := c
+	for loop := range c.Enclosing((*ast.ForStmt)(nil), (*ast.RangeStmt)(nil)) {
+		out = loop
+	}
+
+	if _, labelled := out.Parent().Node().(*ast.LabeledStmt); labelled {
+		return out.Parent()
+	}
+
+	return out
+}
+
+// commentedFrom returns where the comment above the statement at offset of file
+// starts, or offset.
+func (g *generator) commentedFrom(file *types.File, offset int) int {
+	line := g.ws.FileSet.File(file.AST.FileStart).Line
+	above := line(file.AST.FileStart+token.Pos(offset)) - 1
+
+	for _, comment := range slices.Backward(file.AST.Comments) {
+		start := g.offset(comment.Pos())
+		if _, _, alone := g.ownLine(file, start); alone && line(comment.End()) == above {
+			return start
+		}
+	}
+
+	return offset
 }
 
 // declareMember declares what sel, at c, selects: a method when it is called,
