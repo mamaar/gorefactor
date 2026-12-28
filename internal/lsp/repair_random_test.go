@@ -268,6 +268,11 @@ func stillBroken(t *testing.T, root, mirror string, resolved codeAction, rel str
 	var added []string
 
 	for _, e := range after {
+		// go list quotes the first type errors again, which change as others go.
+		if e.Kind == packages.ListError && strings.HasPrefix(e.Msg, "# ") {
+			continue
+		}
+
 		// What only the removed body imported is reported once nothing else is wrong.
 		if !known[e.Msg] && !strings.Contains(e.Msg, "imported and not used") {
 			added = append(added, e.Error())
