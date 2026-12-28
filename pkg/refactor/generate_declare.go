@@ -145,6 +145,20 @@ func resultsAsked(info *gotypes.Info, call inspector.Cursor) []gotypes.Type {
 	switch p := call.Parent().Node().(type) {
 	case *ast.ExprStmt, *ast.GoStmt, *ast.DeferStmt:
 		return nil
+	case *ast.ReturnStmt:
+		sig := signatureAround(info, call)
+		if len(p.Results) == 1 && sig != nil && sig.Results().Len() > 1 {
+			var out []gotypes.Type
+			for v := range sig.Results().Variables() {
+				out = append(out, v.Type())
+			}
+
+			return out
+		}
+	case *ast.ValueSpec:
+		if len(p.Values) == 1 && len(p.Names) > 1 {
+			return slices.Repeat([]gotypes.Type{or(known(info.TypeOf(p.Type)))}, len(p.Names))
+		}
 	case *ast.AssignStmt:
 		if len(p.Rhs) == 1 && len(p.Lhs) > 1 {
 			var out []gotypes.Type

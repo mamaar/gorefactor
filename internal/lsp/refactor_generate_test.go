@@ -258,6 +258,20 @@ var generateCases = []generateCase{
 		want: []string{"package a\n", "func Test_twice(t *testing.T) {", "got := twice(tt.n)"},
 	},
 	{
+		name: "declare a function whose results are all that is returned", kind: "quickfix.declare", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f() (int, error) {\n\treturn |load(1)\n}\n",
+		},
+		want: []string{"func load(arg int) (int, error) {"},
+	},
+	{
+		name: "declare a function whose results a var takes", kind: "quickfix.declare", marked: "a.go",
+		files: map[string]string{
+			"a.go": "package a\n\nfunc f() {\n\tvar n, err = |load()\n\t_, _ = n, err\n}\n",
+		},
+		want: []string{"func load() (any, any) {"},
+	},
+	{
 		name: "invert an if with an else, its comparisons and and", kind: "refactor.rewrite.invertIf", marked: "a.go",
 		files: map[string]string{
 			"a.go": "package a\n\nfunc f(n int, s string) int {\n\tif |n < 1 && s != \"\" {\n\t\treturn 1\n\t} else {\n\t\treturn 2\n\t}\n}\n",
