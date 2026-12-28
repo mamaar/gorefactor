@@ -40,6 +40,7 @@ func withoutTooNew(pkg *gotypes.Package, fields []*gotypes.Var) ([]*gotypes.Var,
 	}
 
 	var kept []*gotypes.Var
+
 	for i, field := range fields {
 		if !tooNew[names[i].Pos()] {
 			kept = append(kept, field)

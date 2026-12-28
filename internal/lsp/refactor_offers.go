@@ -126,15 +126,15 @@ func writtenBy(n ast.Node) []*ast.Ident {
 	return out
 }
 
-// assignedIn returns the variables that root gives another value, or takes the
-// address of.
-func assignedIn(root ast.Node) map[*ast.Object]bool {
-	out := map[*ast.Object]bool{}
+// assignedIn returns, by where they are declared, the variables that root gives
+// another value, or takes the address of.
+func assignedIn(root ast.Node) map[token.Pos]bool {
+	out := map[token.Pos]bool{}
 
 	ast.Inspect(root, func(n ast.Node) bool {
 		for _, id := range writtenBy(n) {
 			if id.Obj != nil && id.Pos() != id.Obj.Pos() {
-				out[id.Obj] = true
+				out[id.Obj.Pos()] = true
 			}
 		}
 
@@ -263,7 +263,7 @@ func (at *selected) effects(fn ast.Node, value ast.Expr) (calls, reads, creates 
 		return spec && at.file.Scope.Lookup(id.Name) == id.Obj
 	}
 	// Once for all the names of value, which may be thousands.
-	assigned := sync.OnceValue(func() map[*ast.Object]bool { return assignedIn(fn) })
+	assigned := sync.OnceValue(func() map[token.Pos]bool { return assignedIn(fn) })
 
 	ast.Inspect(value, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -310,7 +310,7 @@ func (at *selected) effects(fn ast.Node, value ast.Expr) (calls, reads, creates 
 			reads = reads || variable(n.X)
 		case *ast.Ident:
 			if variable(n) {
-				reads = reads || packageLevel(n) || assigned()[n.Obj]
+				reads = reads || packageLevel(n) || assigned()[n.Obj.Pos()]
 			}
 		}
 

@@ -2,7 +2,6 @@ package lsp
 
 import (
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -14,9 +13,10 @@ import (
 func testsPass(t *testing.T, files map[string]string, args ...string) {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), "go", append(append([]string{"test"}, args...), "./...")...)
+	args = slices.Concat([]string{"test"}, args, []string{"./..."})
+
+	cmd := exec.CommandContext(t.Context(), "go", args...)
 	cmd.Dir = writeFiles(t, files)
-	cmd.Env = append(os.Environ(), "GOFLAGS=")
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {

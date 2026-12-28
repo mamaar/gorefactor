@@ -193,14 +193,13 @@ func missingImports(
 		return true
 	})
 
+	specs := make(map[string]string)
 	if len(wanted) == 0 {
-		return nil, nil
+		return specs, nil
 	}
 
 	declared := scope.DeclaredIn(filepath.Dir(path), file.Name.Name)
 	external := strings.HasSuffix(path, "_test.go") && strings.HasSuffix(file.Name.Name, "_test")
-
-	specs := make(map[string]string)
 
 	by := provider{scope: scope, path: path, external: external}
 

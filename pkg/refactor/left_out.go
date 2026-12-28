@@ -25,7 +25,7 @@ func refuseDeclaredInLeftOut(ws *types.Workspace, file *types.File, receiver, na
 			continue
 		}
 
-		declared := false
+		var declared bool
 
 		switch receiver {
 		case "":
