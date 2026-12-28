@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path"
+	pathpkg "path"
 	"slices"
 	"strings"
 
@@ -138,7 +138,7 @@ func inScope(scope []string, pkg string) bool {
 
 	return slices.ContainsFunc(scope, func(s string) bool {
 		root, below := strings.CutSuffix(s, "/...")
-		return pkg == root || below && strings.HasPrefix(pkg, path.Clean(root)+"/")
+		return pkg == root || below && strings.HasPrefix(pkg, pathpkg.Clean(root)+"/")
 	})
 }
 

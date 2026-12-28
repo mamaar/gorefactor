@@ -40,7 +40,14 @@ type Program struct {
 	// Split it if concurrent queries ever wait on each other noticeably.
 	mu        sync.Mutex
 	graph     *siteGraph
-	summaries *summaries
+	summaries map[*ssa.Function]*summary
+	groups    []callGroup
+	depthOf   map[string]int
+	// above holds, as a bit set over owners, the callers of each function that
+	// make closures.
+	above  map[*ssa.Function][]uint64
+	owners map[*ssa.Function]int
+	paths  *pathTable
 }
 
 // Load returns the program of v, with its test files if includeTests, built
@@ -91,11 +98,13 @@ func build(ws *types.Workspace, includeTests bool) (*Program, error) {
 	}
 
 	p := &Program{
-		ssa:    sp,
-		fset:   ws.FileSet,
-		inside: make(map[string]bool),
-		ids:    make(map[*ssa.Function]string),
-		byID:   make(map[string][]*ssa.Function),
+		ssa:       sp,
+		fset:      ws.FileSet,
+		inside:    make(map[string]bool),
+		ids:       make(map[*ssa.Function]string),
+		byID:      make(map[string][]*ssa.Function),
+		paths:     newPathTable(),
+		summaries: make(map[*ssa.Function]*summary),
 	}
 	for _, pkg := range ws.Packages {
 		p.inside[pkg.ImportPath] = true

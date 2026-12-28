@@ -86,7 +86,8 @@ func (s *site) mode() Mode {
 
 // siteGraph holds the call sites of every function.
 type siteGraph struct {
-	out map[*ssa.Function][]*site
+	out     map[*ssa.Function][]*site
+	byInstr map[ssa.CallInstruction]*site
 	// callers holds, by id of the callee, the sites that may run it, wrappers
 	// seen through.
 	callers map[string][]*site
@@ -110,6 +111,7 @@ func (p *Program) sites() *siteGraph {
 
 	g := &siteGraph{
 		out:      make(map[*ssa.Function][]*site),
+		byInstr:  make(map[ssa.CallInstruction]*site),
 		callers:  make(map[string][]*site),
 		closures: make(map[*ssa.Function][]*ssa.MakeClosure),
 	}
@@ -133,6 +135,7 @@ func (p *Program) sites() *siteGraph {
 				s := r.resolve(fn, call)
 				if s != nil {
 					g.out[fn] = append(g.out[fn], s)
+					g.byInstr[call] = s
 				}
 			}
 		}
@@ -295,9 +298,11 @@ func (r resolver) dynamic(s *site, local traced) {
 		add(local.fns, Potential, BasisFlow)
 	case len(flowing) > 0:
 		s.open = true
+
 		add(flowing, Potential, BasisFlow)
 	case len(implementing) > 0:
 		s.open = true
+
 		add(implementing, Potential, BasisImplements)
 	default:
 		s.open = true
