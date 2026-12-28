@@ -372,9 +372,14 @@ func (a *analyzer) writeFirst(obj gotypes.Object) bool {
 // liveOut reports whether code outside the block can observe the value the
 // block leaves in obj: a later read that no write intervenes before, a
 // reference in a loop or closure that runs again, a closure defined
-// elsewhere, or an address taken elsewhere.
+// elsewhere, an address taken elsewhere, or any code around the function
+// literal that the block is in.
 func (a *analyzer) liveOut(obj gotypes.Object) bool {
-	region := a.repeatRegion()
+	if a.outsideLiteral(obj) {
+		return true
+	}
+
+	region := a.repeatRegion(obj)
 	var stack []ast.Node
 	found := false
 
@@ -391,7 +396,7 @@ func (a *analyzer) liveOut(obj gotypes.Object) bool {
 			return !found
 		}
 
-		inRegion := region != nil && region.Pos() <= id.Pos() && id.Pos() < region.End() && obj.Pos() < region.Pos()
+		inRegion := region != nil && region.Pos() <= id.Pos() && id.Pos() < region.End()
 		found = found || inRegion || a.inForeignClosure(stack) || takesAddress(stack)
 
 		return !found
@@ -405,14 +410,10 @@ func (a *analyzer) liveOut(obj gotypes.Object) bool {
 // block mentions it, no loop or goto can bring the block round again, and the
 // block neither takes its address nor captures it in a closure.
 func (a *analyzer) knownZero(obj gotypes.Object) bool {
-	if a.zeroDecl(obj) == nil {
+	if a.zeroDecl(obj) == nil || a.repeatRegion(obj) != nil {
 		return false
 	}
 
-	region := a.repeatRegion()
-	if region != nil && obj.Pos() < region.Pos() {
-		return false
-	}
 	var stack []ast.Node
 	ok := true
 
@@ -512,16 +513,22 @@ func (a *analyzer) droppableDecl(obj gotypes.Object) *ast.DeclStmt {
 	return nil
 }
 
+// outsideLiteral reports whether obj is declared outside the function literal
+// that the block is in.
+func (a *analyzer) outsideLiteral(obj gotypes.Object) bool {
+	return a.innerLit != nil && obj.Pos() < a.innerLit.Pos()
+}
+
 // repeatRegion returns the outermost loop or function literal around the
-// block, whose body can run again after the block did. A loop that is the
-// whole selection does not repeat it.
-func (a *analyzer) repeatRegion() ast.Node {
+// block and inside obj's scope, whose body can run again after the block did.
+// A loop that is the whole selection does not repeat it.
+func (a *analyzer) repeatRegion(obj gotypes.Object) ast.Node {
 	var region ast.Node
 
 	ast.Inspect(a.fn.Body, func(n ast.Node) bool {
 		switch n.(type) {
 		case *ast.ForStmt, *ast.RangeStmt, *ast.FuncLit:
-			if region == nil && n.Pos() <= a.blockStart && a.blockEnd <= n.End() && (n.Pos() != a.blockStart || n.End() != a.blockEnd) {
+			if region == nil && obj.Pos() < n.Pos() && n.Pos() <= a.blockStart && a.blockEnd <= n.End() && (n.Pos() != a.blockStart || n.End() != a.blockEnd) {
 				region = n
 			}
 		}

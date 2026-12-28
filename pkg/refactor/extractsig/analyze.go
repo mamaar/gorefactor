@@ -151,6 +151,8 @@ type analyzer struct {
 	innerBody *ast.BlockStmt
 	// innerSig is the signature of that innermost function.
 	innerSig *gotypes.Signature
+	// innerLit is the function literal that has innerBody, nil when fn does.
+	innerLit *ast.FuncLit
 
 	blockStart token.Pos
 	blockEnd   token.Pos
@@ -437,6 +439,7 @@ func (a *analyzer) locateInnerFunc() error {
 		if lit.Body.Pos() <= a.blockStart && a.blockEnd <= lit.Body.End() {
 			litSig, ok := a.info.TypeOf(lit).(*gotypes.Signature)
 			if ok {
+				a.innerLit = lit
 				a.innerBody = lit.Body
 				a.innerSig = litSig
 			}
@@ -1694,19 +1697,16 @@ func (a *analyzer) guardEdits() []edit {
 	return edits
 }
 
-// dedent strips the longest whitespace prefix common to all non-blank lines.
-//
-// Lines inside a raw string literal are rewritten along with everything else.
-// Detecting them would mean re-lexing the region, and a raw literal whose
-// continuation lines are indented is already unusual enough that the trade is
-// worth making explicit here rather than silently.
+// dedent strips the longest whitespace prefix common to the non-blank lines of
+// code, leaving those that continue a raw string as they are.
 func dedent(s string) string {
 	lines := strings.Split(s, "\n")
+	quoted := rawStringLines(s)
 	prefix := ""
 	havePrefix := false
 
-	for _, ln := range lines {
-		if strings.TrimSpace(ln) == "" {
+	for i, ln := range lines {
+		if quoted[i] || strings.TrimSpace(ln) == "" {
 			continue
 		}
 
@@ -1727,10 +1727,37 @@ func dedent(s string) string {
 	}
 
 	for i, ln := range lines {
-		lines[i] = strings.TrimPrefix(ln, prefix)
+		if !quoted[i] {
+			lines[i] = strings.TrimPrefix(ln, prefix)
+		}
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// rawStringLines returns the indexes of the lines of src that start inside a
+// raw string literal.
+func rawStringLines(src string) map[int]bool {
+	var sc scanner.Scanner
+
+	file := token.NewFileSet().AddFile("", -1, len(src))
+	sc.Init(file, []byte(src), nil, 0)
+
+	lines := map[int]bool{}
+
+	for {
+		pos, tok, lit := sc.Scan()
+		if tok == token.EOF {
+			return lines
+		}
+
+		if tok == token.STRING {
+			first := file.Line(pos) - 1
+			for i := range strings.Count(lit, "\n") {
+				lines[first+i+1] = true
+			}
+		}
+	}
 }
 
 func commonPrefix(a, b string) string {

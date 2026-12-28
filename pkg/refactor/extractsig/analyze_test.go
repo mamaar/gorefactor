@@ -555,7 +555,7 @@ func build(X int, key string, val int) (point, map[string]int) {
 			},
 		},
 		{
-			name: "taking the address of a local forces it into results",
+			name: "a local whose address a call gets and the caller reads goes by pointer",
 			src: `package app
 
 func fill(sink func(*int)) int {
@@ -565,8 +565,7 @@ func fill(sink func(*int)) int {
 }
 `,
 			startMark:   "sink(&n)",
-			wantParams:  []Param{{Name: "sink", Type: "func(*int)"}, {Name: "n", Type: "int"}},
-			wantResults: []Result{{Name: "n", Type: "int"}},
+			wantParams:  []Param{{Name: "sink", Type: "func(*int)"}, {Name: "n", Type: "*int", ByPointer: true}},
 		},
 		{
 			name: "an endless loop returns for the caller",

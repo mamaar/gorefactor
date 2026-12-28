@@ -120,6 +120,196 @@ func main() {
 	p.n++
 	show() // end
 }`},
+		{"a function literal writes around itself", `func main() {
+	n := 0
+	add := func() {
+		n = n + 1 // start end
+	}
+	add()
+	add()
+	println(n)
+}`},
+		{"a deferred literal writes a named result", `import "errors"
+
+func closeIt() error { return errors.New("close failed") }
+
+func f() (err error) {
+	defer func() {
+		cerr := closeIt() // start
+		if err == nil {
+			err = cerr
+		} // end
+	}()
+	return nil
+}
+
+func main() { println(f() != nil) }`},
+		{"a literal given to sync.Once writes", `import "sync"
+
+func main() {
+	var once sync.Once
+	var v int
+	once.Do(func() {
+		v = 7 // start end
+	})
+	println(v)
+}`},
+		{"a literal in a method adds to a total", `type t struct{ n int }
+
+func each(items []int, f func(int)) {
+	for _, i := range items {
+		f(i)
+	}
+}
+
+func (v t) sum() int {
+	total := 0
+	each([]int{1, 2}, func(i int) {
+		x := i * v.n // start
+		total += x   // end
+	})
+	return total
+}
+
+func main() { println(t{n: 3}.sum()) }`},
+		{"a literal empties a buffer declared in a loop", `func main() {
+	for range 2 {
+		var batch []byte
+		emit := func() {
+			if len(batch) > 0 { // start
+				println(string(batch))
+			}
+			batch = batch[:0] // end
+		}
+		batch = append(batch, 'a')
+		emit()
+		batch = append(batch, 'b')
+		emit()
+	}
+}`},
+		{"a literal that calls itself", `func main() {
+	count := 0
+	var visit func()
+	visit = func() {
+		count++ // start
+		if count < 3 {
+			visit()
+		} // end
+	}
+	visit()
+	println(count)
+}`},
+		{"a loop inside a literal", `func main() {
+	func() {
+		n := 0
+		for range 3 {
+			println(n)
+			n = n + 1 // start end
+		}
+	}()
+}`},
+		{"flag.Parse after StringVar", `import (
+	"flag"
+	"os"
+)
+
+func main() {
+	os.Args = []string{"x", "-name", "x"}
+	var name string
+	flag.StringVar(&name, "name", "", "")
+	flag.Parse() // start
+	if name == "" {
+		println("name is required")
+		os.Exit(0)
+	} // end
+	println(name)
+}`},
+		{"a flag bound to a field", `import "flag"
+
+type options struct{ addr string }
+
+func main() {
+	var o options
+	fs := flag.NewFlagSet("x", flag.ExitOnError)
+	fs.StringVar(&o.addr, "addr", ":80", "") // start end
+	fs.Parse([]string{"-addr", ":90"})
+	println(o.addr)
+}`},
+		{"a goroutine given an address", `import (
+	"sync"
+	"time"
+)
+
+func work(wg *sync.WaitGroup, a *int) {
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		*a = 3
+		wg.Done()
+	}()
+}
+
+func main() {
+	var wg sync.WaitGroup
+	a := 0
+	wg.Add(1)
+	work(&wg, &a) // start end
+	wg.Wait()
+	println(a)
+}`},
+		{"an address appended", `func main() {
+	var ps []*int
+	x := 1
+	ps = append(ps, &x) // start end
+	x = 2
+	println(*ps[0])
+}`},
+		{"an address bound", `func bind(p *int) func() int { return func() int { return *p } }
+
+func main() {
+	x := 1
+	get := bind(&x) // start end
+	x = 2
+	println(get())
+}`},
+		{"a pointer method that returns its receiver", `type t struct{ n int }
+
+func (v *t) self() *t { return v }
+
+func main() {
+	var v t
+	p := v.self() // start end
+	v.n = 2
+	println(p.n)
+}`},
+		{"an address taken in the block and kept", `func bind(p *int) func() int { return func() int { return *p } }
+
+func main() {
+	x := 1 // start
+	get := bind(&x) // end
+	x = 2
+	println(get())
+}`},
+		{"a panic after a named result is set", `func f() (n int) {
+	defer func() { recover() }()
+	n = 5 // start
+	var xs []int
+	_ = xs[n] // end
+	return n
+}
+
+func main() { println(f()) }`},
+		{"a panic after a variable a deferred function reads is set", `func main() {
+	n := 0
+	defer func() {
+		recover()
+		println(n)
+	}()
+	n = 5 // start
+	var xs []int
+	_ = xs[n] // end
+	println(n)
+}`},
+		{"a raw string", "func main() {\n\tif true {\n\t\tprintln(0) // start\n\t\ts := `a\n\t\tb\n\tc`\n\t\tprintln(s) // end\n\t}\n}"},
 		{"carriage returns", "func main() {\r\n\ta := 1\r\n\tprintln(a) // start end\r\n}"},
 	}
 
