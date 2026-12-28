@@ -51,6 +51,51 @@ func (e *DefaultEngine) Declare(ws *types.Workspace, path string, offset int) (*
 	return nil, refuseGenerating("there is no undeclared name here")
 }
 
+// CanDeclareMember reports whether Declare may accept the selector of file at
+// pos, as far as the types of its package tell. own is the import path of that
+// package, and declaredHere reports whether a type of the workspace is declared
+// at a position.
+func CanDeclareMember(
+	info *gotypes.Info, own string, file *ast.File, pos token.Pos, declaredHere func(token.Pos) bool,
+) bool {
+	var sel *ast.SelectorExpr
+
+	called := map[*ast.SelectorExpr]bool{}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if fun, ok := n.Fun.(*ast.SelectorExpr); ok {
+				called[fun] = true
+			}
+		case *ast.SelectorExpr:
+			if n.Pos() == pos && info.Selections[n] == nil || n.Sel.Pos() == pos {
+				sel = n
+			}
+		}
+
+		return true
+	})
+
+	if sel == nil {
+		return false
+	}
+
+	named := namedOf(info.TypeOf(sel.X))
+	if named == nil || gotypes.IsInterface(named) {
+		return false
+	}
+
+	obj := named.Origin().Obj()
+	if obj.Pkg() == nil || !declaredHere(obj.Pos()) || !token.IsExported(sel.Sel.Name) && obj.Pkg().Path() != own {
+		return false
+	}
+
+	_, structure := obj.Type().Underlying().(*gotypes.Struct)
+
+	return structure || called[sel]
+}
+
 // calledAt returns the call of the expression at c, if it is what is called.
 func calledAt(c inspector.Cursor) (*ast.CallExpr, inspector.Cursor) {
 	kind, _ := c.ParentEdge()

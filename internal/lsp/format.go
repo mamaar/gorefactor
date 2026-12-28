@@ -191,6 +191,13 @@ func (s *server) codeAction(ctx context.Context, snap *navigation.Snapshot, para
 
 	actions = append(actions, fixes...)
 
+	imports, err := s.importFixes(ctx, snap, path, content, p.Range, p.Context.Only)
+	if err != nil {
+		return nil, err
+	}
+
+	actions = append(actions, imports...)
+
 	requires, err := s.requireActions(path, content, p.Range, p.Context.Only)
 	if err != nil {
 		return nil, err
@@ -228,6 +235,12 @@ func organized(ctx context.Context, snap *navigation.Snapshot, path string, cont
 		return nil, err
 	}
 
+	return grouped(path, content, fixed)
+}
+
+// grouped returns fixed, the text content of the file at path with its imports
+// changed, with them grouped, and formatted if content was.
+func grouped(path string, content, fixed []byte) ([]byte, error) {
 	module, siblings, err := modulesOf(path)
 	if err != nil {
 		return nil, err

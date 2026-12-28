@@ -49,9 +49,14 @@ func (s *Snapshot) FixImports(ctx context.Context, path string) ([]byte, error) 
 
 	unused, taken := unusedImports(scope, file, used)
 
-	insertions, err := missingImports(ctx, scope, path, file, taken)
+	missing, err := missingImports(ctx, scope, path, file, taken)
 	if err != nil {
 		return nil, err
+	}
+
+	var insertions []string
+	for _, name := range slices.Sorted(maps.Keys(missing)) {
+		insertions = append(insertions, missing[name])
 	}
 
 	changes := insert(fset, path, content, file, insertions)
@@ -62,6 +67,39 @@ func (s *Snapshot) FixImports(ctx context.Context, path string) ([]byte, error) 
 	}
 
 	return refactor.NewSerializer().ApplyChangesToContent(content, changes)
+}
+
+// AddImport returns the text of the file at path with the import of the package
+// that name stands for added, and its spec. Both are empty when the file names
+// no package to import by it.
+func (s *Snapshot) AddImport(ctx context.Context, path, name string) (content []byte, spec string, err error) {
+	content, err = s.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+
+	fset := token.NewFileSet()
+
+	file, err := parser.ParseFile(fset, path, content, parser.ParseComments)
+	if err != nil {
+		return nil, "", nil //nolint:nilerr // a broken file is left as it is
+	}
+
+	scope, err := s.importScope(path)
+	if err != nil {
+		return nil, "", err
+	}
+
+	_, taken := unusedImports(scope, file, nil)
+
+	missing, err := missingImports(ctx, scope, path, file, taken)
+	if err != nil || missing[name] == "" {
+		return nil, "", err
+	}
+
+	content, err = refactor.NewSerializer().ApplyChangesToContent(content, insert(fset, path, content, file, []string{missing[name]}))
+
+	return content, missing[name], err
 }
 
 // importScope returns what the file at path can import, under the build
@@ -134,9 +172,11 @@ func unusedImports(scope *analysis.ImportScope, file *ast.File, used map[string]
 	return unused, taken
 }
 
-// missingImports returns the specs to add for the packages that file, at path,
-// names and does not import.
-func missingImports(ctx context.Context, scope *analysis.ImportScope, path string, file *ast.File, taken map[string]bool) ([]string, error) {
+// missingImports returns, by name, the specs to add for the packages that file,
+// at path, names and does not import.
+func missingImports(
+	ctx context.Context, scope *analysis.ImportScope, path string, file *ast.File, taken map[string]bool,
+) (map[string]string, error) {
 	wanted := make(map[string][]string) // what is selected from a name that nothing declares
 
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -160,7 +200,7 @@ func missingImports(ctx context.Context, scope *analysis.ImportScope, path strin
 	declared := scope.DeclaredIn(filepath.Dir(path), file.Name.Name)
 	external := strings.HasSuffix(path, "_test.go") && strings.HasSuffix(file.Name.Name, "_test")
 
-	var specs []string
+	specs := make(map[string]string)
 
 	by := provider{scope: scope, path: path, external: external}
 
@@ -188,7 +228,7 @@ func missingImports(ctx context.Context, scope *analysis.ImportScope, path strin
 			spec = name + " " + spec
 		}
 
-		specs = append(specs, spec)
+		specs[name] = spec
 	}
 
 	return specs, nil

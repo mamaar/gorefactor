@@ -2,7 +2,10 @@ package navigation
 
 import (
 	"context"
+	"go/token"
 	"go/types"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/refactor"
@@ -20,6 +23,29 @@ func (s *Snapshot) CanFill(ctx context.Context, path string, offset int) (bool, 
 	pos := src.fset.File(src.file.FileStart).Pos(offset)
 
 	return refactor.CanFill(src.info, src.pkg, src.file, pos, s.declaresTogether), nil
+}
+
+// CanDeclareMember reports whether what is selected at offset of the file at
+// path can be declared, see refactor.CanDeclareMember.
+func (s *Snapshot) CanDeclareMember(ctx context.Context, path string, offset int) (bool, error) {
+	src, done, err := s.n.source(ctx, path)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+
+	roots := s.ModuleRoots()
+	declaredHere := func(pos token.Pos) bool {
+		file := src.fset.Position(pos).Filename
+
+		return slices.ContainsFunc(roots, func(root string) bool {
+			return strings.HasPrefix(file, root+string(filepath.Separator))
+		})
+	}
+
+	pos := src.fset.File(src.file.FileStart).Pos(offset)
+
+	return refactor.CanDeclareMember(src.info, src.pkg, src.file, pos, declaredHere), nil
 }
 
 // declaresTogether reports whether one type has methods of all the names, as

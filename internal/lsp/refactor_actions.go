@@ -71,6 +71,8 @@ type selected struct {
 	// canFill reports whether the literal or switch with the brace at an offset
 	// lacks something.
 	canFill func(offset int) bool
+	// canDeclare reports whether the member selected at an offset can be declared.
+	canDeclare func(offset int) bool
 	// createsFiles says that the client creates a file when an edit asks it to.
 	createsFiles bool
 }
@@ -119,6 +121,15 @@ func (s *server) selection(
 		can, err := snap.CanFill(ctx, path, offset)
 		if err != nil {
 			s.logger.Debug("nothing to fill offered", "file", path, "err", err)
+		}
+
+		return can
+	}
+
+	at.canDeclare = func(offset int) bool {
+		can, err := snap.CanDeclareMember(ctx, path, offset)
+		if err != nil {
+			s.logger.Debug("nothing to declare offered", "file", path, "err", err)
 		}
 
 		return can

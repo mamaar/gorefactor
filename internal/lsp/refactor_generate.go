@@ -58,7 +58,13 @@ func stubMethods(at *selected) *refactoring {
 func declareName(at *selected) *refactoring {
 	return at.repair(func(d navigation.Diagnostic) (string, func(*refactor.DefaultEngine, *types.Workspace) (*types.RefactoringPlan, error)) {
 		m := lacksName.FindStringSubmatch(d.Message)
-		if m == nil || at.namesType(d.Offset) {
+		switch {
+		case m == nil || at.namesType(d.Offset):
+			return "", nil
+		// Nothing says what type a name has that is only selected from.
+		case m[1] != "" && at.selectsFrom(d.Offset):
+			return "", nil
+		case m[2] != "" && !at.canDeclare(d.Offset):
 			return "", nil
 		}
 
@@ -67,6 +73,24 @@ func declareName(at *selected) *refactoring {
 				return engine.Declare(ws, at.path, d.Offset)
 			}
 	})
+}
+
+// selectsFrom reports whether the name at offset is what something is selected
+// from.
+func (at *selected) selectsFrom(offset int) bool {
+	found := false
+
+	ast.Inspect(at.file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok {
+			x, named := sel.X.(*ast.Ident)
+			found = found || named && at.offset(x.Pos()) == offset
+		}
+
+		return !found
+	})
+
+	return found
 }
 
 // namesType reports whether what begins at offset stands where a type does,

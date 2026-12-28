@@ -467,6 +467,13 @@ func TestServe_GeneratingActionsAreOfferedOnlyWhereTheyApply(t *testing.T) {
 		{"a string that is not UTF-8", quote, "var _ = |\"\\xff\"\n", false},
 		{"an import", quote, "import |\"fmt\"\n\nvar _ fmt.Stringer\n", false},
 		{"an undefined type", decl, "var _ |Missing\n", false},
+		{"a package that is not imported", decl, "var _ = |fmt.Sprint()\n", false},
+		{"a name that is only selected from", decl, "var _ = |thing.Field\n", false},
+		{"a method of int", decl, "func f(n int) { n.|Close() }\n", false},
+		{"a method of an interface", decl, "type I interface{}\n\nfunc f(i I) { i.|Close() }\n", false},
+		{"a method of a type outside the workspace", decl, "import \"strings\"\n\nfunc f(b strings.Builder) { b.|Close() }\n", false},
+		{"a field of a type that is no struct", decl, "type N int\n\nfunc f(n N) int { return n.|size }\n", false},
+		{"a method of a type that is no struct", decl, "type N int\n\nfunc f(n N) { n.|Close() }\n", true},
 	}
 
 	for _, tc := range table {
@@ -546,4 +553,21 @@ func TestServe_RepairsReachAClientThatCannotResolve(t *testing.T) {
 	if !strings.Contains(got, "func g() {") {
 		t.Errorf("got %q", got)
 	}
+}
+
+func TestServe_ImportsThePackageOfAnUndefinedName(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nimport \"os\"\n\nvar _ = os.Args\n\nfunc f() { |fmt.Println() }\n")
+	files := map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text}
+	root := writeFiles(t, files)
+	c := generateClient(t, root)
+
+	actions := result[[]codeAction](t, c.ask(t, "textDocument/codeAction", map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(filepath.Join(root, "a.go"))}, "range": within,
+		"context": map[string]any{"diagnostics": []any{}, "only": []string{"quickfix"}},
+	}))
+	if got := titles(actions); !slices.Equal(got, []string{`quickfix: Import "fmt"`}) {
+		t.Fatalf("offered %v", got)
+	}
+
+	compiles(t, editedFiles(t, actions[0], root, files))
 }
