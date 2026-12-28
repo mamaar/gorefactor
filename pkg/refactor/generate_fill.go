@@ -36,6 +36,15 @@ func (e *DefaultEngine) FillStruct(ws *types.Workspace, path string, offset int)
 		return nil, refuseGenerating("%s", why)
 	}
 
+	fields, err = withoutTooNew(ev.typesPkg, fields)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(fields) == 0 {
+		return nil, refuseGenerating("the fields without a value need a later version of Go than the module is at")
+	}
+
 	imports := g.importsOf(ev.pkg, ev.file)
 	scope := ev.typesPkg.Scope().Innermost(lit.Lbrace)
 

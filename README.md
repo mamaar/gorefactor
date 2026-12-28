@@ -197,7 +197,7 @@ Generating and extracting refuse, naming the file, to declare what a file that t
 | `quickfix.stubMethods` | the error "does not implement ... (missing method ...)" | the missing methods after the type's, panicking, with the receiver name the type has. For `var _ I = (*T)(nil)` too, which is how to ask for an interface by name |
 | `quickfix.declare` | an undefined name | a function or method where it is called, else a struct field or a variable, typed by what the code around asks |
 | `quickfix` | a package name that is not imported | its import, when it is clear which package is meant |
-| `refactor.rewrite.fillStruct` | a literal with fields left out | each missing field: the variable in scope of that name and type, else the zero value |
+| `refactor.rewrite.fillStruct` | a literal with fields left out | each missing field that the module's Go version has: the variable in scope of that name and type, else the zero value |
 | `refactor.rewrite.fillSwitch` | a `switch` without a `default`, outside its cases | a case for each constant of the type, or each type of the workspace that implements the interface |
 | `refactor.rewrite.addTags`, `.removeTags` | a struct's name (all fields) or selected fields | `json` tags in snake case; or no tags |
 | `refactor.rewrite.invertIf` | an `if` with an `else` block, not `else if`, outside its condition | the negated condition, with `==` and `!=` turned around, and with `<` and the other ordering operators turned around for integers and strings only, as NaN is unordered; `&&` and `||` by De Morgan, the order of evaluation kept. The blocks swap. Refused where a comment lies in the condition |

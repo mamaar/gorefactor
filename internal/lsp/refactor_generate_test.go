@@ -617,3 +617,20 @@ func TestServe_AddingTagsNeverGivesTwoFieldsOneName(t *testing.T) {
 		})
 	}
 }
+
+func TestServe_FillingLeavesOutFieldsNewerThanTheModule(t *testing.T) {
+	text, within := markedSelection(t, "package a\n\nimport \"net/http\"\n\nvar _ = http.Server{|}\n")
+	files := map[string]string{"go.mod": "module example.com/a\n\ngo 1.23\n", "a.go": text}
+	root := writeFiles(t, files)
+	c := generateClient(t, root)
+
+	actions := refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, "refactor.rewrite.fillStruct")
+	if len(actions) != 1 {
+		t.Fatalf("offered %v", titles(actions))
+	}
+
+	got := editedFiles(t, result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0])), root, files)["a.go"]
+	if !strings.Contains(got, "Addr:") || strings.Contains(got, "HTTP2:") || strings.Contains(got, "Protocols:") {
+		t.Errorf("filled:\n%s", got)
+	}
+}
