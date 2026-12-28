@@ -687,8 +687,12 @@ func (s *server) changed(paths []string) error {
 		return nil
 	}
 
-	s.diagnosis.change(s.ctx, paths...)
-	defer s.diagnosis.change(s.ctx, paths...)
+	// A watcher may tell of a write that was read already, which overtakes nothing.
+	if altered := s.nav.Altered(paths); len(altered) > 0 {
+		s.diagnosis.change(s.ctx, altered...)
+		defer s.diagnosis.change(s.ctx, altered...)
+	}
+
 	defer s.moduleDocs.recheck(s.ctx)
 
 	s.refactorer.changed(paths...)
