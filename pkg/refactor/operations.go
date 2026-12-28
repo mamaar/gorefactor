@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -947,11 +946,9 @@ type RenameSymbolOperation struct {
 // validateTargets checks that the new name is valid and free for each symbol.
 func (op *RenameSymbolOperation) validateTargets(ws *types.Workspace, targetSymbols []*types.Symbol) error {
 	// Check that new name is valid Go identifier
-	if !isValidGoIdentifier(op.Request.NewName) {
-		return &types.RefactorError{
-			Type:    types.InvalidOperation,
-			Message: fmt.Sprintf("invalid Go identifier: %s", op.Request.NewName),
-		}
+	err := CheckNewName(op.Request.NewName)
+	if err != nil {
+		return err
 	}
 
 	// Check for name conflicts
@@ -1811,24 +1808,26 @@ func findPackageForFile(ws *types.Workspace, filePath string) *types.Package {
 }
 
 func isValidGoIdentifier(name string) bool {
-	if len(name) == 0 {
-		return false
+	return CheckNewName(name) == nil
+}
+
+// CheckNewName refuses what a declaration cannot be renamed to: what is no
+// identifier, keywords included, and _, which nothing can refer to.
+func CheckNewName(name string) error {
+	var reason string
+
+	switch {
+	case token.IsKeyword(name):
+		reason = "%q is a keyword, not an identifier"
+	case name == "_":
+		reason = "%q is not an identifier that can be referred to"
+	case !token.IsIdentifier(name):
+		reason = "%q is not an identifier"
+	default:
+		return nil
 	}
 
-	// First character must be letter or underscore
-	first := rune(name[0])
-	if !unicode.IsLetter(first) && first != '_' {
-		return false
-	}
-
-	// Remaining characters must be letters, digits, or underscores
-	for _, r := range name[1:] {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
-			return false
-		}
-	}
-
-	return true
+	return &types.RefactorError{Type: types.InvalidOperation, Message: fmt.Sprintf(reason, name)}
 }
 
 func lastPathComponent(path string) string {
@@ -2159,6 +2158,10 @@ func copyWithEdits(content []byte, start, end int, edits []textEdit) string {
 
 // packagePathToImportPath converts an absolute package path to a Go import path
 func packagePathToImportPath(ws *types.Workspace, packagePath string) string {
+	if ws.Modules != nil {
+		return analysis.ComputeImportPath(ws, packagePath)
+	}
+
 	// If we have module information, create module-relative import path
 	if ws.Module != nil && ws.Module.Path != "" {
 		// Remove the workspace root prefix to get relative path
@@ -2286,11 +2289,9 @@ func (op *RenameMethodOperation) target(ws *types.Workspace) (typeSymbol, method
 // validateNames checks that the new method name is valid and free on the type.
 func (op *RenameMethodOperation) validateNames(ws *types.Workspace, typeSymbol *types.Symbol) error {
 	// Check that new method name is valid
-	if !isValidGoIdentifier(op.Request.NewMethodName) {
-		return &types.RefactorError{
-			Type:    types.InvalidOperation,
-			Message: fmt.Sprintf("invalid Go identifier: %s", op.Request.NewMethodName),
-		}
+	err := CheckNewName(op.Request.NewMethodName)
+	if err != nil {
+		return err
 	}
 
 	// Check for name conflicts

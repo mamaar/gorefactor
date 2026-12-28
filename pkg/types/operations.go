@@ -91,6 +91,10 @@ type RenameFieldRequest struct {
 	FieldName    string // Current field name
 	NewFieldName string // New field name
 	PackagePath  string // Path to the package containing the type ("" means search the workspace)
+	// File and Offset are where the field is declared, for one of a struct
+	// type that no package declares; TypeName is then empty.
+	File   string
+	Offset int
 }
 
 // ThreadContextRequest represents threading context.Context transitively

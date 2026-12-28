@@ -13,6 +13,7 @@ type renameFieldPlanner struct {
 	viewIndexes
 	engine *DefaultEngine
 	req    types.RenameFieldRequest
+	links  map[*types.Workspace]*analysis.FieldLinks
 }
 
 func (p *renameFieldPlanner) planIn(v *analysis.View, linked types.SymbolKeySet) (configResult, error) {
@@ -27,26 +28,51 @@ func (p *renameFieldPlanner) planWorkspace(ws *types.Workspace, idx *analysis.Re
 	return planMemberRenames(ws, idx, p, linked)
 }
 
-func (p *renameFieldPlanner) requestedOp(idx *analysis.ReferenceIndex) memberRename {
-	return p.operation(p.req, idx)
+func (p *renameFieldPlanner) requestedOp(*analysis.ReferenceIndex) memberRename {
+	return p.operation(p.req)
 }
 
 // linkedOp returns the operation renaming the field key names, or nil when
 // key is not a field of the requested name or ws has no such package.
-func (p *renameFieldPlanner) linkedOp(ws *types.Workspace, idx *analysis.ReferenceIndex, key types.SymbolKey) memberRename {
-	pkg := resolveSymbolPackage(ws, &types.Symbol{Package: key.PkgPath})
-	if pkg == nil || key.Recv == "" || key.Name != p.req.FieldName {
+func (p *renameFieldPlanner) linkedOp(ws *types.Workspace, _ *analysis.ReferenceIndex, key types.SymbolKey) memberRename {
+	if key.Name != p.req.FieldName {
 		return nil
 	}
 
 	req := p.req
+
+	file, offset, atPlace := placeOf(key)
+	if atPlace {
+		req.TypeName, req.PackagePath, req.File, req.Offset = "", "", file, offset
+
+		return p.operation(req)
+	}
+
+	pkg := resolveSymbolPackage(ws, &types.Symbol{Package: key.PkgPath})
+	if pkg == nil || key.Recv == "" {
+		return nil
+	}
+
 	req.TypeName, req.PackagePath = key.Recv, pkg.Path
 
-	return p.operation(req, idx)
+	return p.operation(req)
 }
 
-func (p *renameFieldPlanner) operation(req types.RenameFieldRequest, idx *analysis.ReferenceIndex) *RenameFieldOperation {
-	op := &RenameFieldOperation{Request: req, CachedIndex: idx}
+// linksOf returns the field links of ws, read once.
+func (p *renameFieldPlanner) linksOf(ws *types.Workspace) *analysis.FieldLinks {
+	if p.links == nil {
+		p.links = make(map[*types.Workspace]*analysis.FieldLinks)
+	}
+
+	if p.links[ws] == nil {
+		p.links[ws] = analysis.LinkFields(ws)
+	}
+
+	return p.links[ws]
+}
+
+func (p *renameFieldPlanner) operation(req types.RenameFieldRequest) *RenameFieldOperation {
+	op := &RenameFieldOperation{Request: req, links: p.linksOf}
 	if p.engine.config != nil {
 		op.AllowBreaking = p.engine.config.AllowBreaking
 	}
@@ -54,22 +80,19 @@ func (p *renameFieldPlanner) operation(req types.RenameFieldRequest, idx *analys
 	return op
 }
 
-// validateIn validates the rename and returns the key of the field it renames.
+// validateIn validates the rename and returns the keys of the fields it renames.
 func (op *RenameFieldOperation) validateIn(ws *types.Workspace) (types.SymbolKeySet, error) {
 	err := op.Validate(ws)
 	if err != nil {
 		return nil, err
 	}
 
-	pkg, err := op.findOwningPackage(ws)
+	linked, err := op.linkedFields(ws)
 	if err != nil {
 		return nil, err
 	}
 
-	keys := make(types.SymbolKeySet)
-	addSymbolKey(keys, op.fieldSymbol(pkg))
-
-	return keys, nil
+	return sharedFieldKeys(ws, linked), nil
 }
 
 // refuseIn refuses the rename when an identifier named like the field is left
@@ -88,8 +111,8 @@ func refuseUnresolvedMembers(v *analysis.View, renamed types.SymbolKeySet, kind,
 
 	for _, m := range unresolvedMentions(v, map[string]bool{name: true}) {
 		for key := range renamed {
-			sym := symbolForKey(v.Workspace, key)
-			if sym == nil || !mayUse(reach, filepath.Dir(m.File), m.file.AST, key, filepath.Dir(sym.File)) {
+			key, declDir, ok := memberHome(v.Workspace, key)
+			if !ok || !mayUse(reach, filepath.Dir(m.File), m.file.AST, key, declDir) {
 				continue
 			}
 
@@ -110,4 +133,23 @@ func refuseUnresolvedMembers(v *analysis.View, renamed types.SymbolKeySet, kind,
 		Message: fmt.Sprintf("cannot rename %s %s.%s: %d use(s) could not be resolved because their files have type errors, so renaming could leave them uncompilable; fix the errors and re-run:%s",
 			kind, typeName, name, len(blockers), blockerNotes(blockers)),
 	}
+}
+
+// memberHome returns the folder that declares the member key names, and key
+// with the import path there.
+func memberHome(ws *types.Workspace, key types.SymbolKey) (types.SymbolKey, string, bool) {
+	file, _, atPlace := placeOf(key)
+	if atPlace {
+		dir := filepath.Dir(file)
+		key.PkgPath = analysis.ComputeImportPath(ws, dir)
+
+		return key, dir, true
+	}
+
+	sym := symbolForKey(ws, key)
+	if sym == nil {
+		return key, "", false
+	}
+
+	return key, filepath.Dir(sym.File), true
 }

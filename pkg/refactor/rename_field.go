@@ -1,9 +1,13 @@
 package refactor
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
+	"go/token"
 	gotypes "go/types"
+	"path/filepath"
+	"slices"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -16,14 +20,16 @@ import (
 // would rewrite unrelated identically-named identifiers across the workspace),
 // and propagates FindMemberReferences' fail-closed error unchanged.
 type RenameFieldOperation struct {
-	Request     types.RenameFieldRequest
-	CachedIndex *analysis.ReferenceIndex // optional pre-built index
+	Request types.RenameFieldRequest
 
 	// AllowBreaking permits an export-status flip (exported <-> unexported) even
 	// when the field has references from a different package. Populated by the
 	// engine from EngineConfig.AllowBreaking; the operation cannot reach
 	// EngineConfig through the Operation interface, so the engine sets it.
 	AllowBreaking bool
+
+	links  func(*types.Workspace) *analysis.FieldLinks // analysis.LinkFields when nil
+	linked []*gotypes.Var                              // memoized by linkedFields
 }
 
 // resolverAndIndex returns a resolver for ws and cached, or a freshly built
@@ -164,11 +170,9 @@ func (op *RenameFieldOperation) Validate(ws *types.Workspace) error {
 	req := op.Request
 
 	// New name must be a valid identifier and actually different.
-	if !isValidGoIdentifier(req.NewFieldName) {
-		return &types.RefactorError{
-			Type:    types.InvalidOperation,
-			Message: fmt.Sprintf("invalid Go identifier: %s", req.NewFieldName),
-		}
+	err := CheckNewName(req.NewFieldName)
+	if err != nil {
+		return err
 	}
 
 	if req.FieldName == req.NewFieldName {
@@ -177,6 +181,17 @@ func (op *RenameFieldOperation) Validate(ws *types.Workspace) error {
 			Message: "new field name cannot be the same as the current name",
 		}
 	}
+
+	if req.TypeName == "" {
+		return nil // the field is named by its place
+	}
+
+	return op.validateNamed(ws)
+}
+
+// validateNamed checks a rename of a field of a package-level struct type.
+func (op *RenameFieldOperation) validateNamed(ws *types.Workspace) error {
+	req := op.Request
 
 	pkg, err := op.findOwningPackage(ws)
 	if err != nil {
@@ -309,81 +324,59 @@ func (op *RenameFieldOperation) checkPromotedCollision(pkg *types.Package, req t
 func (op *RenameFieldOperation) Execute(ws *types.Workspace) (*types.RefactoringPlan, error) {
 	req := op.Request
 
-	pkg, err := op.findOwningPackage(ws)
+	linked, err := op.linkedFields(ws)
 	if err != nil {
 		return nil, err
 	}
 
-	fieldSym := op.fieldSymbol(pkg)
-	if fieldSym == nil {
-		return nil, &types.RefactorError{
-			Type:    types.SymbolNotFound,
-			Message: fmt.Sprintf("field %s not found on type %s", req.FieldName, req.TypeName),
-		}
+	declared := make(map[token.Pos]*gotypes.Var, len(linked))
+	for _, f := range linked {
+		declared[f.Pos()] = f
 	}
 
-	resolver, idx := resolverAndIndex(ws, op.CachedIndex)
-
-	// Object-identity reference discovery. Fail closed on any error — never
-	// degrade to a name match, which would corrupt unrelated identifiers.
-	refs, err := resolver.FindMemberReferences(fieldSym, idx)
-	if err != nil {
-		return nil, err
-	}
+	var changes []types.Change
 
 	// Export-status flip guard. Flipping exported<->unexported while the field is
 	// referenced from another package breaks compilation. The engine populates
 	// AllowBreaking from EngineConfig.
-	if isExportedIdent(req.FieldName) != isExportedIdent(req.NewFieldName) && !op.AllowBreaking {
-		ownFiles := make(map[string]bool)
-		for _, f := range pkg.Files {
-			ownFiles[f.Path] = true
-		}
+	flips := isExportedIdent(req.FieldName) != isExportedIdent(req.NewFieldName) && !op.AllowBreaking
 
-		for _, f := range pkg.TestFiles {
-			ownFiles[f.Path] = true
-		}
+	for id, field := range fieldIdents(ws, declared) {
+		at := ws.FileSet.Position(id.Pos())
 
-		for _, ref := range refs {
-			if ownFiles[ref.File] {
-				continue
-			}
-
+		if flips && filepath.Dir(at.Filename) != filepath.Dir(ws.FileSet.Position(field.Pos()).Filename) {
 			return nil, &types.RefactorError{
 				Type: types.VisibilityViolation,
 				Message: fmt.Sprintf(
-					"changing export status of field %s.%s to %s would break references in package other than %s; re-run with AllowBreaking to proceed",
-					req.TypeName, req.FieldName, req.NewFieldName, pkg.Path),
-				File: ref.File,
-				Line: ref.Line,
+					"changing export status of field %s to %s would break references in other packages; re-run with AllowBreaking to proceed",
+					op.label(), req.NewFieldName),
+				File: at.Filename,
+				Line: at.Line,
 			}
 		}
-	}
 
-	var changes []types.Change
-	var affectedFiles []string
-	addFile := func(path string) {
-		if !contains(affectedFiles, path) {
-			affectedFiles = append(affectedFiles, path)
-		}
-	}
-
-	// Definition change (shared helper; no duplicated offset logic).
-	defChange := definitionRenameChange(ws.FileSet, fieldSym, req.NewFieldName)
-	changes = append(changes, defChange)
-	addFile(defChange.File)
-
-	// Reference changes built directly from the already-resolved byte offset.
-	for _, ref := range refs {
 		changes = append(changes, types.Change{
-			File:        ref.File,
-			Start:       ref.Offset,
-			End:         ref.Offset + len(req.FieldName),
+			File:        at.Filename,
+			Start:       at.Offset,
+			End:         at.Offset + len(req.FieldName),
 			OldText:     req.FieldName,
 			NewText:     req.NewFieldName,
-			Description: fmt.Sprintf("Rename reference to field %s.%s", req.TypeName, req.FieldName),
+			Description: "Rename field " + op.label(),
 		})
-		addFile(ref.File)
+	}
+
+	slices.SortFunc(changes, func(a, b types.Change) int {
+		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Start, b.Start))
+	})
+	// A file of a package and of its test build is met twice.
+	changes = slices.CompactFunc(changes, func(a, b types.Change) bool { return a.File == b.File && a.Start == b.Start })
+
+	var affectedFiles []string
+
+	for _, c := range changes {
+		if !slices.Contains(affectedFiles, c.File) {
+			affectedFiles = append(affectedFiles, c.File)
+		}
 	}
 
 	return &types.RefactoringPlan{

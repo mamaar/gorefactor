@@ -86,6 +86,12 @@ func (r *ImportReach) build() {
 			r.modules = append(r.modules, ws.Module.Path)
 		}
 
+		for _, module := range ws.Modules {
+			if module != "" {
+				r.modules = append(r.modules, module)
+			}
+		}
+
 		if v.Parser == nil {
 			continue // its packages count as unknown
 		}

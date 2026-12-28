@@ -91,10 +91,16 @@ func declarationsByKind(t *testing.T, root string, files map[string]string) map[
 			}
 		}
 
+		named := map[ast.Expr]bool{}
+
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.StructType:
-				fields("field", n.Fields)
+				if named[n] {
+					fields("field", n.Fields)
+				} else {
+					fields("unnamed field", n.Fields)
+				}
 			case *ast.InterfaceType:
 				fields("method", n.Methods)
 			case *ast.FuncType:
@@ -102,6 +108,8 @@ func declarationsByKind(t *testing.T, root string, files map[string]string) map[
 				fields("parameter", n.Params)
 				fields("result", n.Results)
 			case *ast.TypeSpec:
+				named[n.Type] = true
+
 				fields("type parameter", n.TypeParams)
 			case *ast.LabeledStmt:
 				add("label", n.Label.Pos(), n.Label.Name)
@@ -325,7 +333,7 @@ func TestCompareRenameWithGopls(t *testing.T) {
 		p.open(files)
 	}
 
-	var same, comments, receivers, unnamed int
+	var same, comments, receivers int
 
 	for i, p := range places {
 		// Every other one from a use of the name.
@@ -347,9 +355,6 @@ func TestCompareRenameWithGopls(t *testing.T) {
 		t.Logf("%s %s %s: %d files, %v", kinds[i], p.name, p.identifier, len(ourTexts), took)
 
 		switch {
-		// The planners rename no field of a struct type that has no name.
-		case theirRefusal == "" && strings.HasSuffix(ourRefusal, "only fields of package-level struct types are supported"):
-			unnamed++
 		case ourRefusal != "" || theirRefusal != "":
 			if ourRefusal != "" && theirRefusal != "" {
 				t.Logf("  both refuse\n  ours:  %s\n  gopls: %s", ourRefusal, theirRefusal)
@@ -384,8 +389,8 @@ func TestCompareRenameWithGopls(t *testing.T) {
 	}
 
 	t.Logf("%d renames: %d alike, %d alike but for comments, which gopls rewrites too, %d receivers, "+
-		"of which gopls renames those of the type's other methods too, %d fields of unnamed structs, which only gopls renames",
-		len(places), same, comments, receivers, unnamed)
+		"of which gopls renames those of the type's other methods too",
+		len(places), same, comments, receivers)
 }
 
 // partOf reports whether every line ours changes, theirs changes the same way.

@@ -5,30 +5,48 @@ import (
 	"go/token"
 	gotypes "go/types"
 	"path/filepath"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
-// checkShadowedAtReferences refuses a rename when, at a same-package reference,
-// newName resolves to a declaration below package scope that the rename would
-// capture the reference with.
+// checkShadowedAtReferences refuses a rename when, at an unqualified
+// reference, newName resolves to a declaration below package scope that the
+// rename would capture the reference with, and when a package that dot-imports
+// the symbol's already declares newName.
 func checkShadowedAtReferences(ws *types.Workspace, symbol *types.Symbol, refs []*types.Reference, newName string) error {
 	pkg := findPackageForFile(ws, symbol.File)
 	if pkg == nil || pkg.TypesPkg == nil {
 		return nil
 	}
 
-	for _, ref := range refs {
-		if findPackageForFile(ws, ref.File) != pkg {
+	for _, other := range ws.Packages {
+		if other.TypesPkg == nil || !dotImports(other, pkg.ImportPath) {
 			continue
 		}
 
-		scope := pkg.TypesPkg.Scope().Innermost(ref.Position)
+		obj := other.TypesPkg.Scope().Lookup(newName)
+		if obj != nil {
+			return &types.RefactorError{
+				Type: types.NameConflict,
+				Message: fmt.Sprintf("cannot rename %s to %s: a package that dot-imports it declares %s (%s)",
+					symbol.Name, newName, newName, relPos(ws, obj.Pos())),
+			}
+		}
+	}
+
+	for _, ref := range refs {
+		in := findPackageForFile(ws, ref.File)
+		if in == nil || in.TypesPkg == nil || in != pkg && !dotImports(in, pkg.ImportPath) {
+			continue
+		}
+
+		scope := in.TypesPkg.Scope().Innermost(ref.Position)
 		if scope == nil {
 			continue
 		}
 
-		obj := hiding(scope, ref.Position, newName, pkg.TypesPkg.Scope())
+		obj := hiding(scope, ref.Position, newName, in.TypesPkg.Scope())
 		if obj == nil {
 			continue
 		}
@@ -49,6 +67,25 @@ func checkShadowedAtReferences(ws *types.Workspace, symbol *types.Symbol, refs [
 	}
 
 	return nil
+}
+
+// dotImports reports whether a file of pkg dot-imports importPath.
+func dotImports(pkg *types.Package, importPath string) bool {
+	for _, group := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
+		for _, file := range group {
+			if file.AST == nil {
+				continue
+			}
+
+			for _, spec := range file.AST.Imports {
+				if spec.Name != nil && spec.Name.Name == "." && strings.Trim(spec.Path.Value, "`\"") == importPath {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
 }
 
 // hiding returns what name refers to at pos, looked up from scope, when that is

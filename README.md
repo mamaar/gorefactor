@@ -82,18 +82,23 @@ configuration, or that of the file asked from if the host's leaves it out.
 
 ### Rename
 
-`textDocument/rename` and `prepareRename` rename local names, package-level names, methods, fields of package-level
-struct types, and packages at their package clause. Edits are for the text of open documents, saved or not, and name
+`textDocument/rename` and `prepareRename` rename local names, package-level names, methods, fields of any struct
+type, and packages at their package clause. A rename covers every module of the workspace that uses the name, in one
+answer: the modules of a `go.work`, opened or not, and those a `replace` directive joins. Other modules are left alone.
+Edits are for the text of open documents, saved or not, and name
 their versions for a client that takes `documentChanges`. The server writes no file, and answers `ContentModified` when
 anything changes while it plans.
 
-- They are planned as the MCP rename tools plan them, on a second workspace that the first rename loads, which on this
-  repository takes about 1 s and 800 MB of memory; later ones take under 1 s.
+- They are planned as the MCP rename tools plan them, on a second workspace that the first rename of the modules
+  loads, which on this repository takes about 1 s and 800 MB of memory; later ones take under 1 s.
+- Struct types that are identical are one type to Go: where values pass between two of them (assigned, passed,
+  returned, converted, compared, or put in an interface and asserted back), the field is renamed in both. It is refused
+  when one of them is outside the workspace.
 - Refused: builtins, `init`, a command's `main`, what the standard library and dependencies declare, generated files,
-  names that would be shadowed or captured, unexporting a name another package uses, and fields of struct types that
-  have no name or are declared in a function.
-- A rename that would leave a use as it is is refused: a use in another workspace folder or module than the declaring
-  one and those nested in it, in a test file that does not type-check, or one a file with a syntax error may hold.
+  keywords and `_` as a new name, names that would be taken, shadowed or captured, unexporting a name another package
+  uses, and methods that an unnamed or outside interface may need.
+- A rename that would leave a use as it is is refused: one in a test file that does not type-check, or one a file with a
+  syntax error may hold. So is one when a module that may use the name cannot be loaded.
 - Renaming a package changes its package clauses and the qualified uses, but not the directory or the import paths.
   Comments are not changed, and renaming a receiver changes that method only.
 
@@ -229,7 +234,7 @@ If `gorefactor-lint` prints `analysis skipped due to errors in package` for the 
 | `move_packages` | Move multiple packages at once, planned as one move: packages that import each other and files that import several of them see every new path and name. A mapping that shares a source or target with another is refused, and so is a target that already holds Go files. Non-Go files move with each package as for `move_package` (embed assets, `testdata`, scripts, with their file modes; files of a nested package or module stay). Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |
 | `rename_symbol` | Rename a symbol across the workspace; a method, dotted or bare, is renamed the way `rename_method` renames it. With `file` and `line` (and `column` when the line has two of the name) it renames a local variable, constant or type, a parameter, result, receiver, type parameter, label or import name, refusing a new name that would be shadowed or would capture another use |
 | `rename_method` | Rename a method on a type, refused when the method satisfies an interface declared outside the workspace (e.g. `fmt.Stringer`) or is a standard method (`String() string`, `MarshalJSON() ([]byte, error)` and the other signatures `go vet` checks), or would become one under the new name (`Name() string` renamed to `String`) |
-| `rename_field` | Rename a struct field and update all references, including selector expressions, keyed composite literals, and promoted access through embedding |
+| `rename_field` | Rename a struct field and update all references, including selector expressions, keyed composite literals, and promoted access through embedding. Where values pass between identical struct types, the field is renamed in all of them |
 | `rename_package` | Rename a package. Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |
 | `extract_function` | Extract a code block into a new function |
 | `extract_method` | Extract a code block into a new method |

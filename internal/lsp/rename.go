@@ -36,16 +36,22 @@ type refactorer struct {
 
 	mu      sync.Mutex // held while planning
 	overlay analysis.Overlay
-	engines map[string]*refactor.DefaultEngine // by the root they loaded
+	engines map[string]*planning // by the module folders they loaded
 
 	diskMu sync.Mutex
 	disk   map[string]bool // paths changed on disk that the engines lack
 }
 
+// planning is an engine and the module folders it loaded.
+type planning struct {
+	dirs   []string
+	engine *refactor.DefaultEngine
+}
+
 func newRefactorer(logger *slog.Logger) *refactorer {
 	return &refactorer{
 		logger: logger, overlay: make(analysis.Overlay),
-		engines: make(map[string]*refactor.DefaultEngine), disk: make(map[string]bool),
+		engines: make(map[string]*planning), disk: make(map[string]bool),
 	}
 }
 
@@ -85,48 +91,64 @@ func (r *refactorer) sync(open analysis.Overlay) {
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 
-	for root, engine := range r.engines {
-		set := engine.WorkspaceSet()
+	for key, p := range r.engines {
+		set := p.engine.WorkspaceSet()
 
 		var events []watch.ChangeEvent
 
 		for _, path := range paths {
-			below := strings.HasPrefix(path, root+string(filepath.Separator))
+			loaded := p.holds(path)
 
 			switch {
 			// A module file or a folder, or a package the set does not follow.
-			case !strings.HasSuffix(path, ".go"), !below && set.DependsOn(filepath.Dir(path), ""):
-				delete(r.engines, root)
-			case below:
+			case !strings.HasSuffix(path, ".go"), !loaded && set.DependsOn(filepath.Dir(path), ""):
+				delete(r.engines, key)
+			case loaded:
 				events = append(events, watch.ChangeEvent{Path: path, Op: fsnotify.Write})
 			}
 		}
 
-		if r.engines[root] != nil && len(events) > 0 {
+		if r.engines[key] != nil && len(events) > 0 {
 			watch.NewUpdater(set, r.logger).HandleChanges(events)
 		}
 	}
 }
 
-// engine returns the engine of the workspace at root, loading it on first use.
-func (r *refactorer) engine(root string, loading func() func()) (*refactor.DefaultEngine, error) {
-	engine := r.engines[root]
-	if engine != nil {
-		return engine, nil
+// holds reports whether path is a file of the modules p loaded.
+func (p *planning) holds(path string) bool {
+	root := rootOf(p.dirs, path)
+	mod := analysis.GoModFile(filepath.Dir(path))
+
+	// Not one of a module nested below those loaded.
+	return root != "" && (len(mod) == 0 || len(filepath.Dir(mod)) <= len(root))
+}
+
+// engine returns the engine of the modules at dirs, loading it on first use.
+func (r *refactorer) engine(dirs []string, loading func() func()) (*refactor.DefaultEngine, error) {
+	key := strings.Join(slices.Sorted(slices.Values(dirs)), "\x00")
+
+	p := r.engines[key]
+	if p != nil {
+		return p.engine, nil
 	}
 
 	if loading != nil {
 		defer loading()()
 	}
 
-	engine = refactor.CreateEngineWithConfig(&refactor.EngineConfig{Overlay: r.overlay}, r.logger)
+	// One that holds any of these modules is in the way of this one.
+	maps.DeleteFunc(r.engines, func(_ string, p *planning) bool {
+		return slices.ContainsFunc(p.dirs, func(dir string) bool { return slices.Contains(dirs, dir) })
+	})
 
-	_, err := engine.LoadWorkspace(root)
+	engine := refactor.CreateEngineWithConfig(&refactor.EngineConfig{Overlay: r.overlay}, r.logger)
+
+	err := engine.LoadModules(dirs)
 	if err != nil {
-		return nil, fmt.Errorf("load %s to rename in: %w", root, err)
+		return nil, fmt.Errorf("load %s to rename in: %w", dirs[0], err)
 	}
 
-	r.engines[root] = engine
+	r.engines[key] = &planning{dirs: dirs, engine: engine}
 
 	return engine, nil
 }
@@ -219,7 +241,8 @@ type renameRequest struct {
 	target  *navigation.Target
 	newName string
 	open    analysis.Overlay
-	root    string
+	root    string   // of the module that declares the target
+	dirs    []string // of the modules that may use it, root first
 	// refs are the places that name the target, nil for a local.
 	refs []navigation.Location
 }
@@ -262,15 +285,29 @@ func (s *server) renamingOf(ctx context.Context, snap *navigation.Snapshot, p re
 		return nil, err
 	}
 
-	switch {
-	case !token.IsIdentifier(p.NewName) || p.NewName == "_":
-		return nil, refused(fmt.Errorf("%q is not an identifier that can be referred to", p.NewName))
-	case p.NewName == target.Name:
+	err = refactor.CheckNewName(p.NewName)
+	if err != nil {
+		return nil, refused(err)
+	}
+
+	if p.NewName == target.Name {
 		return nil, refused(fmt.Errorf("%s is already the name", p.NewName))
 	}
 
 	req := &renameRequest{target: target, newName: p.NewName, open: snap.Overlay()}
 	req.root = rootOf(snap.ModuleRoots(), target.Declared.Path)
+
+	private := target.Kind == navigation.LocalName || target.Kind != navigation.PackageName && !token.IsExported(target.Name)
+
+	req.dirs, err = analysis.LinkedModules(snap.ModuleRoots(), req.root)
+	if err != nil {
+		if !private {
+			return nil, refused(err)
+		}
+
+		// No other module can use it.
+		req.dirs = []string{req.root}
+	}
 
 	if target.Kind == navigation.LocalName {
 		return req, nil
@@ -351,9 +388,9 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, erro
 
 	r.sync(req.open)
 
-	engine, err := r.engine(req.root, s.nav.Loading)
+	engine, err := r.engine(req.dirs, s.nav.Loading)
 	if err != nil {
-		return nil, err
+		return nil, refused(err)
 	}
 
 	set := engine.WorkspaceSet()
@@ -408,9 +445,12 @@ func planRename(engine *refactor.DefaultEngine, req *renameRequest) (*types.Refa
 			TypeName: t.Type, MethodName: t.Name, NewMethodName: req.newName, PackagePath: t.Dir(),
 		})
 	case navigation.FieldName:
-		return engine.RenameFieldAcrossConfigs(types.RenameFieldRequest{
-			TypeName: t.Type, FieldName: t.Name, NewFieldName: req.newName, PackagePath: t.Dir(),
-		})
+		field := types.RenameFieldRequest{FieldName: t.Name, NewFieldName: req.newName, TypeName: t.Type, PackagePath: t.Dir()}
+		if t.Type == "" {
+			field.File, field.Offset = t.Declared.Path, t.Declared.Offset
+		}
+
+		return engine.RenameFieldAcrossConfigs(field)
 	case navigation.PackageName:
 		return engine.RenamePackage(engine.WorkspaceSet().Primary().Workspace, types.RenamePackageRequest{
 			PackagePath: t.Dir(), NewPackageName: req.newName, UpdateImports: true,

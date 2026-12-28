@@ -34,7 +34,9 @@ type Target struct {
 	At   Location // where it was asked about
 	// Declared is where it is declared, at the clause for a package.
 	Declared Location
-	Type     string // of a method or field, the type that declares it
+	// Type is the package-level type that declares a method or field, empty for
+	// a field of another struct type.
+	Type string
 }
 
 // Dir is the directory of the package that declares the target.
@@ -270,7 +272,9 @@ func (n *Navigator) fieldTarget(t *Target) error {
 		}
 	}
 
-	return keeps("cannot rename field %s: only fields of package-level struct types are supported", t.Name)
+	t.Kind = FieldName
+
+	return nil
 }
 
 func writesField(fset *token.FileSet, st *ast.StructType, offset int) bool {

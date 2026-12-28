@@ -128,6 +128,24 @@ func (e *DefaultEngine) LoadWorkspace(path string) (*types.Workspace, error) {
 	return workspace, nil
 }
 
+// LoadModules loads the modules at dirs as one workspace, to plan across
+// them. See analysis.LoadModulesSet.
+func (e *DefaultEngine) LoadModules(dirs []string) error {
+	var overlay analysis.Overlay
+	if e.config != nil {
+		overlay = e.config.Overlay
+	}
+
+	set, err := analysis.LoadModulesSet(dirs, e.primaryConfig(), overlay, e.logger)
+	if err != nil {
+		return fmt.Errorf("failed to parse workspace: %w", err)
+	}
+
+	e.set = set
+
+	return nil
+}
+
 // MoveSymbolAcrossConfigs moves a symbol and checks the plan
 // under every build configuration covering the workspace. It refuses when a
 // configuration declares the symbol elsewhere or not at all, references it

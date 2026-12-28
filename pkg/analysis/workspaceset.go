@@ -111,6 +111,9 @@ type WorkspaceSet struct {
 
 	// partial is set for a navigation set; see GoParser.partial.
 	partial bool
+	// modules is set for a set of several modules; see types.Workspace.Modules.
+	modules map[string]string
+	first   *types.Module // the Module of such a set
 
 	// mu guards views and covering. It is taken after the caller's workspace
 	// lock (MCPServer.mu) and before any View, GoParser or SourceTree lock;
@@ -133,6 +136,56 @@ func LoadOverlaidWorkspaceSet(root string, primary BuildConfig, overlay Overlay,
 	tree.overlay = overlay
 
 	return (&WorkspaceSet{tree: tree}).load(root, primary, tree.Load, logger)
+}
+
+// LoadModulesSet is LoadOverlaidWorkspaceSet for the modules at dirs, absolute
+// paths, of which the first is the workspace's Module. Modules nested below one
+// of dirs are left out unless they are among them.
+func LoadModulesSet(dirs []string, primary BuildConfig, overlay Overlay, logger *slog.Logger) (*WorkspaceSet, error) {
+	tree := NewSourceTree(token.NewFileSet())
+	tree.overlay = overlay
+
+	modules := make(map[string]string, len(dirs))
+	root := dirs[0]
+
+	for _, dir := range dirs {
+		module := readModule(dir)
+		if module != nil {
+			modules[dir] = module.Path
+		} else {
+			modules[dir] = ""
+		}
+
+		for !within(root, dir) {
+			root = filepath.Dir(root)
+		}
+	}
+
+	load := func(string) error {
+		for _, dir := range dirs {
+			err := tree.loadOwn(dir)
+			if err != nil {
+				return fmt.Errorf("module %s: %w", dir, err)
+			}
+		}
+
+		return nil
+	}
+
+	first := readModule(dirs[0])
+	if first == nil {
+		first = &types.Module{}
+	}
+
+	set := &WorkspaceSet{tree: tree, modules: modules, first: first}
+
+	return set.load(root, primary, load, logger)
+}
+
+// within reports whether path is dir or lies below it.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // LoadNavigationSet is LoadWorkspaceSet for looking code up, not for changing
@@ -164,6 +217,11 @@ func (s *WorkspaceSet) load(root string, primary BuildConfig, loadTree func(stri
 
 	s.root = absRoot
 	s.module = readModule(absRoot)
+
+	if s.modules != nil {
+		s.module = s.first
+	}
+
 	s.moduleFiles = readModuleFiles(absRoot)
 	s.logger = logger
 	s.views = make(map[string]*View)
@@ -180,6 +238,7 @@ func (s *WorkspaceSet) load(root string, primary BuildConfig, loadTree func(stri
 func (s *WorkspaceSet) buildView(cfg BuildConfig) *View {
 	parser := newViewParser(s.logger, s.tree, cfg)
 	parser.partial = s.partial
+	parser.modules = s.modules
 
 	ws := parser.projectWorkspace(s.root, s.module)
 	if s.primary != nil {
@@ -344,7 +403,13 @@ func (s *WorkspaceSet) SyncSource(path string) (*SourceFile, error) {
 	defer s.invalidateCovering()
 
 	path = absDir(path)
-	if InSkippedDir(s.root, filepath.Dir(path)) {
+	root := s.root
+
+	if s.modules != nil {
+		root, _ = moduleAround(s.modules, filepath.Dir(path))
+	}
+
+	if InSkippedDir(root, filepath.Dir(path)) {
 		return nil, ErrSkippedSource
 	}
 

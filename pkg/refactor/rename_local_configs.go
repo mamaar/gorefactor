@@ -310,14 +310,12 @@ func isLocal(obj gotypes.Object) bool {
 func (f *localFile) check(target *localName, newName string) error {
 	cannot := "cannot rename " + target.name + " to " + newName
 
-	switch {
-	case token.IsKeyword(newName):
-		return f.refuse(types.InvalidOperation, "%q is a keyword", newName)
-	case newName == "_":
-		return f.refuse(types.InvalidOperation, "%s: _ cannot be referred to", cannot)
-	case !token.IsIdentifier(newName):
-		return f.refuse(types.InvalidOperation, "%q is not an identifier", newName)
-	case newName == target.name:
+	err := CheckNewName(newName)
+	if err != nil {
+		return err
+	}
+
+	if newName == target.name {
 		return f.refuse(types.InvalidOperation, "%s is already the name", newName)
 	}
 
@@ -327,7 +325,7 @@ func (f *localFile) check(target *localName, newName string) error {
 	}
 
 	for _, obj := range target.objs {
-		err := f.checkObject(obj, newName, cannot)
+		err = f.checkObject(obj, newName, cannot)
 		if err != nil {
 			return err
 		}

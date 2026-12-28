@@ -280,6 +280,11 @@ func (t *SourceTree) load(w *treeWalker) error {
 	return l.err
 }
 
+// loadOwn is Load without the modules nested below root.
+func (t *SourceTree) loadOwn(root string) error {
+	return t.load(&treeWalker{root: root, skipNested: true})
+}
+
 // SourceDirs lists the directories Load reads for root as they are on disk now.
 // On an error it returns those found before it.
 func SourceDirs(root string) ([]string, error) {
@@ -297,7 +302,8 @@ type treeWalker struct {
 	root string
 	dirs []string
 
-	ownModule bool // skip directories below root that hold a go.mod, or cannot be read
+	ownModule  bool // skip directories below root that hold a go.mod, or cannot be read
+	skipNested bool // skip directories below root that hold a go.mod
 }
 
 func (w *treeWalker) visit(path string, d fs.DirEntry, err error) error {
@@ -314,7 +320,7 @@ func (w *treeWalker) visit(path string, d fs.DirEntry, err error) error {
 		return nil
 	}
 
-	if InSkippedDir(w.root, path) || w.ownModule && path != w.root && HasGoMod(path) {
+	if InSkippedDir(w.root, path) || (w.ownModule || w.skipNested) && path != w.root && HasGoMod(path) {
 		return filepath.SkipDir
 	}
 

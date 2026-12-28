@@ -436,7 +436,8 @@ func (r *configRun) stale(i int) bool {
 
 	declared := r.results[i].declared
 	for key := range r.linked {
-		if !r.seen[i].Has(key) && (declared == nil || declared.Has(key)) {
+		_, _, atPlace := placeOf(key)
+		if !r.seen[i].Has(key) && (declared == nil || atPlace || declared.Has(key)) {
 			return true
 		}
 	}

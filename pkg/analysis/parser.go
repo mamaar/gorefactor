@@ -93,6 +93,9 @@ type GoParser struct {
 	// which the refactoring tools must not plan edits in.
 	partial bool
 
+	// modules is what types.Workspace.Modules of the projected workspace holds.
+	modules map[string]string
+
 	// loadPackages stands in for packages.Load in tests.
 	loadPackages func(cfg *packages.Config, patterns ...string) ([]*packages.Package, error)
 }
@@ -358,6 +361,8 @@ func (p *GoParser) projectWorkspace(absRoot string, module *types.Module) *types
 		workspace.Module = &own
 	}
 
+	workspace.Modules = p.modules
+
 	var pkgDirs []string
 
 	for _, dir := range p.sources.Dirs() {
@@ -393,7 +398,7 @@ func (p *GoParser) projectWorkspace(absRoot string, module *types.Module) *types
 		workspace.Packages[res.pkg.Path] = res.pkg
 	}
 
-	if workspace.Module != nil {
+	if workspace.Module != nil || workspace.Modules != nil {
 		for fsPath, pkg := range workspace.Packages {
 			importPath := computeImportPath(workspace, fsPath)
 			pkg.ImportPath = importPath
@@ -453,16 +458,35 @@ func ComputeImportPath(ws *types.Workspace, fsPath string) string {
 
 // computeImportPath computes the Go import path for a package given its filesystem path
 func computeImportPath(ws *types.Workspace, fsPath string) string {
-	if ws.Module == nil {
+	root, module := ws.RootPath, ""
+	if ws.Module != nil {
+		module = ws.Module.Path
+	}
+
+	if ws.Modules != nil {
+		root, module = moduleAround(ws.Modules, fsPath)
+	}
+
+	if module == "" {
 		return ""
 	}
 
-	relPath, err := filepath.Rel(ws.RootPath, fsPath)
+	relPath, err := filepath.Rel(root, fsPath)
 	if err != nil || relPath == "." {
-		return ws.Module.Path
+		return module
 	}
 
-	return ws.Module.Path + "/" + filepath.ToSlash(relPath)
+	return module + "/" + filepath.ToSlash(relPath)
+}
+
+// moduleAround returns the closest of modules at or above path, and its path.
+func moduleAround(modules map[string]string, path string) (dir, module string) {
+	for dir = path; ; dir = filepath.Dir(dir) {
+		module, ok := modules[dir]
+		if ok || dir == filepath.Dir(dir) {
+			return dir, module
+		}
+	}
 }
 
 // hasGoFiles reports whether dir holds a file admitted by the build config.
@@ -1193,8 +1217,47 @@ func (imp *workspaceImporter) addExternal(roots []*packages.Package) {
 	}
 }
 
-// listExternal lists the packages at paths, with all they import, through go/packages.
+// listExternal lists the packages at paths, with all they import, through
+// go/packages, each as the module that imports it resolves it.
 func (imp *workspaceImporter) listExternal(paths map[string]bool) ([]*packages.Package, error) {
+	if imp.ws.Modules == nil {
+		return imp.listIn(imp.ws.RootPath, paths)
+	}
+
+	byModule := make(map[string]map[string]bool)
+
+	for _, pkg := range imp.ws.Packages {
+		dir, _ := moduleAround(imp.ws.Modules, pkg.Dir)
+
+		for _, path := range importsOf(pkg) {
+			if !paths[path] {
+				continue
+			}
+
+			if byModule[dir] == nil {
+				byModule[dir] = make(map[string]bool)
+			}
+
+			byModule[dir][path] = true
+		}
+	}
+
+	var roots []*packages.Package
+
+	for _, dir := range slices.Sorted(maps.Keys(byModule)) {
+		listed, err := imp.listIn(dir, byModule[dir])
+		if err != nil {
+			return nil, fmt.Errorf("module %s: %w", dir, err)
+		}
+
+		roots = append(roots, listed...)
+	}
+
+	return roots, nil
+}
+
+// listIn lists the packages at paths as go/packages sees them from dir.
+func (imp *workspaceImporter) listIn(dir string, paths map[string]bool) ([]*packages.Package, error) {
 	var patterns []string
 
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
@@ -1211,7 +1274,7 @@ func (imp *workspaceImporter) listExternal(paths map[string]bool) ([]*packages.P
 	cfg := imp.parser.buildConfig
 
 	env, flags := externalLoadSettings(cfg, runtime.GOOS, runtime.GOARCH)
-	if outsideGoWork(imp.ws.RootPath) {
+	if outsideGoWork(dir) {
 		env = append(env, "GOWORK=off")
 	}
 
@@ -1232,7 +1295,7 @@ func (imp *workspaceImporter) listExternal(paths map[string]bool) ([]*packages.P
 
 	roots, err := imp.parser.loadPackages(&packages.Config{
 		Mode: mode,
-		Dir:  imp.ws.RootPath,
+		Dir:  dir,
 		Fset: imp.fset,
 		// GOPROXY=off, from externalLoadSettings, keeps a cold module cache from
 		// turning an MCP request into a download.
@@ -1357,16 +1420,25 @@ func (imp *workspaceImporter) externalImports() map[string]bool {
 	paths := make(map[string]bool)
 
 	for _, pkg := range imp.ws.Packages {
-		for _, group := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
-			for _, file := range group {
-				for _, spec := range file.AST.Imports {
-					path := strings.Trim(spec.Path.Value, `"`)
+		for _, path := range importsOf(pkg) {
+			_, local := imp.ws.ImportToPath[path]
+			if !local {
+				paths[path] = true
+			}
+		}
+	}
 
-					_, local := imp.ws.ImportToPath[path]
-					if !local {
-						paths[path] = true
-					}
-				}
+	return paths
+}
+
+// importsOf returns the import paths the files of pkg name, test files included.
+func importsOf(pkg *types.Package) []string {
+	var paths []string
+
+	for _, group := range []map[string]*types.File{pkg.Files, pkg.TestFiles} {
+		for _, file := range group {
+			for _, spec := range file.AST.Imports {
+				paths = append(paths, strings.Trim(spec.Path.Value, `"`))
 			}
 		}
 	}

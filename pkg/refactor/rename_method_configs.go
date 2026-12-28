@@ -251,6 +251,14 @@ func memberSymbol(ws *types.Workspace, f *gotypes.Func) (*types.Symbol, error) {
 
 // externalInterfaceError refuses to rename or change f, which satisfies ext.
 func externalInterfaceError(verb string, f *gotypes.Func, ext ifaceCandidate) error {
+	if ext.named == nil {
+		return &types.RefactorError{
+			Type: types.InvalidOperation,
+			Message: fmt.Sprintf("cannot %s method %s: it may be used through the %s, which has no declaration "+
+				"to change with it. No changes were made.", verb, funcLabel(f), ext.label()),
+		}
+	}
+
 	return &types.RefactorError{
 		Type: types.InvalidOperation,
 		Message: fmt.Sprintf("cannot %s method %s: it implements %s, which is declared outside the workspace and cannot be changed; "+

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -99,7 +101,70 @@ func renamed(t *testing.T, r reply, root string, texts map[string]string) map[st
 		out[name] = edited(t, utf16Encoding, texts[name], edits)
 	}
 
+	stillCompiles(t, texts, out)
+
 	return out
+}
+
+// stillCompiles fails the test when the modules of texts compile, but not with
+// the changed files in their place.
+func stillCompiles(t *testing.T, texts, changed map[string]string) {
+	t.Helper()
+
+	all := map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n"}
+	maps.Copy(all, texts)
+
+	if _, ok := texts["go.work"]; ok || hasModule(texts) {
+		delete(all, "go.mod")
+		maps.Copy(all, texts)
+	}
+
+	if compileError(t, all) != "" {
+		return
+	}
+
+	maps.Copy(all, changed)
+
+	if out := compileError(t, all); out != "" {
+		t.Errorf("the renamed code does not compile:\n%s", out)
+	}
+}
+
+func hasModule(texts map[string]string) bool {
+	for name := range texts {
+		if filepath.Base(name) == "go.mod" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// compileError type-checks every module of files, tests included.
+func compileError(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	root := writeFiles(t, files)
+
+	for name := range files {
+		if filepath.Base(name) != "go.mod" {
+			continue
+		}
+
+		for _, goos := range []string{runtime.GOOS, "windows"} {
+			cmd := exec.CommandContext(t.Context(), "go", "vet", "./...")
+			cmd.Dir = filepath.Join(root, filepath.Dir(name))
+
+			cmd.Env = append(os.Environ(), "GOPROXY=off", "GOOS="+goos)
+
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return name + " " + goos + ": " + string(out)
+			}
+		}
+	}
+
+	return ""
 }
 
 func wantTexts(t *testing.T, got, want map[string]string) {
@@ -427,22 +492,6 @@ func TestServe_RenameWithASyntaxErrorElsewhere(t *testing.T) {
 	refusal(t, renameAt(t, c, cursor(t, a, texts["a.go"], "{}\n\nfunc "), "Held"), "mention/m.go has a syntax error")
 }
 
-// A module the strict workspace of the declaring one does not hold.
-func TestServe_RenameRefusesWhenAUseIsOutOfReach(t *testing.T) {
-	texts := map[string]string{
-		"x/go.mod": "module example.com/x\n\ngo 1.24\n",
-		"x/x.go":   "package x\n\nfunc Old() {}\n",
-		"y/go.mod": "module example.com/y\n\ngo 1.24\n\nrequire example.com/x v0.0.0\n\nreplace example.com/x => ../x\n",
-		"y/y.go":   "package y\n\nimport \"example.com/x\"\n\nvar _ = x.Old\n",
-	}
-	root := writeFiles(t, texts)
-	c := connect(t)
-	c.start(t, root)
-
-	x := filepath.Join(root, "x", "x.go")
-	refusal(t, renameAt(t, c, cursor(t, x, texts["x/x.go"], "func "), "New"), "y/y.go:5")
-}
-
 func TestServe_RenameIsContentModifiedWhenADocumentChangesMeanwhile(t *testing.T) {
 	texts := map[string]string{"a.go": "package a\n\nfunc Old() {}\n"}
 	c, root := renaming(t, texts, false)
@@ -465,14 +514,13 @@ func TestServe_RenameIsContentModifiedWhenADocumentChangesMeanwhile(t *testing.T
 
 func TestServe_RenameRefusesWhatItWouldLeaveOut(t *testing.T) {
 	texts := map[string]string{
-		"a.go":      "package a\n\nfunc Old() {}\n\nfunc use() {\n\ttype local struct{ n int }\n\t_ = local{}.n\n}\n",
+		"a.go":      "package a\n\nfunc Old() {}\n\n",
 		"a_test.go": "package a\n\nfunc broken() { Old(); undefined() }\n",
 	}
 	c, root := renaming(t, texts, false)
 	a := filepath.Join(root, "a.go")
 
 	refusal(t, renameAt(t, c, cursor(t, a, texts["a.go"], "func "), "New"), "a_test.go:3")
-	refusal(t, renameAt(t, c, cursor(t, a, texts["a.go"], "local{}."), "m"), "package-level struct types")
 }
 
 func TestServe_RenameReportsLoadingTheStrictWorkspace(t *testing.T) {

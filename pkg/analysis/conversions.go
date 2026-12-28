@@ -141,6 +141,10 @@ func (c conversion) useOf(ws *types.Workspace, pos token.Pos, gone map[token.Pos
 }
 
 type conversionCollector struct {
+	// flow, if set, is given every pair of types a value passes between, and
+	// nothing is collected.
+	flow func(src, dst gotypes.Type)
+
 	ws          *types.Workspace
 	names       map[string]bool
 	inWorkspace map[string]bool
@@ -373,7 +377,8 @@ func (b *conversionCollector) call(call *ast.CallExpr) {
 	// A generic callee's declared parameters name the type parameters, whose
 	// constraints the arguments are converted to; the instantiated ones do not.
 	generic := b.genericCallee(call.Fun)
-	if generic != nil {
+	// Values pass to the parameters of the instance.
+	if generic != nil && b.flow == nil {
 		sig = generic
 	}
 
@@ -536,6 +541,11 @@ func (b *conversionCollector) add(src, dst gotypes.Type) {
 
 	_, ok := src.(*gotypes.Tuple)
 	if ok {
+		return
+	}
+
+	if b.flow != nil {
+		b.flow(src, dst)
 		return
 	}
 

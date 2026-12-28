@@ -14,8 +14,12 @@ import (
 
 // Workspace represents a complete Go workspace (module or GOPATH)
 type Workspace struct {
-	RootPath     string
-	Module       *Module
+	RootPath string
+	Module   *Module
+	// Modules holds the module path of each module directory, "" without a
+	// go.mod. It is set for a workspace loaded as several modules, whose
+	// RootPath is the folder around them and Module the first of them.
+	Modules      map[string]string
 	Packages     map[string]*Package // filesystem path -> Package
 	ImportToPath map[string]string   // import path -> filesystem path
 	FileSet      *token.FileSet
