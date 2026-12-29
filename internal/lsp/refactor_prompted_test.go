@@ -290,6 +290,24 @@ func TestServe_MovingTheLastFileOfABlankImportedPackageIsRefused(t *testing.T) {
 	contains(t, "reason", got, "c/c.go:3", "a/a.go")
 }
 
+func TestServe_MovingAVariableThatDependsOnWhenItIsInitializedIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct{ src, why string }{
+		"reads what init writes": {
+			"package a\n\nimport \"fmt\"\n\nvar |V = fmt.Sprint(N)\n\nvar N = 1\n\nfunc init() { N = 2 }\n",
+			"fmt.Sprint(N) may do something when V is initialized at a.go:5",
+		},
+		"read by a staying initializer": {
+			"package a\n\nvar x = load()\n\nvar |N = 1\n\nfunc load() int { println(N); return 0 }\n",
+			"x at a.go:3 is initialized after N",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := prompted(t, map[string]string{"a/a.go": tc.src, "b/b.go": "package b\n"})
+			contains(t, "reason", moveRefusal(t, p, "example.com/a/b"), tc.why)
+		})
+	}
+}
+
 // The doc of a group stays with those left in it.
 func TestServe_MovingOutOfAGroupKeepsItsDoc(t *testing.T) {
 	p := prompted(t, map[string]string{

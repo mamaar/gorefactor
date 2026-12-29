@@ -410,7 +410,16 @@ func moveSymbol(at *selected) *refactoring {
 // movePlan moves symbol of the file at path, and what is in moved with it, to
 // the package in the folder to.
 func movePlan(path, symbol, to string, moved []string) planner {
-	return func(engine *refactor.DefaultEngine, _ *types.Workspace) (*types.RefactoringPlan, error) {
+	return func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error) {
+		why, err := engine.InitOrderObstacle(ws, path, moved)
+		if err != nil {
+			return nil, err
+		}
+
+		if why != "" {
+			return nil, fmt.Errorf("cannot move %s: %s, and packages are initialized before those that import them", symbol, why)
+		}
+
 		set := engine.WorkspaceSet()
 
 		// A broken file may use what moves along, too.

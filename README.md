@@ -204,7 +204,7 @@ the answer is refused. The command holds for the text its action was offered on 
 
 | Kind, command | Offered on | Asks for |
 |---|---|---|
-| `refactor.move.symbol`, `gorefactor.moveSymbol` | the name of a package-level declaration outside test files | a package of the module that can take it: not `main`, none that declares the name, that the move would close an import cycle with, or that needs a hidden `internal` package. A type takes its methods, and constructors that need it. Refused when it would delete the last file of a package that a blank import names, and whatever `move_symbol` refuses |
+| `refactor.move.symbol`, `gorefactor.moveSymbol` | the name of a package-level declaration outside test files | a package of the module that can take it: not `main`, none that declares the name, that the move would close an import cycle with, or that needs a hidden `internal` package. A type takes its methods, and constructors that need it. Refused for a variable whose value or effects depend on when it is initialized (as `refactor.extract.toNewFile` judges it, though `move_symbol` moves it), when it would delete the last file of a package that a blank import names, and whatever `move_symbol` refuses |
 | `refactor.rewrite.implementInterface`, `gorefactor.implementInterface` | the name of a type that is not an interface or alias, outside test files | an interface of the workspace or of a package its module imports directly, or `error`, that the type lacks methods of and can be given them |
 
 New names (`extracted`, `value`, `constant`, `params`) are ones the package does not use yet; rename them afterwards.
