@@ -112,6 +112,7 @@ func registerMoveTools(s *mcpsdk.Server, state *MCPServer) {
 			"Moving a variable moves its initializer's side effects to the target package's init, and may change what it is initialized from. " +
 			"A declaration of a file with a build constraint moves to a file that every configuration builds, without the constraint. " +
 			"A move that would make a package import an internal one it cannot see is refused. " +
+			"A move to another package is refused for a function or variable that a .s or .h file of its folder, or one elsewhere by its import path, uses or implements, as the program would no longer link. " +
 			"A type does not take its constants along: name them in the same call, or the move is refused as an import cycle when its methods use constants left behind. " +
 			"A type's methods move with it from every non-test file of its package; a method declared in a test file refuses the move, as does anything the move would have to edit in a generated file. " +
 			"A method or struct field cannot be moved on its own: move its type. " +

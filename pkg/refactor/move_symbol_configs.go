@@ -76,6 +76,14 @@ func (p *moveSymbolPlanner) planPrimary(v *analysis.View) (configResult, error) 
 
 	plan.Operations = []types.Operation{op}
 
+	// Within its package a declaration keeps the name assembly knows it by.
+	if p.req.ToFileLike == "" {
+		err := refuseAssemblyUse(v.Workspace, op.moved)
+		if err != nil {
+			return configResult{}, err
+		}
+	}
+
 	p.moved = make(map[types.SymbolKey]string, len(op.moved))
 	for _, sym := range op.moved {
 		key, ok := symbolKeyOf(sym)

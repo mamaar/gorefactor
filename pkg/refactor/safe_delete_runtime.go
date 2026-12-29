@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"fmt"
 	"go/ast"
 	"os"
 	"path"
@@ -105,7 +106,8 @@ func assemblyUses(ws *types.Workspace, targets []deletionTarget) []types.Blocker
 	}
 
 	for _, t := range targets {
-		if t.field != nil || strings.HasSuffix(t.file.Path, "_test.go") {
+		// A method is not the assembly function of its name.
+		if t.field != nil || t.symbol.Kind == types.MethodSymbol || strings.HasSuffix(t.file.Path, "_test.go") {
 			continue
 		}
 
@@ -171,6 +173,32 @@ func assemblyUses(ws *types.Workspace, targets []deletionTarget) []types.Blocker
 	}
 
 	return out
+}
+
+// refuseAssemblyUse returns an error naming where assembly uses or implements
+// one of the functions or variables among symbols, which no longer links once
+// that is renamed, moved or given another signature.
+func refuseAssemblyUse(ws *types.Workspace, symbols []*types.Symbol) error {
+	for _, sym := range symbols {
+		if sym.Kind != types.FunctionSymbol && sym.Kind != types.VariableSymbol {
+			continue
+		}
+
+		file, _, err := ws.FindFile(sym.File)
+		if err != nil {
+			return fmt.Errorf("look for assembly uses: %w", err)
+		}
+
+		for _, b := range assemblyUses(ws, []deletionTarget{{file: file, symbol: sym}}) {
+			return &types.RefactorError{
+				Type: types.InvalidOperation,
+				Message: fmt.Sprintf("cannot change %s: %s at %s:%d, and the program would not link",
+					sym.Name, b.Implicit, rootRelative(ws, b.File), b.Line),
+			}
+		}
+	}
+
+	return nil
 }
 
 // assemblyMacros matches what go_asm.h names a constant or a struct by, or nil.

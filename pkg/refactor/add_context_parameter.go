@@ -2,6 +2,7 @@ package refactor
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -51,6 +52,15 @@ func (p *addContextParameterPlanner) run(r *signatureRun, t funcTarget, requeste
 	}
 
 	ws := r.view.Workspace
+
+	// The name of a method, Type.Method, is not one assembly knows.
+	if !strings.Contains(t.name, ".") {
+		err := refuseAssemblyUse(ws, []*types.Symbol{{Name: t.name, Kind: types.FunctionSymbol, File: t.file}})
+		if err != nil {
+			return err
+		}
+	}
+
 	op := p.operation(t, params, bodyNeedsCtxName(ws, t))
 
 	err := op.Validate(ws)
