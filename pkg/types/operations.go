@@ -31,7 +31,8 @@ type MoveSymbolRequest struct {
 	ToFile string
 
 	// ToFileLike, when set, is the file beside which ToFile is created:
-	// ToFile starts with its header and is built wherever it is.
+	// ToFile starts with its header and is built wherever it is, and only the
+	// named symbols move, without methods or constructors.
 	ToFileLike string
 
 	// Symbols, when set, replaces SymbolName and FromPackage: all of them move

@@ -7,6 +7,7 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	gotypes "go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,9 +18,9 @@ import (
 )
 
 // MoveToNewFile moves declarations of a file to a new file beside it, named
-// after the first, with its build constraint and license header. A type takes
-// its methods and constructors along. It refuses when that would leave nothing
-// in the file, change where something is built, or lose a comment.
+// after the first, with its build constraint and license header. Only the named
+// declarations move. It refuses when that would leave nothing in the file, run
+// a variable's initializer in another order, or lose a comment.
 func (e *DefaultEngine) MoveToNewFile(req types.MoveToNewFileRequest) (*types.RefactoringPlan, error) {
 	ws := e.WorkspaceSet().Primary().Workspace
 
@@ -47,6 +48,11 @@ func (e *DefaultEngine) MoveToNewFile(req types.MoveToNewFileRequest) (*types.Re
 
 	if len(move.Symbols) == 0 {
 		return nil, refuseMove("there is no declaration to move")
+	}
+
+	err = e.checkInitializers(ws, source, req.Names)
+	if err != nil {
+		return nil, err
 	}
 
 	move.ToFile, err = e.newFileFor(source.Path, req.Names[0])
@@ -91,6 +97,77 @@ func newFileObstacle(file *types.File, pkg *types.Package) string {
 	}
 
 	return ""
+}
+
+// harmlessCalls only make a value of their arguments.
+var harmlessCalls = map[string]bool{
+	"errors.New": true, "regexp.MustCompile": true, "strings.NewReplacer": true,
+}
+
+// checkInitializers refuses to move a variable whose initializer may do
+// something: files are initialized in the order of their names.
+func (e *DefaultEngine) checkInitializers(ws *types.Workspace, source *types.File, names []string) error {
+	var eval *evaluator
+
+	for _, d := range source.AST.Decls {
+		gen, ok := d.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+
+		for _, spec := range gen.Specs {
+			value := spec.(*ast.ValueSpec)
+			moves := slices.ContainsFunc(value.Names, func(id *ast.Ident) bool { return slices.Contains(names, id.Name) })
+
+			if !moves || len(value.Values) == 0 {
+				continue
+			}
+
+			if eval == nil {
+				var err error
+
+				eval, err = newEvaluator(ws, source.Path, e.parserFor(ws))
+				if err != nil {
+					return err
+				}
+			}
+
+			for _, v := range value.Values {
+				call := eval.firstRun(v)
+				if call != nil {
+					return refuseMove("%s may do something when %s is initialized, and files are initialized in the order of their names",
+						eval.text(call), value.Names[0].Name)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// firstRun returns the first call or receive in expr that is not harmless, or nil.
+func (e *evaluator) firstRun(expr ast.Expr) ast.Node {
+	var found ast.Node
+
+	e.visitEffects(expr, func(ast.Node) bool { return false }, func(n ast.Node, eff effect) {
+		if found != nil || eff != runs {
+			return
+		}
+
+		if call, ok := n.(*ast.CallExpr); ok {
+			sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+			if ok {
+				fn, ok := e.info.Uses[sel.Sel].(*gotypes.Func)
+				if ok && fn.Pkg() != nil && harmlessCalls[fn.Pkg().Path()+"."+fn.Name()] {
+					return
+				}
+			}
+		}
+
+		found = n
+	})
+
+	return found
 }
 
 // buildOf says where the file is built: by its constraint, its name and whether
@@ -206,9 +283,9 @@ func fileHeader(file *types.File) string {
 	return header.String()
 }
 
-// checkMoveToNewFile refuses a plan that empties source, moves something from a
-// file built elsewhere than it, or leaves a file that does not parse or lacks a
-// comment. Moves cut whole lines, which a comment or another declaration may share.
+// checkMoveToNewFile refuses a plan that empties source, or leaves a file that
+// does not parse or lacks a comment. Moves cut whole lines, which a comment or
+// another declaration may share.
 func checkMoveToNewFile(ws *types.Workspace, source *types.File, plan *types.RefactoringPlan) error {
 	byFile := make(map[string][]types.Change)
 	for _, c := range plan.Changes {
@@ -222,11 +299,6 @@ func checkMoveToNewFile(ws *types.Workspace, source *types.File, plan *types.Ref
 		existing := err == nil && file.Path == path
 
 		if existing {
-			if path != source.Path && buildOf(path, file.AST) != buildOf(source.Path, source.AST) {
-				return refuseMove("%s, whose declarations would move too, is built under other constraints than %s",
-					filepath.Base(path), filepath.Base(source.Path))
-			}
-
 			comments, err := commentsOf(path, file.OriginalContent)
 			if err != nil {
 				return fmt.Errorf("check the move: %w", err)

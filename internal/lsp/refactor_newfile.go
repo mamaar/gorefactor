@@ -14,7 +14,8 @@ import (
 )
 
 // movedDecls returns the declarations that the selection has whole, or the one
-// whose name it is in, with the names of each to move.
+// whose name it is in with a type's methods and constructors, and the names to
+// move.
 func (at *selected) movedDecls() (names []string, decls []ast.Node, ok bool) {
 	var touched []ast.Decl
 
@@ -94,11 +95,26 @@ func (at *selected) movedDecl() (names []string, decls []ast.Node, ok bool) {
 			}
 		}
 
+		decls = []ast.Node{node}
+
 		for _, id := range moved {
 			names = append(names, id.Name)
+
+			if d.Tok != token.TYPE {
+				continue
+			}
+
+			// A type takes what its own file declares for it.
+			for _, fn := range refactor.DeclaredBeside(at.file, id.Name) {
+				symbol, ok := funcName(fn)
+				if ok && !slices.Contains(names, symbol) {
+					names = append(names, symbol)
+					decls = append(decls, fn)
+				}
+			}
 		}
 
-		return names, []ast.Node{node}, true
+		return names, decls, true
 	}
 
 	return nil, nil, false
@@ -148,14 +164,13 @@ func (at *selected) ownLines(n ast.Node) bool {
 	return extractsig.Blank(before) && extractsig.Blank(after)
 }
 
-// leavesNothing reports whether the file declares nothing besides names and the
-// methods of the types among them.
+// leavesNothing reports whether the file declares nothing besides names.
 func (at *selected) leavesNothing(names []string) bool {
 	for _, d := range at.file.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
 			name, ok := funcName(d)
-			if !ok || !slices.Contains(names, name) && !slices.Contains(names, receiverName(d)) {
+			if !ok || !slices.Contains(names, name) {
 				return false
 			}
 		case *ast.GenDecl:
@@ -211,23 +226,23 @@ func extractToNewFile(at *selected) *refactoring {
 		return nil
 	}
 
-	// A method goes with its type.
-	names = slices.DeleteFunc(names, func(name string) bool {
+	if at.leavesNothing(names) || slices.ContainsFunc(decls, func(n ast.Node) bool { return !at.ownLines(n) || embeds(n) }) {
+		return nil
+	}
+
+	// A method of a type that moves is not counted apart from it.
+	counted := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
 		of, _, method := strings.Cut(name, ".")
 
 		return method && slices.Contains(names, of)
 	})
 
-	if at.leavesNothing(names) || slices.ContainsFunc(decls, func(n ast.Node) bool { return !at.ownLines(n) || embeds(n) }) {
-		return nil
+	title := "Move " + counted[0]
+	if len(counted) > 1 {
+		title += " and " + strconv.Itoa(len(counted)-1) + " more"
 	}
 
-	title := "Move " + names[0]
-	if len(names) > 1 {
-		title += " and " + strconv.Itoa(len(names)-1) + " more"
-	}
-
-	if slices.ContainsFunc(names, at.hasMethods) {
+	if len(counted) < len(names) {
 		title += ", with methods,"
 	}
 

@@ -180,6 +180,23 @@ func findCompanionFuncDecls(pkg *types.Package, typeFile *types.File, typeName s
 	return companions
 }
 
+// DeclaredBeside returns the methods and constructors of the type typeName that
+// file declares, in the file's order.
+func DeclaredBeside(file *ast.File, typeName string) []*ast.FuncDecl {
+	own := findCompanionFuncDecls(&types.Package{}, &types.File{AST: file}, typeName, unexportedStructFields(file, typeName))
+
+	var decls []*ast.FuncDecl
+
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if ok && (receiverTypeName(fn) == typeName || slices.Contains(own, fn)) {
+			decls = append(decls, fn)
+		}
+	}
+
+	return decls
+}
+
 // returnsType reports whether fn has a result of type typeName or *typeName.
 func returnsType(fn *ast.FuncDecl, typeName string) bool {
 	if fn.Type.Results == nil {

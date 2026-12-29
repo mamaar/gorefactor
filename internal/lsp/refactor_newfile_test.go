@@ -157,43 +157,60 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 		// new is the file that is made, which has all of want, and left are
 		// parts of the other files.
 		new        string
-		// gone is a file that the move empties.
-		gone       string
 		want, left []string
 	}{
 		{
 			"two selected functions with their docs and imports",
 			source("import (\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\n// f prints.\n«func f() { fmt.Println() }\n\n// G joins.\nfunc G() string { return strings.Join(nil, \"\") } // trailing»\n\nfunc h() { f(); os.Exit(0) }\n"),
-			"f.go", "", []string{"// f prints.\nfunc f()", "// G joins.\nfunc G()", "// trailing", `"fmt"`, `"strings"`},
+			"f.go", []string{"// f prints.\nfunc f()", "// G joins.\nfunc G()", "// trailing", `"fmt"`, `"strings"`},
 			[]string{"import (\n\t\"os\"\n)", "func h() { f(); os.Exit(0) }"},
 		},
 		{
-			"a type with its methods in another file",
+			"a type, leaving its methods in another file",
 			map[string]string{
-				"a.go": "package a\n\ntype |T struct{ n int }\n\nvar x int\n",
-				"b.go": "package a\n\n// N is n.\nfunc (t T) N() int { return t.n }\n",
+				"a.go":                      "package a\n\ntype |T struct{ n int }\n\nvar x int\n",
+				"b_" + runtime.GOOS + ".go": "package a\n\n// N is n.\nfunc (t T) N() int { return t.n }\n",
 			},
-			"t.go", "b.go", []string{"type T struct", "// N is n.\nfunc (t T) N()"}, []string{"var x int"},
+			"t.go", []string{"type T struct"}, []string{"var x int", "// N is n.\nfunc (t T) N()"},
+		},
+		{
+			"a type with the methods and constructors of its file",
+			map[string]string{
+				"a.go": "package a\n\ntype |T struct{ n int }\n\nvar x int\n\nfunc newT() T { return T{n: 1} }\n\nfunc (t T) N() int { return t.n }\n",
+				"b.go": "package a\n\nfunc otherT() T { return T{n: 2} }\n\nfunc (t T) M() {}\n",
+			},
+			"t.go", []string{"type T struct", "func newT() T", "func (t T) N()"},
+			[]string{"var x int", "func otherT() T", "func (t T) M()"},
+		},
+		{
+			"a selected type without its methods",
+			source("«type T struct{ n int }»\n\nfunc newT() T { return T{n: 1} }\n\nfunc (t T) N() int { return t.n }\n"),
+			"t.go", []string{"type T struct"}, []string{"func newT() T", "func (t T) N()"},
+		},
+		{
+			"variables whose initializers are harmless",
+			source("import (\n\t\"errors\"\n\t\"regexp\"\n)\n\n«var (\n\terrGone = errors.New(\"gone\")\n\tword = regexp.MustCompile(`a`)\n\tsize = len([]int{int(int8(1))})\n)»\n\nfunc g() {}\n"),
+			"err_gone.go", []string{"errGone = errors.New", "word"}, []string{"func g()"},
 		},
 		{
 			"a method alone",
 			source("type T struct{}\n\nfunc (T) |DoIt() {}\n"),
-			"do_it.go", "", []string{"func (T) DoIt()"}, []string{"type T struct{}"},
+			"do_it.go", []string{"func (T) DoIt()"}, []string{"type T struct{}"},
 		},
 		{
 			"the whole of an iota group by one of its names",
 			source("type c int\n\n// The colours.\nconst (\n\tred c = iota\n\t|green\n)\n"),
-			"red.go", "", []string{"// The colours.\nconst (\n\tred c = iota\n\tgreen\n)"}, []string{"type c int"},
+			"red.go", []string{"// The colours.\nconst (\n\tred c = iota\n\tgreen\n)"}, []string{"type c int"},
 		},
 		{
 			"a selected group with its own comments",
 			source("var y int\n\n«// The types.\ntype (\n\t// A is one.\n\tA int\n\n\t// loose\n\n\tB int\n)»\n"),
-			"a1.go", "", []string{"// The types.\ntype (", "// A is one.", "// loose", "B int\n)"}, []string{"var y int"},
+			"a1.go", []string{"// The types.\ntype (", "// A is one.", "// loose", "B int\n)"}, []string{"var y int"},
 		},
 		{
 			"one of a group that stands alone",
 			source("var (\n\t// x is x.\n\t|x = 1\n\ty = 2\n)\n"),
-			"x.go", "", []string{"// x is x.\nvar x = 1"}, []string{"y = 2"},
+			"x.go", []string{"// x is x.\nvar x = 1"}, []string{"y = 2"},
 		},
 		{
 			"a test stays a test",
@@ -201,36 +218,36 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 				"a.go":      "package a\n",
 				"a_test.go": "package a\n\nimport \"testing\"\n\nfunc Test|Parse(t *testing.T) {}\n\nfunc helper() {}\n",
 			},
-			"test_parse_test.go", "", []string{"func TestParse(t *testing.T)", `"testing"`}, []string{"func helper()"},
+			"test_parse_test.go", []string{"func TestParse(t *testing.T)", `"testing"`}, []string{"func helper()"},
 		},
 		{
 			"a constrained file, with its header and its name's suffix",
 			map[string]string{
-				"a.go": "package a\n",
+				"a.go":                      "package a\n",
 				"b_" + runtime.GOOS + ".go": header + "// Package doc.\npackage a\n\nfunc |f() {}\n\nfunc g() { f() }\n",
 				"b_plan9.go":                "package a\n\nfunc f() {}\n\nfunc g() { f() }\n",
 			},
-			"f_" + runtime.GOOS + ".go", "", []string{header + "package a\n\nfunc f() {}"}, []string{"// Package doc.\npackage a"},
+			"f_" + runtime.GOOS + ".go", []string{header + "package a\n\nfunc f() {}"}, []string{"// Package doc.\npackage a"},
 		},
 		{
 			"a name that is taken, in another case",
 			map[string]string{"a.go": "package a\n\nfunc |F() {}\n\nfunc g() {}\n", "F.go": "package a\n"},
-			"f1.go", "", []string{"func F()"}, nil,
+			"f1.go", []string{"func F()"}, nil,
 		},
 		{
 			"a name that would say where the file is built",
 			source("func |runOn_linux() {}\n\nfunc g() {}\n"),
-			"run_on_linux1.go", "", []string{"func runOn_linux()"}, nil,
+			"run_on_linux1.go", []string{"func runOn_linux()"}, nil,
 		},
 		{
 			"a name that would make a test file",
 			source("func |runTest() {}\n\nfunc g() {}\n"),
-			"run_test1.go", "", []string{"func runTest()"}, nil,
+			"run_test1.go", []string{"func runTest()"}, nil,
 		},
 		{
 			"line ends of CRLF",
 			map[string]string{"a.go": "package a\r\n\r\n// F.\r\nfunc |F() {\r\n}\r\n\r\nfunc g() {}\r\n"},
-			"f.go", "", []string{"package a\r\n\r\n// F.\r\nfunc F() {\r\n}\r\n"}, nil,
+			"f.go", []string{"package a\r\n\r\n// F.\r\nfunc F() {\r\n}\r\n"}, nil,
 		},
 	}
 
@@ -244,12 +261,7 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 			a := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
 			changed, operations := operated(t, a.Edit, root, files)
 
-			want := []string{"create " + tc.new}
-			if tc.gone != "" {
-				want = append(want, "delete "+tc.gone)
-			}
-
-			if !slices.Equal(operations, want) {
+			if !slices.Equal(operations, []string{"create " + tc.new}) {
 				t.Fatalf("got %v, want %s made", operations, tc.new)
 			}
 
@@ -293,6 +305,7 @@ func TestServe_AMoveToANewFileIsNotOfferedWhereItWouldBeRefused(t *testing.T) {
 		{"an embedded file", source("import _ \"embed\"\n\n//go:embed a.txt\nvar |text string\n\nfunc g() {}\n")},
 		{"a file that imports C", source("import \"C\"\n\nfunc |f() {}\n\nfunc g() {}\n")},
 		{"a linkname directive", source("import _ \"unsafe\"\n\n//go:linkname f runtime.f\nfunc |f()\n\nfunc g() {}\n")},
+		{"a method whose line a comment shares", source("type |T int\n\nfunc (T) f() {} /* starts\nhere */\n\nvar y int\n")},
 		{"declarations that share a line", source("var |x = 1; var y = 2\n\nfunc g() {}\n")},
 		{"an external test file", map[string]string{"a.go": "package a\n", "a_test.go": "package a_test\n\nfunc |f() {}\n\nfunc g() {}\n"}},
 	}
@@ -321,20 +334,14 @@ func TestServe_AMoveToANewFileSaysWhyItRefuses(t *testing.T) {
 		want  string
 	}{
 		{
-			"a method that is built elsewhere",
-			map[string]string{
-				"a.go":                      "package a\n\ntype |T int\n\nvar x int\n",
-				"b_" + runtime.GOOS + ".go": "package a\n\nfunc (T) f() {}\n",
-			},
-			"other constraints",
+			"a variable whose initializer calls a function",
+			source("var |x = next()\n\nfunc next() int { return 1 }\n"),
+			"next()",
 		},
 		{
-			"a comment that the cut would take",
-			map[string]string{
-				"a.go": "package a\n\ntype |T int\n\nvar x int\n",
-				"b.go": "package a\n\nfunc (T) f() {} /* starts\nhere */\n\nvar y int\n",
-			},
-			"would not parse",
+			"a call in the arguments of a harmless one",
+			source("import \"errors\"\n\nvar |x = errors.New(name())\n\nfunc name() string { return \"\" }\n"),
+			"name()",
 		},
 		{
 			"a file that the default build leaves out",

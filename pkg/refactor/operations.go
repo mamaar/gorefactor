@@ -799,9 +799,16 @@ func (op *MoveSymbolOperation) resolveMoving(ws *types.Workspace, resolver *anal
 			continue
 		}
 
-		companions, err := op.resolveCompanionSymbols(resolver, pkg, file, symbol)
-		if err != nil {
-			return nil, err
+		// Beside the file they leave, only what is named moves.
+		alone := op.Request.ToFileLike != ""
+
+		var companions []*types.Symbol
+
+		if !alone {
+			companions, err = op.resolveCompanionSymbols(resolver, pkg, file, symbol)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		for _, s := range append([]*types.Symbol{symbol}, companions...) {
@@ -827,7 +834,7 @@ func (op *MoveSymbolOperation) resolveMoving(ws *types.Workspace, resolver *anal
 			entry := &movingSymbol{sym: s, pkg: pkg, file: findFileContainingSymbol(pkg, s), owner: i}
 			moving = append(moving, entry)
 
-			if s.Kind != types.TypeSymbol {
+			if s.Kind != types.TypeSymbol || alone {
 				continue
 			}
 
