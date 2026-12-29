@@ -97,11 +97,13 @@ func markedFile(t *testing.T, files map[string]string) (name string, within span
 }
 
 func TestServe_DeclarationActionsSayWhyTheyRefuse(t *testing.T) {
-	cases := []struct {
+	type refusalCase struct {
 		name, kind string
 		files      map[string]string
 		want       []string
-	}{
+	}
+
+	cases := []refusalCase{
 		{
 			"a use in another package", safeDeleteKind,
 			map[string]string{"a.go": "package a\n\nfunc |F() {}\n\nfunc G() {}\n", "b/b.go": "package b\n\nimport \"example.com/a\"\n\nvar _ = a.F\n"},
@@ -137,6 +139,41 @@ func TestServe_DeclarationActionsSayWhyTheyRefuse(t *testing.T) {
 			source("func |f(n ...int) int { return len(n) }\n\nvar v = f(1)\n"),
 			[]string{"variadic"},
 		},
+		{
+			"an initializer that does something", safeDeleteKind,
+			map[string]string{"a.go": "package a\n\nvar |gone = reg()\n\nfunc reg() int { println(); return 1 }\n"},
+			[]string{"cannot delete gone", "a.go:3", "reg() may do something"},
+		},
+		{
+			"a receive in the initializer of a group", safeDeleteKind,
+			map[string]string{"a.go": "package a\n\nvar ch = make(chan int)\n\nvar (\n\t|gone = <-ch\n\tkept = 1\n)\n"},
+			[]string{"cannot delete gone", "a.go:6", "<-ch may do something"},
+		},
+	}
+
+	for name, asm := range map[string]string{
+		"an assembly call":            "\tCALL ·gone(SB)\n",
+		"an ABI in assembly":          "\tCALL ·gone<ABIInternal>(SB)\n",
+		"an empty package in quotes":  "\tCALL \"\"·gone(SB)\n",
+		"the import path in assembly": "\tCALL example.com∕a·gone(SB)\n",
+	} {
+		cases = append(cases, refusalCase{
+			name, safeDeleteKind,
+			map[string]string{"a.go": "package a\n\nfunc |gone() {}\n\nfunc Call()\n", "a.s": "TEXT ·Call(SB), 0, $0-0\n" + asm + "\tRET\n"},
+			[]string{"cannot delete gone", "a.s:2", "assembly"},
+		})
+	}
+
+	for name, tc := range map[string][2]string{
+		"a constant in assembly": {"const |gone = 1\n", "const_gone"},
+		"a size in assembly":     {"type |gone struct{ n int }\n", "gone__size"},
+		"a field in assembly":    {"type |gone struct{ n int }\n", "gone_n(AX)"},
+	} {
+		cases = append(cases, refusalCase{
+			name, safeDeleteKind,
+			map[string]string{"a.go": "package a\n\n" + tc[0] + "\nfunc Call()\n", "a.s": "#include \"go_asm.h\"\n\tMOVQ $" + tc[1] + ", AX\n"},
+			[]string{"cannot delete gone", "a.s:2", "assembly"},
+		})
 	}
 
 	for _, tc := range cases {
@@ -164,5 +201,17 @@ func TestServe_DeclarationActionsSayWhyTheyRefuse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A comment, another package's symbol and a file-local symbol are no uses.
+func TestServe_ASafeDeleteIsNotBlockedByWhatAssemblyOnlySeemsToUse(t *testing.T) {
+	c, actions, _, _ := offeredAt(t, safeDeleteKind, map[string]string{
+		"a.go": "package a\n\nfunc |gone() {}\n\nfunc Call()\n",
+		"a.s":  "// CALL ·gone(SB)\n/* ·gone */\nTEXT ·Call(SB), 0, $0-0\n\tCALL runtime·gone(SB)\n\tCALL ·gone<>(SB)\n\tCALL ·gone2(SB)\n\tRET\n",
+	}, "delete")
+
+	if r := c.ask(t, "codeAction/resolve", actions[0]); r.Error != nil {
+		t.Errorf("refused: %v", r.Error)
 	}
 }

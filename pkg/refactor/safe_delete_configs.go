@@ -242,8 +242,8 @@ func (p *safeDeletePlanner) planIn(v *analysis.View, linked types.SymbolKeySet) 
 	return res, nil
 }
 
-// implicitBlockers returns the uses of targets that no reference names: places
-// a type-check left unresolved, run-time values equal to a constant, values
+// implicitBlockers returns the uses of targets that no reference names, and what
+// deleting them would stop doing: places a type-check left unresolved, run-time values equal to a constant, values
 // that reach a method through an interface, an embedded file or a type
 // assertion. unused judges interface methods by the same uses.
 func implicitBlockers(v *analysis.View, targets []deletionTarget) []types.Blocker {
@@ -253,6 +253,8 @@ func implicitBlockers(v *analysis.View, targets []deletionTarget) []types.Blocke
 	out = append(out, runtimeValueUses(ws, targets)...)
 	out = append(out, interfaceUses(ws, targets)...)
 	out = append(out, embeddedUses(ws, targets)...)
+	out = append(out, initializerUses(v, targets)...)
+	out = append(out, assemblyUses(ws, targets)...)
 
 	return append(out, assertionUses(ws, targets)...)
 }
