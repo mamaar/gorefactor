@@ -205,6 +205,11 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 			[]string{"var x int", "func otherT() T", "func (t T) M()"},
 		},
 		{
+			"a type with what returns it, not what only builds one",
+			map[string]string{"a.go": "package a\n\ntype |T struct{ n int }\n\nfunc newT(n int) (*T, error) { return &T{n: n}, nil }\n\nfunc one() T { t, _ := newT(1); return *t }\n\nfunc use() int { return T{n: 3}.n }\n"},
+			"t.go", []string{"type T struct", "func newT(n int)", "func one() T"}, []string{"func use() int"},
+		},
+		{
 			"a selected type without its methods",
 			source("«type T struct{ n int }»\n\nfunc newT() T { return T{n: 1} }\n\nfunc (t T) N() int { return t.n }\n"),
 			"t.go", []string{"type T struct"}, []string{"func newT() T", "func (t T) N()"},

@@ -14,7 +14,7 @@ import (
 )
 
 // movedDecls returns the declarations that the selection has whole, or the one
-// whose name it is in with a type's methods and constructors, and the names to
+// whose name it is in with a type's methods and the functions returning it, and the names to
 // move.
 func (at *selected) movedDecls() (names []string, decls []ast.Node, ok bool) {
 	var touched []ast.Decl
