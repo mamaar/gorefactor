@@ -81,6 +81,8 @@ type conn struct {
 	ctx    context.Context // ends with the connection
 	stop   context.CancelCauseFunc
 
+	gone chan struct{} // closed when the client will say no more
+
 	writing sync.Mutex
 	out     io.Writer
 
@@ -98,6 +100,7 @@ func newConn(out io.Writer, logger *slog.Logger) *conn {
 		ctx:     ctx,
 		stop:    stop,
 		out:     out,
+		gone:    make(chan struct{}),
 		pending: make(map[string]*request),
 		calls:   make(map[string]chan<- message),
 	}
@@ -106,6 +109,8 @@ func newConn(out io.Writer, logger *slog.Logger) *conn {
 // read queues the requests and notifications of in. Replies and cancellations
 // overtake them.
 func (c *conn) read(in *bufio.Reader, queue chan<- message) error {
+	defer close(c.gone)
+
 	for {
 		m, err := readMessage(in)
 		if errors.Is(err, io.EOF) {
@@ -245,23 +250,35 @@ func (c *conn) ask(method string, params any) (wait func(result any) error) {
 
 	c.write(outgoing{Version: "2.0", ID: id, Method: method, Params: params})
 
+	decode := func(m message, result any) error {
+		if m.Error != nil {
+			return fmt.Errorf("%s: %w", method, *m.Error)
+		}
+
+		if result == nil {
+			return nil
+		}
+
+		err := json.Unmarshal(m.Result, result)
+		if err != nil {
+			return fmt.Errorf("%s: %w", method, err)
+		}
+
+		return nil
+	}
+
 	return func(result any) error {
 		select {
 		case m := <-reply:
-			if m.Error != nil {
-				return fmt.Errorf("%s: %w", method, *m.Error)
+			return decode(m, result)
+		case <-c.gone:
+			// It may have answered before it left.
+			select {
+			case m := <-reply:
+				return decode(m, result)
+			default:
+				return fmt.Errorf("%s: the client left without answering", method)
 			}
-
-			if result == nil {
-				return nil
-			}
-
-			err := json.Unmarshal(m.Result, result)
-			if err != nil {
-				return fmt.Errorf("%s: %w", method, err)
-			}
-
-			return nil
 		case <-c.ctx.Done():
 			return context.Cause(c.ctx)
 		}

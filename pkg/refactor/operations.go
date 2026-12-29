@@ -80,44 +80,8 @@ func validateDistinctNames(refs []types.QualifiedSymbol) error {
 }
 
 func (op *MoveSymbolOperation) validateSymbol(ws *types.Workspace, ref types.QualifiedSymbol) error {
-	// Check that source symbol exists
-	sourcePackage, err := op.sourcePackageOf(ws, ref)
+	sourcePackage, err := op.movableSymbol(ws, ref)
 	if err != nil {
-		return err
-	}
-
-	// References are told from identically named identifiers by go/types object.
-	if sourcePackage.TypesInfo == nil {
-		return &types.RefactorError{
-			Type:    types.InvalidOperation,
-			Message: fmt.Sprintf("source package %s is not type-checked, so references to %s cannot be told from other identifiers of that name", ref.Package, ref.Name),
-		}
-	}
-
-	if ref.Name == "_" {
-		return &types.RefactorError{
-			Type:    types.InvalidOperation,
-			Message: "cannot move _: a blank name moves with the declaration that holds it, so name the other names of that declaration",
-		}
-	}
-
-	// Find the symbol to move
-	resolver := analysis.NewSymbolResolver(ws, slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	symbol, err := resolver.ResolveSymbol(sourcePackage, ref.Name)
-	if err != nil {
-		return &types.RefactorError{
-			Type:    types.SymbolNotFound,
-			Message: fmt.Sprintf("symbol not found: %s", ref.Name),
-			Cause:   err,
-		}
-	}
-
-	if err := op.memberRefusal(ws, sourcePackage, symbol); err != nil {
-		return err
-	}
-
-	if err := embedRefusal(sourcePackage, symbol); err != nil {
 		return err
 	}
 	// Check that target package exists or can be created
@@ -134,6 +98,53 @@ func (op *MoveSymbolOperation) validateSymbol(ws *types.Workspace, ref types.Qua
 	}
 
 	return nil
+}
+
+// movableSymbol returns the package that ref names a symbol of, unless the
+// symbol can be moved nowhere.
+func (op *MoveSymbolOperation) movableSymbol(ws *types.Workspace, ref types.QualifiedSymbol) (*types.Package, error) {
+	// Check that source symbol exists
+	sourcePackage, err := op.sourcePackageOf(ws, ref)
+	if err != nil {
+		return nil, err
+	}
+
+	// References are told from identically named identifiers by go/types object.
+	if sourcePackage.TypesInfo == nil {
+		return nil, &types.RefactorError{
+			Type:    types.InvalidOperation,
+			Message: fmt.Sprintf("source package %s is not type-checked, so references to %s cannot be told from other identifiers of that name", ref.Package, ref.Name),
+		}
+	}
+
+	if ref.Name == "_" {
+		return nil, &types.RefactorError{
+			Type:    types.InvalidOperation,
+			Message: "cannot move _: a blank name moves with the declaration that holds it, so name the other names of that declaration",
+		}
+	}
+
+	// Find the symbol to move
+	resolver := analysis.NewSymbolResolver(ws, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	symbol, err := resolver.ResolveSymbol(sourcePackage, ref.Name)
+	if err != nil {
+		return nil, &types.RefactorError{
+			Type:    types.SymbolNotFound,
+			Message: fmt.Sprintf("symbol not found: %s", ref.Name),
+			Cause:   err,
+		}
+	}
+
+	if err := op.memberRefusal(ws, sourcePackage, symbol); err != nil {
+		return nil, err
+	}
+
+	if err := embedRefusal(sourcePackage, symbol); err != nil {
+		return nil, err
+	}
+
+	return sourcePackage, nil
 }
 
 func (op *MoveSymbolOperation) sourcePackageOf(ws *types.Workspace, ref types.QualifiedSymbol) (*types.Package, error) {
@@ -467,6 +478,11 @@ func (op *MoveSymbolOperation) Execute(ws *types.Workspace) (*types.RefactoringP
 	op.target = targetPackage.Path
 
 	err = op.checkImportCycles(ws, moving, uses, survivingReferences, targetPackage.Path)
+	if err != nil {
+		return nil, err
+	}
+
+	err = checkInternal(ws, moving, uses, survivingReferences, targetPackage.Path)
 	if err != nil {
 		return nil, err
 	}

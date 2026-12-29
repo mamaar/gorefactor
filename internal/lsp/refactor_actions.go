@@ -60,6 +60,8 @@ var refactorings = []refactorAction{
 	{refactorRewrite + ".splitLines", rewriter("Split lines", refactor.SplitLinesChanges)},
 	{refactorRewrite + ".joinLines", rewriter("Join lines", refactor.JoinLinesChanges)},
 	{refactorRewrite + ".changeQuote", rewriter("Change string quotes", refactor.ChangeQuoteChanges)},
+	{moveSymbolKind, moveSymbol},
+	{implementInterfaceKind, implementInterface},
 	{sourceAddTest, addTest},
 }
 
@@ -82,8 +84,9 @@ type selected struct {
 	canFill func(offset int) bool
 	// canDeclare reports whether the member selected at an offset can be declared.
 	canDeclare func(offset int) bool
-	// createsFiles says that the client creates a file when an edit asks it to.
-	createsFiles bool
+	// createsFiles says that the client creates a file when an edit asks it to,
+	// and prompts that it asks what a command needs.
+	createsFiles, prompts bool
 }
 
 // selection parses the file at path; ok is false when it does not parse, which
@@ -115,6 +118,7 @@ func (s *server) selection(
 		path: path, content: content, fset: token.NewFileSet(), from: from, to: to,
 		methodDecls:  snap.MethodDecls,
 		createsFiles: s.createsFiles && s.documentChanges,
+		prompts:      s.prompts,
 	}
 
 	pkg, known, err := snap.PackageOf(path)

@@ -34,6 +34,8 @@ type refactoring struct {
 	repairs []navigation.Diagnostic
 	// disabled says why the action cannot be run; prepare is then nil.
 	disabled string
+	// asks is what the action is prompted for; prepare is then nil.
+	asks *question
 }
 
 // refactorAction is one kind of code action. find tells cheaply, mostly from the
@@ -61,8 +63,10 @@ func (s *server) refactorActions(
 
 	for _, a := range refactorings {
 		// Unasked, a client that cannot resolve gets the repairs alone: the
-		// others would be planned at every move.
-		if wanted(only, a.kind) && (s.resolvesActions || len(only) > 0 || strings.HasPrefix(a.kind, quickFix+".")) {
+		// others would be planned at every move. Prompted ones are planned
+		// when they are run.
+		unasked := !s.resolvesActions && len(only) == 0 && !strings.HasPrefix(a.kind, quickFix+".")
+		if wanted(only, a.kind) && (!unasked || isPrompted(a.kind)) {
 			offered = append(offered, a)
 		}
 	}
@@ -95,6 +99,11 @@ func (s *server) refactorActions(
 			continue
 		}
 
+		if r.asks != nil {
+			actions = append(actions, promptedAction(a.kind, r, uri, within, content))
+			continue
+		}
+
 		action := codeAction{
 			Title: r.title, Kind: a.kind, Data: &actionData{Kind: a.kind, URI: uri, Range: within, Version: version},
 		}
@@ -116,7 +125,7 @@ func (s *server) refactorActions(
 	planned := actions[:0]
 
 	for _, a := range actions {
-		if a.Disabled != nil {
+		if a.Disabled != nil || a.Command != nil {
 			planned = append(planned, a)
 			continue
 		}
@@ -210,23 +219,9 @@ func (s *server) refactorEdit(
 		return nil, refused(err)
 	}
 
-	roots := snap.ModuleRoots()
-	req := &renameRequest{target: r.signature, open: snap.Overlay(), root: rootOf(roots, path)}
-	req.dirs = []string{req.root}
-
-	if req.root == "" {
-		return nil, refused(errors.New("the file is in no module of the workspace"))
-	}
-
-	if t := r.signature; t != nil {
-		linked, err := analysis.LinkedModules(roots, req.root)
-
-		switch {
-		case err == nil:
-			req.dirs = linked
-		case token.IsExported(t.Name):
-			return nil, refused(err)
-		}
+	req, err := refactoringRequest(snap, path, r.signature)
+	if err != nil {
+		return nil, err
 	}
 
 	versions := s.diagnosis.versions()
@@ -243,6 +238,31 @@ func (s *server) refactorEdit(
 	s.warnOfGenerated(req.root, "refactoring", generated)
 
 	return s.operationsEditOf(files, versions)
+}
+
+// refactoringRequest is what planning from the file at path needs: the text of
+// the open documents, and the modules that use signature.
+func refactoringRequest(snap *navigation.Snapshot, path string, signature *navigation.Target) (*renameRequest, error) {
+	roots := snap.ModuleRoots()
+	req := &renameRequest{target: signature, open: snap.Overlay(), root: rootOf(roots, path)}
+	req.dirs = []string{req.root}
+
+	if req.root == "" {
+		return nil, refused(errors.New("the file is in no module of the workspace"))
+	}
+
+	if signature != nil {
+		linked, err := analysis.LinkedModules(roots, req.root)
+
+		switch {
+		case err == nil:
+			req.dirs = linked
+		case token.IsExported(signature.Name):
+			return nil, refused(err)
+		}
+	}
+
+	return req, nil
 }
 
 // operationsEditOf renders files, creating those that are new and renaming
@@ -332,6 +352,55 @@ func (s *server) newText(f fileEdit) ([]textEdit, error) {
 func (s *server) planRefactoring(
 	ctx context.Context, req *renameRequest, path string, plan planner,
 ) ([]fileEdit, []string, error) {
+	var (
+		files     []fileEdit
+		generated []string
+	)
+
+	err := s.planning(ctx, req, path, func(engine *refactor.DefaultEngine, ws *types.Workspace) error {
+		planned, err := plan(engine, ws)
+		if err != nil {
+			return planRefused(req.root, err)
+		}
+
+		err = checkPlan(req.root, planned)
+		if err != nil {
+			return planRefused(req.root, err)
+		}
+
+		set := engine.WorkspaceSet()
+
+		files, err = editsOf(set, planned)
+		if err != nil {
+			return err
+		}
+
+		err = outdated(set, req, files)
+		if err != nil {
+			return err
+		}
+
+		for _, f := range files {
+			if refactor.IsGeneratedSource(f.path, f.content) {
+				generated = append(generated, f.path)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return files, generated, nil
+}
+
+// planning runs f on an engine that has what req needs, with the view that
+// builds the file at path. No other planning runs meanwhile.
+func (s *server) planning(
+	ctx context.Context, req *renameRequest, path string,
+	f func(engine *refactor.DefaultEngine, ws *types.Workspace) error,
+) error {
 	r := s.refactorer
 
 	r.mu.Lock()
@@ -339,7 +408,7 @@ func (s *server) planRefactoring(
 
 	err := ctx.Err()
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 
 	r.sync(req.open)
@@ -348,7 +417,7 @@ func (s *server) planRefactoring(
 	if engine == nil {
 		engine, err = r.engine(req.dirs, s.nav.Loading)
 		if err != nil {
-			return nil, nil, refused(err)
+			return refused(err)
 		}
 	}
 
@@ -357,44 +426,16 @@ func (s *server) planRefactoring(
 	if req.target != nil {
 		err := checkSyntaxErrors(set, req)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
 	}
 
 	ws, err := workspaceWith(set, path)
 	if err != nil {
-		return nil, nil, refused(err)
+		return refused(err)
 	}
 
-	planned, err := plan(engine, ws)
-	if err != nil {
-		return nil, nil, planRefused(req.root, err)
-	}
-
-	err = checkPlan(req.root, planned)
-	if err != nil {
-		return nil, nil, planRefused(req.root, err)
-	}
-
-	files, err := editsOf(set, planned)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	err = outdated(set, req, files)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var generated []string
-
-	for _, f := range files {
-		if refactor.IsGeneratedSource(f.path, f.content) {
-			generated = append(generated, f.path)
-		}
-	}
-
-	return files, generated, nil
+	return f(engine, ws)
 }
 
 // planRefused is refused for a planner's error: the reason and the first place

@@ -612,7 +612,8 @@ var moduleMethods = map[string]moduleMethod{
 // apartFromPackages returns how to answer m when it is a command or about a
 // module file. Neither holds a snapshot, which would keep edits waiting.
 func (s *server) apartFromPackages(m message) (answer func(context.Context) (any, error), ok bool) {
-	if m.Method == executeCommandMethod {
+	// The prompted commands read the packages, and are methods.
+	if m.Method == executeCommandMethod && !runsPrompted(m.Params) {
 		return func(ctx context.Context) (any, error) { return s.executeCommand(ctx, m.Params) }, true
 	}
 

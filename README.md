@@ -196,6 +196,17 @@ and `{"kind":"delete","uri":…}` after them, only to a client with `documentCha
 | `refactor.rewrite.removeParam`, `.moveParamLeft`, `.moveParamRight` | the name of a parameter |
 | `refactor.rewrite.groupParams` | two or more selected parameters |
 
+Two actions are told something first. They carry a command and are offered only to a client that declares
+`workspace.applyEdit` and `experimental.interactiveResolve.inputTypes` with `string` and `enum`, gopls's extension. The
+client sends the command to `command/resolve`, answers the `formFields` of the reply in `formAnswers` until the reply
+has none, and then sends it to `workspace/executeCommand`, which ends in `workspace/applyEdit`. A field's `error` says why
+the answer is refused. The command holds for the text its action was offered on only.
+
+| Kind, command | Offered on | Asks for |
+|---|---|---|
+| `refactor.move.symbol`, `gorefactor.moveSymbol` | the name of a package-level declaration outside test files | a package of the module that can take it: not `main`, none that declares the name, that the move would close an import cycle with, or that needs a hidden `internal` package. A type takes its methods, and constructors that need it. Refused when it would delete the last file of a package that a blank import names, and whatever `move_symbol` refuses |
+| `refactor.rewrite.implementInterface`, `gorefactor.implementInterface` | the name of a type that is not an interface or alias, outside test files | an interface of the workspace or of a package its module imports directly, or `error`, that the type lacks methods of and can be given them |
+
 New names (`extracted`, `value`, `constant`, `params`) are ones the package does not use yet; rename them afterwards.
 Generic functions are refused where the planners cannot write their type parameters. A refactoring that edits generated
 files is warned about as a rename is.
@@ -225,8 +236,8 @@ Generating and extracting refuse, naming the file, to declare what a file that t
 | `refactor.rewrite.changeQuote` | a string literal, not an import path | backquotes, or quotes for a raw one; a string that a raw literal cannot hold (a backquote, a carriage return, not UTF-8) or would show nothing of (control characters, a space of no width, a change of the writing direction) stays as it is |
 | `source.addTest` | the name of a function that is not generic | a table test in the file's test file. A new test file needs a client that creates files, and has the build line of the function's file. A result that is a func is compared with nil |
 
-The MCP tool `implement_interface` does what `quickfix.stubMethods` does, for a named type and interface, generic ones
-and those outside the workspace included.
+The MCP tool `implement_interface` and the command `gorefactor.implementInterface` do what `quickfix.stubMethods`
+does, for a named type and interface, generic ones and those outside the workspace included.
 
 ### Rename
 
@@ -429,7 +440,7 @@ If `gorefactor-lint` prints `analysis skipped due to errors in package` for the 
 | Tool | Description |
 |------|-------------|
 | `implement_interface` | Declare the methods a type lacks to implement an interface (`io.Reader`, `shapes.Shape`, `Set[int]`), with bodies that panic |
-| `move_symbol` | Move a function, type, constant, or variable between packages; refused when it would leave another build configuration broken |
+| `move_symbol` | Move a function, type, constant, or variable between packages; refused when it would leave another build configuration broken, or make a package import an `internal` one it cannot see |
 | `move_package` | Move an entire package to a new location. Non-Go files move with it (embed assets, `testdata`, scripts, with their file modes), and so does every file below it that no other package owns: a file stays behind when a directory between the package and the file directly holds `.go` files outside `testdata`, or a `go.mod`. A symlink or a `.git` directory among the carried files is refused, and so is a target file that already exists. Empty directories are not moved. Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |
 | `move_dir` | Move a directory of packages. Every other file under it moves too, hidden files included, with its file mode. A symlink, a `.git` directory outside `testdata`, a `go.mod` below the directory (outside `testdata`), or an existing target file is refused. Empty directories are not moved. Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |
 | `move_packages` | Move multiple packages at once, planned as one move: packages that import each other and files that import several of them see every new path and name. A mapping that shares a source or target with another is refused, and so is a target that already holds Go files. Non-Go files move with each package as for `move_package` (embed assets, `testdata`, scripts, with their file modes; files of a nested package or module stay). Uses of the old package name are renamed; a file that cannot be renamed safely keeps the old name as an import alias and is listed in `skipped_sites`. Aliased and dot imports are only re-pathed. |

@@ -128,6 +128,7 @@ type server struct {
 	deletesFiles    bool // and deletes them
 	renamesFiles    bool // and renames them
 	disablesActions bool // the client lists actions it cannot run
+	prompts         bool // the client asks what a command needs, and applies edits
 	completions     completionSupport
 
 	foldsLines        bool // the client folds whole lines only
@@ -181,6 +182,8 @@ var methods = map[string]method{
 	"callHierarchy/outgoingCalls":       (*server).outgoingCalls,
 	"completionItem/resolve":            (*server).resolveCompletion,
 	"codeAction/resolve":                (*server).resolveCodeAction,
+	commandResolveMethod:                (*server).resolveCommand,
+	executeCommandMethod:                (*server).executePrompted,
 	"textDocument/codeAction":           (*server).codeAction,
 	"textDocument/completion":           (*server).completion,
 	"textDocument/definition":           (*server).definition,
@@ -862,6 +865,11 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 		WorkspaceFolders []workspaceFolder `json:"workspaceFolders"`
 		Options          *hintSettings     `json:"initializationOptions"`
 		Capabilities     struct {
+			Experimental struct {
+				InteractiveResolve struct {
+					InputTypes []string `json:"inputTypes"`
+				} `json:"interactiveResolve"`
+			} `json:"experimental"`
 			TextDocument struct {
 				PublishDiagnostics *struct{} `json:"publishDiagnostics"`
 				Hover              struct {
@@ -963,6 +971,8 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.resolvesActions = slices.Contains(p.Capabilities.TextDocument.CodeAction.ResolveSupport.Properties, "edit")
 	s.disablesActions = p.Capabilities.TextDocument.CodeAction.DisabledSupport
 	s.appliesEdits = p.Capabilities.Workspace.ApplyEdit
+	inputs := p.Capabilities.Experimental.InteractiveResolve.InputTypes
+	s.prompts = s.appliesEdits && slices.Contains(inputs, "string") && slices.Contains(inputs, "enum")
 	operations := p.Capabilities.Workspace.WorkspaceEdit.ResourceOperations
 	s.createsFiles = slices.Contains(operations, "create")
 	s.deletesFiles = slices.Contains(operations, "delete")
@@ -979,6 +989,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	kinds := []string{quickFix, sourceFixAll, organizeImports, refactorExtract, refactorInline, refactorRewrite, sourceAddTest}
 	if s.appliesEdits {
 		kinds = append(kinds, tidyKind)
+	}
+
+	if s.prompts {
+		kinds = append(kinds, refactorMove)
 	}
 
 	capabilities := map[string]any{
@@ -1018,7 +1032,16 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	}
 
 	if s.appliesEdits {
-		capabilities["executeCommandProvider"] = map[string]any{"commands": []string{tidyCommand, addRequirementCommand}}
+		commands := []string{tidyCommand, addRequirementCommand}
+		if s.prompts {
+			commands = append(commands, moveSymbolCommand, implementInterfaceCommand)
+		}
+
+		capabilities["executeCommandProvider"] = map[string]any{"commands": commands}
+	}
+
+	if s.prompts {
+		capabilities["experimental"] = map[string]any{"interactiveResolveProvider": map[string]any{"kinds": []string{"command"}}}
 	}
 
 	// A client that takes pushes and pulls too shows each diagnostic twice.

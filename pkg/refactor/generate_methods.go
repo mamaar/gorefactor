@@ -373,6 +373,9 @@ type ImplementInterfaceRequest struct {
 	// Interface is written as the type's package would: "Shape", "io.Reader",
 	// "Set[int]", or with the import path, "example.com/m/shapes.Shape".
 	Interface string
+	// InterfacePackage, when set, is the import path of the package that
+	// declares Interface, which is then its bare name.
+	InterfacePackage string
 	// Pointer is the receiver of a type that has no methods yet.
 	Pointer *bool
 }
@@ -396,7 +399,7 @@ func (e *DefaultEngine) ImplementInterface(ws *types.Workspace, req ImplementInt
 		return nil, err
 	}
 
-	want, err := g.interfaceNamed(pkg, file, named, req.Interface)
+	want, err := g.interfaceNamed(pkg, file, named, req.InterfacePackage, req.Interface)
 	if err != nil {
 		return nil, err
 	}
@@ -418,12 +421,23 @@ func (e *DefaultEngine) ImplementInterface(ws *types.Workspace, req ImplementInt
 	return g.implement(named, req.Pointer, want)
 }
 
-// interfaceNamed returns the interface that text names in file, instantiated
-// with its type arguments, or with the type parameters of t.
-func (g *generator) interfaceNamed(pkg *types.Package, file *types.File, t *gotypes.Named, text string) (gotypes.Type, error) {
+// interfaceNamed returns the interface that text names in file, or in the
+// package at from when that is set, instantiated with its type arguments, or
+// with the type parameters of t.
+func (g *generator) interfaceNamed(pkg *types.Package, file *types.File, t *gotypes.Named, from, text string) (gotypes.Type, error) {
 	name, arguments, generic := strings.Cut(text, "[")
 
-	found, err := g.typeNamed(pkg, file, name)
+	var (
+		found *gotypes.TypeName
+		err   error
+	)
+
+	if from == "" {
+		found, err = g.typeNamed(pkg, file, name)
+	} else {
+		found, err = g.typeAt(from, name)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -548,8 +562,11 @@ func (g *generator) packageNamed(pkg *types.Package, name string) (*gotypes.Pack
 		return nil, refuseGenerating("%s may be %s: write the import path", name, strings.Join(slices.Sorted(maps.Keys(paths)), " or "))
 	}
 
-	p := slices.Collect(maps.Keys(paths))[0]
+	return g.packageAt(slices.Collect(maps.Keys(paths))[0])
+}
 
+// packageAt returns the package at the import path p.
+func (g *generator) packageAt(p string) (*gotypes.Package, error) {
 	dir, ok := g.ws.ImportToPath[p]
 	if ok && g.ws.Packages[dir] != nil && g.ws.Packages[dir].TypesPkg != nil {
 		return g.ws.Packages[dir].TypesPkg, nil
@@ -561,4 +578,19 @@ func (g *generator) packageNamed(pkg *types.Package, name string) (*gotypes.Pack
 	}
 
 	return imported, nil
+}
+
+// typeAt returns the type that the package at the import path p declares as name.
+func (g *generator) typeAt(p, name string) (*gotypes.TypeName, error) {
+	imported, err := g.packageAt(p)
+	if err != nil {
+		return nil, err
+	}
+
+	found, ok := imported.Scope().Lookup(name).(*gotypes.TypeName)
+	if !ok {
+		return nil, refuseGenerating("no type %s is found in %s", name, p)
+	}
+
+	return found, nil
 }

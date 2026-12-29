@@ -204,13 +204,19 @@ func (s *server) executeCommand(ctx context.Context, params json.RawMessage) (an
 		return nil, err
 	}
 
-	message := change.title + ": " + err.Error()
+	return nil, s.commandFailed(change.title, codeRequestFailed, err)
+}
+
+// commandFailed shows the user why the command did not do what title says,
+// which editors leave out for a command, and returns the reply.
+func (s *server) commandFailed(title string, code int, err error) error {
+	message := title + ": " + err.Error()
 
 	const errorMessage = 1 // MessageType
 
 	s.notify("window/showMessage", map[string]any{"type": errorMessage, "message": message})
 
-	return nil, rpcError{Code: codeRequestFailed, Message: message}
+	return rpcError{Code: code, Message: message}
 }
 
 // modChange is a go command that changes go.mod and go.sum.
