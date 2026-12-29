@@ -217,7 +217,7 @@ func (at *selected) linksNames() bool {
 }
 
 func extractToNewFile(at *selected) *refactoring {
-	if !at.createsFiles || at.imports("C") || at.linksNames() || refactor.IsGeneratedSource(at.path, at.content) ||
+	if !at.createsFiles || !at.defaultBuild || at.imports("C") || at.linksNames() || refactor.IsGeneratedSource(at.path, at.content) ||
 		strings.HasSuffix(at.path, "_test.go") && strings.HasSuffix(at.file.Name.Name, "_test") {
 		return nil
 	}

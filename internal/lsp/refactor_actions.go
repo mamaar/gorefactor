@@ -74,8 +74,10 @@ type selected struct {
 	from, to int
 	// siblings are the files in the folder of the file, and methodDecls the
 	// methods of a name that the workspace declares.
-	siblings    []*analysis.SourceFile
-	methodDecls func(name string) []*ast.FuncDecl
+	siblings []*analysis.SourceFile
+	// defaultBuild says the default build, where moves are planned, has the file.
+	defaultBuild bool
+	methodDecls  func(name string) []*ast.FuncDecl
 	// errors returns the compile errors that reach into the selection.
 	errors func() []navigation.Diagnostic
 	// canFill reports whether the literal or switch with the brace at an offset
@@ -127,6 +129,7 @@ func (s *server) selection(
 
 	if known {
 		at.siblings = pkg.View.Sources().Dir(pkg.Dir)
+		at.defaultBuild = pkg.View.Config.Key() == analysis.DefaultBuildConfig().Key()
 	}
 
 	at.canFill = func(offset int) bool {

@@ -540,3 +540,13 @@ func TestServe_PromptingIsAdvertisedAndNeedsNoResolvingClient(t *testing.T) {
 	actions := c.actionsAt(t, filepath.Join(root, name), within)
 	pick(t, actions, "Move F to another package…")
 }
+
+// A pointer type can be given no methods.
+func TestServe_ImplementInterfaceIsNotOfferedOnAPointerType(t *testing.T) {
+	for _, src := range []string{"type |P *int\n", "type |P (*struct{ n int })\n", "type (\n\t|P *int\n\tQ int\n)\n"} {
+		p := prompted(t, map[string]string{"a.go": "package a\n\n" + src})
+		if c := p.command(t, implementInterfaceKind); c != nil {
+			t.Errorf("%q: offered", src)
+		}
+	}
+}

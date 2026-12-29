@@ -509,7 +509,17 @@ func implementInterface(at *selected) *refactoring {
 
 	for _, spec := range group.Specs {
 		t := spec.(*ast.TypeSpec)
-		if _, isInterface := t.Type.(*ast.InterfaceType); t.Name == name && (isInterface || t.Assign.IsValid()) {
+		if t.Name != name {
+			continue
+		}
+
+		// Neither a pointer type nor an interface can be given methods.
+		switch ast.Unparen(t.Type).(type) {
+		case *ast.InterfaceType, *ast.StarExpr:
+			return nil
+		}
+
+		if t.Assign.IsValid() {
 			return nil
 		}
 	}

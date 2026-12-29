@@ -339,6 +339,8 @@ func TestServe_AMoveToANewFileIsNotOfferedWhereItWouldBeRefused(t *testing.T) {
 		{"a linkname directive", source("import _ \"unsafe\"\n\n//go:linkname f runtime.f\nfunc |f()\n\nfunc g() {}\n")},
 		{"a method whose line a comment shares", source("type |T int\n\nfunc (T) f() {} /* starts\nhere */\n\nvar y int\n")},
 		{"declarations that share a line", source("var |x = 1; var y = 2\n\nfunc g() {}\n")},
+		{"a file that the default build leaves out", map[string]string{"a.go": "package a\n", "b_plan9.go": "package a\n\nfunc |f() {}\n\nfunc g() {}\n"}},
+		{"a file that no build has", map[string]string{"a.go": "package a\n", "b.go": "//go:build ignore\n\npackage a\n\nfunc |f() {}\n\nfunc g() {}\n"}},
 		{"an external test file", map[string]string{"a.go": "package a\n", "a_test.go": "package a_test\n\nfunc |f() {}\n\nfunc g() {}\n"}},
 	}
 
@@ -389,11 +391,6 @@ func TestServe_AMoveToANewFileSaysWhyItRefuses(t *testing.T) {
 			"a variable without a value that a function of an initializer reads",
 			source("var x = first()\n\nvar |b int\n\nfunc first() int { println(b); return b }\n"),
 			"x at a.go:3 is initialized after b",
-		},
-		{
-			"a file that the default build leaves out",
-			map[string]string{"a.go": "package a\n", "b_plan9.go": "package a\n\nfunc |f() {}\n\nfunc g() {}\n"},
-			"default configuration",
 		},
 	}
 
