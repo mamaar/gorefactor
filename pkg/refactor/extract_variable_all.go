@@ -287,8 +287,8 @@ func (e *evaluator) localsOf(expr ast.Expr) []*gotypes.Var {
 	return out
 }
 
-// readsShared reports whether expr reads a package variable, or memory that it
-// reaches through a pointer, a slice, a map or a channel.
+// readsShared reports whether evaluating expr reads a package variable, or
+// memory that it reaches through a pointer, a slice, a map or a channel.
 func (e *evaluator) readsShared(expr ast.Expr) bool {
 	found := false
 
@@ -304,6 +304,13 @@ func (e *evaluator) readsShared(expr ast.Expr) bool {
 
 	ast.Inspect(expr, func(n ast.Node) bool {
 		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.UnaryExpr:
+			_, variable := ast.Unparen(n.X).(*ast.Ident)
+			if n.Op == token.AND && variable {
+				return false // the address of a variable stays the same
+			}
 		case *ast.Ident:
 			v, ok := e.info.Uses[n].(*gotypes.Var)
 			found = found || ok && !v.IsField() && v.Parent() == v.Pkg().Scope()

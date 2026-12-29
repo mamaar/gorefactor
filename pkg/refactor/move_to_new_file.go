@@ -50,9 +50,13 @@ func (e *DefaultEngine) MoveToNewFile(req types.MoveToNewFileRequest) (*types.Re
 		return nil, refuseMove("there is no declaration to move")
 	}
 
-	err = e.checkInitializers(ws, source, req.Names)
+	why, err = e.InitOrderObstacle(ws, source.Path, req.Names)
 	if err != nil {
 		return nil, err
+	}
+
+	if why != "" {
+		return nil, refuseMove("%s, and files are initialized in the order of their names", why)
 	}
 
 	move.ToFile, err = e.newFileFor(source.Path, req.Names[0])
@@ -102,47 +106,6 @@ func newFileObstacle(file *types.File, pkg *types.Package) string {
 // harmlessCalls only make a value of their arguments.
 var harmlessCalls = map[string]bool{
 	"errors.New": true, "regexp.MustCompile": true, "strings.NewReplacer": true,
-}
-
-// checkInitializers refuses to move a variable whose initializer may do
-// something: files are initialized in the order of their names.
-func (e *DefaultEngine) checkInitializers(ws *types.Workspace, source *types.File, names []string) error {
-	var eval *evaluator
-
-	for _, d := range source.AST.Decls {
-		gen, ok := d.(*ast.GenDecl)
-		if !ok || gen.Tok != token.VAR {
-			continue
-		}
-
-		for _, spec := range gen.Specs {
-			value := spec.(*ast.ValueSpec)
-			moves := slices.ContainsFunc(value.Names, func(id *ast.Ident) bool { return slices.Contains(names, id.Name) })
-
-			if !moves || len(value.Values) == 0 {
-				continue
-			}
-
-			if eval == nil {
-				var err error
-
-				eval, err = newEvaluator(ws, source.Path, e.parserFor(ws))
-				if err != nil {
-					return err
-				}
-			}
-
-			for _, v := range value.Values {
-				call := eval.firstRun(v)
-				if call != nil {
-					return refuseMove("%s may do something when %s is initialized, and files are initialized in the order of their names",
-						eval.text(call), value.Names[0].Name)
-				}
-			}
-		}
-	}
-
-	return nil
 }
 
 // firstRun returns the first call or receive in expr that is not harmless, or nil.

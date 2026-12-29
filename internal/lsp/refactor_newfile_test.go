@@ -215,6 +215,11 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 			"err_gone.go", []string{"errGone = errors.New", "word"}, []string{"func g()"},
 		},
 		{
+			"variables that read nothing when they are initialized",
+			source("var counter int\n\n«var next = func() int { return counter }\n\nvar at = &counter»\n\nfunc g() {}\n"),
+			"next.go", []string{"var next = func()", "var at = &counter"}, []string{"var counter int"},
+		},
+		{
 			"a method alone",
 			source("type T struct{}\n\nfunc (T) |DoIt() {}\n"),
 			"do_it.go", []string{"func (T) DoIt()"}, []string{"type T struct{}"},
@@ -364,6 +369,21 @@ func TestServe_AMoveToANewFileSaysWhyItRefuses(t *testing.T) {
 			"a call in the arguments of a harmless one",
 			source("import \"errors\"\n\nvar |x = errors.New(name())\n\nfunc name() string { return \"\" }\n"),
 			"name()",
+		},
+		{
+			"a variable that reads what another initializer writes",
+			source("var env = map[string]string{}\n\nvar loaded = load()\n\nvar |home = env[\"HOME\"]\n\nfunc load() bool { env[\"HOME\"] = \"/\"; return true }\n"),
+			`home is initialized at a.go:7 from env["HOME"]`,
+		},
+		{
+			"a variable that a staying initializer that does something reads",
+			source("var x = log(b)\n\nvar y = log(1)\n\nvar |b = 5\n\nfunc log(v int) int { println(v); return v }\n"),
+			"x at a.go:3 is initialized after b",
+		},
+		{
+			"a variable without a value that a function of an initializer reads",
+			source("var x = first()\n\nvar |b int\n\nfunc first() int { println(b); return b }\n"),
+			"x at a.go:3 is initialized after b",
 		},
 		{
 			"a file that the default build leaves out",
