@@ -26,7 +26,7 @@ func hiddenImport(
 		}
 
 		for _, p := range needed {
-			if p != to && !visible(to, p) {
+			if p != to && !mayImport(to, p) {
 				return to, p
 			}
 		}
@@ -36,7 +36,7 @@ func hiddenImport(
 		dir := filepath.Dir(ref.File)
 		from := packagePathToImportPath(ws, dir)
 
-		if dir != target && !visible(from, to) {
+		if dir != target && !mayImport(from, to) {
 			return from, to
 		}
 	}

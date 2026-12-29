@@ -3,7 +3,6 @@ package refactor
 import (
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -337,26 +336,12 @@ func (m *folderMove) checkImports(from, at, content string) error {
 			return refuseFolder("%s would still import %s", m.rel(from), m.oldImport)
 		}
 
-		if (from != at || imported == m.newImport) && !visible(importer, imported) {
+		if (from != at || imported == m.newImport) && !mayImport(importer, imported) {
 			return refuseFolder("%s cannot import %s from %s", m.rel(from), imported, importer)
 		}
 	}
 
 	return nil
-}
-
-// visible reports whether the package at importer may import imported.
-func visible(importer, imported string) bool {
-	parts := strings.Split(imported, "/")
-
-	for i, part := range slices.Backward(parts) {
-		if part == "internal" {
-			parent := strings.Join(parts[:i], "/")
-			return parent == "" || importer == parent || strings.HasPrefix(importer, parent+"/")
-		}
-	}
-
-	return true
 }
 
 // checkEmbeds refuses a move that changes what a //go:embed pattern matches:
@@ -378,7 +363,7 @@ func (m *folderMove) checkEmbeds(moved map[string]string) error {
 
 	for _, dir := range m.tree.Dirs() {
 		for _, f := range m.tree.Dir(dir) {
-			for _, pattern := range embedPatterns(f.AST) {
+			for _, pattern := range analysis.EmbedPatterns(f.AST) {
 				matches := func(file string) bool {
 					rel, err := filepath.Rel(dir, file)
 					return err == nil && filepath.IsLocal(rel) && embedMatches(pattern, filepath.ToSlash(rel))
@@ -404,45 +389,6 @@ func (m *folderMove) checkEmbeds(moved map[string]string) error {
 	}
 
 	return nil
-}
-
-// embedPatterns are the patterns of the //go:embed directives of file.
-func embedPatterns(file *ast.File) []string {
-	if file == nil {
-		return nil
-	}
-
-	var patterns []string
-
-	for _, group := range file.Comments {
-		for _, c := range group.List {
-			rest, ok := strings.CutPrefix(c.Text, "//go:embed ")
-
-			for ok {
-				rest = strings.TrimSpace(rest)
-
-				var pattern string
-
-				quoted, err := strconv.QuotedPrefix(rest)
-
-				switch {
-				case rest == "":
-					ok = false
-					continue
-				case err == nil:
-					rest = rest[len(quoted):]
-					pattern, _ = strconv.Unquote(quoted)
-				default:
-					pattern = strings.Fields(rest)[0]
-					rest = rest[len(pattern):]
-				}
-
-				patterns = append(patterns, strings.TrimPrefix(pattern, "all:"))
-			}
-		}
-	}
-
-	return patterns
 }
 
 // embedMatches reports whether pattern matches file or a folder that holds it.

@@ -74,7 +74,7 @@ func (e *DefaultEngine) InterfacesToImplement(ws *types.Workspace, dir, typeName
 
 	for _, p := range slices.Sorted(maps.Keys(candidates)) {
 		candidate := candidates[p]
-		if p != own && (candidate.Name() == "main" || !visible(own, p)) {
+		if p != own && (candidate.Name() == "main" || !mayImport(own, p)) {
 			continue
 		}
 
