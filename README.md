@@ -321,7 +321,8 @@ gorefactor's analyzers (hints), pushed to a client that takes `publishDiagnostic
 unnecessary, and `//nolint` is honoured.
 
 A client that takes `publishDiagnostics` also gets the compile errors of the files that are not open, in every package
-of the workspace's modules, test and generated files included, under the default build configuration: once the modules
+of the workspace's modules, test and generated files included, but not those of the module cache or the standard
+library, under the default build configuration: once the modules
 are loaded, and then for the changed packages and those that import them. They come without a version. A file that no
 longer has errors, or is gone, gets an empty list, and closing a document leaves its compile errors and drops its other
 findings. Vet and gorefactor findings are of open documents only.

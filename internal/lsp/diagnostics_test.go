@@ -36,7 +36,8 @@ func editor(t *testing.T, root string) *client {
 
 // publishedFor reads until the server publishes diagnostics of path that ok
 // accepts, and returns them. seen is called with every publication before.
-func (c *client) publishedFor(tb testing.TB, path string, ok func(published) bool) published {
+// Diagnostics of a file of never fail the test.
+func (c *client) publishedFor(tb testing.TB, path string, ok func(published) bool, never ...string) published {
 	tb.Helper()
 
 	stop := time.AfterFunc(patience, func() { _ = c.outW.Close() })
@@ -53,6 +54,10 @@ func (c *client) publishedFor(tb testing.TB, path string, ok func(published) boo
 		err := json.Unmarshal(r.Params, &p)
 		if err != nil {
 			tb.Fatal(err)
+		}
+
+		if len(p.Diagnostics) > 0 && slices.ContainsFunc(never, func(path string) bool { return p.URI == uriOf(path) }) {
+			tb.Fatalf("published %s: %v", p.URI, lines(p.Diagnostics))
 		}
 
 		if p.URI == uriOf(path) && ok(p) {

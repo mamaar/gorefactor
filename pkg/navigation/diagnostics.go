@@ -85,8 +85,13 @@ func InModule(root, dir string) bool {
 // errors is not checked, as the compiler does not.
 func CompileErrors(ctx context.Context, v *analysis.View, dir string) ([]Diagnostic, error) {
 	found := syntaxErrors(v, dir, true)
-	if len(found) > 0 || importsBroken(v, dir) {
+	if len(found) > 0 {
 		return found, nil
+	}
+
+	broken, err := importsBroken(v, dir)
+	if err != nil || broken {
+		return nil, err
 	}
 
 	pkg := v.Workspace.Packages[dir]
@@ -94,7 +99,12 @@ func CompileErrors(ctx context.Context, v *analysis.View, dir string) ([]Diagnos
 		return nil, ctx.Err()
 	}
 
-	err := v.Parser.EnsureTypeCheckedInOrder(ctx, v.Workspace, []string{dir})
+	graph, err := imports(v)
+	if err != nil {
+		return nil, err
+	}
+
+	err = v.Parser.EnsureTypeCheckedAlong(ctx, v.Workspace, graph.union, []string{dir})
 	if err != nil {
 		return nil, err
 	}
@@ -174,16 +184,37 @@ func syntaxErrors(v *analysis.View, dir string, tests bool) []Diagnostic {
 	return found
 }
 
+// importGraph is the import graph of a view, built once until its sources change.
+type importGraph struct {
+	production, union map[string][]string
+}
+
+func imports(v *analysis.View) (importGraph, error) {
+	built, err := v.Derived("navigation.imports", func() (any, error) {
+		g := analysis.ImportGraph(v.Workspace)
+		return importGraph{g.Production, g.Union()}, nil
+	})
+	if err != nil {
+		return importGraph{}, fmt.Errorf("import graph: %w", err)
+	}
+
+	return built.(importGraph), nil //nolint:forcetypeassert // only the above uses the key
+}
+
 // importsBroken reports whether the package at dir imports, directly or not,
 // one with syntax errors.
-func importsBroken(v *analysis.View, dir string) bool {
-	imports := analysis.ImportGraph(v.Workspace).Production
+func importsBroken(v *analysis.View, dir string) (bool, error) {
+	graph, err := imports(v)
+	if err != nil {
+		return false, err
+	}
+
 	seen := map[string]bool{dir: true}
 
 	var broken func(dir string) bool
 
 	broken = func(dir string) bool {
-		return slices.ContainsFunc(imports[dir], func(dep string) bool {
+		return slices.ContainsFunc(graph.production[dir], func(dep string) bool {
 			if seen[dep] {
 				return false
 			}
@@ -194,7 +225,7 @@ func importsBroken(v *analysis.View, dir string) bool {
 		})
 	}
 
-	return broken(dir)
+	return broken(dir), nil
 }
 
 func fileOf(pkg *types.Package, path string) *ast.File {
@@ -279,11 +310,20 @@ func Analyze(
 	ctx context.Context, v *analysis.View, dir string, list []*goanalysis.Analyzer, opts ...analyzers.Option,
 ) (*Analysis, error) {
 	pkg := v.Workspace.Packages[dir]
-	if pkg == nil || len(syntaxErrors(v, dir, true)) > 0 || importsBroken(v, dir) {
+	if pkg == nil || len(syntaxErrors(v, dir, true)) > 0 {
 		return &Analysis{view: v}, ctx.Err()
 	}
 
-	err := v.Parser.EnsureTypeCheckedInOrder(ctx, v.Workspace, []string{dir})
+	broken, err := importsBroken(v, dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if broken {
+		return &Analysis{view: v}, ctx.Err()
+	}
+
+	err = v.Parser.EnsureTypeCheckedInOrder(ctx, v.Workspace, []string{dir})
 	if err != nil {
 		return nil, err
 	}
@@ -373,30 +413,101 @@ type Package struct {
 	Dir  string
 }
 
-// PackageDirs returns the directories that hold the packages of the modules.
-func (s *Snapshot) PackageDirs() []string {
+// PackageDirs returns the directories that hold the packages of the modules,
+// those of the module cache and the standard library left out.
+func (s *Snapshot) PackageDirs() ([]string, error) {
 	var out []string
 
 	for _, m := range s.n.modules {
 		for _, dir := range m.set.Sources().Dirs() {
-			if s.n.moduleOfDir(dir) == m {
+			_, ok, err := s.PackageIn(dir)
+			if err != nil {
+				return nil, err
+			}
+
+			if ok && s.n.moduleOfDir(dir) == m {
 				out = append(out, dir)
 			}
 		}
 	}
 
-	return out
+	return out, nil
 }
 
 // PackageIn returns the package at dir as the default build configuration sees
-// it, or false if no module holds Go files there.
-func (s *Snapshot) PackageIn(dir string) (Package, bool) {
+// it, or false if no module holds Go files there, or dir is in the module cache
+// or the standard library.
+func (s *Snapshot) PackageIn(dir string) (Package, bool, error) {
 	m := s.n.moduleOfDir(dir)
 	if m == nil || len(m.set.Sources().Dir(dir)) == 0 {
-		return Package{}, false
+		return Package{}, false, nil
 	}
 
-	return Package{m.set.Primary(), dir}, true
+	goroot, modcache, err := s.n.goDirs()
+	if err != nil {
+		return Package{}, false, err
+	}
+
+	if within(modcache, dir) || within(goroot, dir) {
+		return Package{}, false, nil
+	}
+
+	return Package{m.set.Primary(), dir}, true, nil
+}
+
+// ImportOrder returns dirs with every package after those of dirs that it
+// imports, directly or not, so that checking them in turn checks one at a time.
+func (s *Snapshot) ImportOrder(dirs []string) ([]string, error) {
+	wanted := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		wanted[dir] = true
+	}
+
+	var (
+		out     []string
+		failure error
+		visit   func(dir string)
+	)
+
+	seen := make(map[string]bool)
+	visit = func(dir string) {
+		if seen[dir] {
+			return
+		}
+
+		seen[dir] = true
+
+		if m := s.n.moduleOfDir(dir); m != nil {
+			graph, err := imports(m.set.Primary())
+			failure = cmp.Or(failure, err)
+
+			for _, dep := range graph.union[dir] {
+				visit(dep)
+			}
+		}
+
+		if wanted[dir] {
+			out = append(out, dir)
+		}
+	}
+
+	for _, dir := range slices.Sorted(slices.Values(dirs)) {
+		visit(dir)
+	}
+
+	return out, failure
+}
+
+// Text returns the text of the file at path that was checked, or that of a file
+// no module holds as it reads now.
+func (s *Snapshot) Text(path string) ([]byte, error) {
+	if m := s.n.moduleOf(path); m != nil {
+		if f := m.set.Sources().File(path); f != nil {
+			return f.Content, nil
+		}
+	}
+
+	return s.ReadFile(path)
 }
 
 // PackageOf returns the package of the .go file at path, or false if no module

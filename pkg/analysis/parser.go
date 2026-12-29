@@ -539,7 +539,12 @@ func (p *GoParser) EnsureAllTypeCheckedContext(ctx context.Context, ws *types.Wo
 // EnsureTypeCheckedInOrder is EnsureAllTypeCheckedContext for the packages at
 // dirs and those they import.
 func (p *GoParser) EnsureTypeCheckedInOrder(ctx context.Context, ws *types.Workspace, dirs []string) error {
-	imports := ImportGraph(ws).Union()
+	return p.EnsureTypeCheckedAlong(ctx, ws, ImportGraph(ws).Union(), dirs)
+}
+
+// EnsureTypeCheckedAlong is EnsureTypeCheckedInOrder for a caller that holds
+// the union of ws's import graph.
+func (p *GoParser) EnsureTypeCheckedAlong(ctx context.Context, ws *types.Workspace, imports map[string][]string, dirs []string) error {
 	seen := make(map[string]bool, len(ws.Packages))
 
 	var visit func(dir string)

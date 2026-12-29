@@ -37,23 +37,29 @@ func TestServe_PublishesCompileErrorsOfUnopenedFiles(t *testing.T) {
 	importer, test := filepath.Join(root, "c/c.go"), filepath.Join(root, "c/c_test.go")
 	c := editor(t, root)
 
-	got := c.publishedFor(t, filepath.Join(root, "d/gen.go"), mentions("cannot use"))
+	await := func(path string, ok func(published) bool) published {
+		t.Helper()
+
+		return c.publishedFor(t, path, ok, filepath.Join(root, "d/other.go"), filepath.Join(root, "d/testdata/e.go"))
+	}
+
+	got := await(filepath.Join(root, "d/gen.go"), mentions("cannot use"))
 	if got.Version != 0 {
 		t.Errorf("version %d of a file that is not open", got.Version)
 	}
 
 	c.didOpen(t, declared, declaresV)
-	c.publishedFor(t, declared, clean)
+	await(declared, clean)
 
 	c.change(t, declared, declaresW)
 
 	// Each is published once, in the order of their paths.
-	c.publishedFor(t, importer, mentions("undefined: b.V"))
-	c.publishedFor(t, test, mentions("undefined: b.V"))
+	await(importer, mentions("undefined: b.V"))
+	await(test, mentions("undefined: b.V"))
 
 	c.change(t, declared, declaresV)
-	c.publishedFor(t, importer, clean)
-	c.publishedFor(t, test, clean)
+	await(importer, clean)
+	await(test, clean)
 }
 
 func TestServe_ClosingKeepsTheCompileErrorsAndDropsTheFindings(t *testing.T) {
@@ -263,4 +269,221 @@ func TestServe_AnEditStopsThePassOverUnopenedFilesWhichThenGoesOn(t *testing.T) 
 	for _, pkg := range []string{"p2", "p3", "p4"} {
 		wantNext(of(pkg), "cannot use")
 	}
+}
+
+// held records the directories the pass over unopened files looks at, and has
+// it wait before those that block says to.
+type held struct {
+	mu     sync.Mutex
+	passed []string
+}
+
+func holdPass(t *testing.T, root string, block func(dir string, seen []string)) *held {
+	t.Helper()
+
+	h := &held{}
+	hook := checkingUnopened
+	checkingUnopened = func(dir string) {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			t.Error(err)
+		}
+
+		h.mu.Lock()
+		h.passed = append(h.passed, filepath.ToSlash(rel))
+		seen := slices.Clone(h.passed)
+		h.mu.Unlock()
+
+		block(filepath.ToSlash(rel), seen)
+	}
+
+	t.Cleanup(func() { checkingUnopened = hook })
+
+	return h
+}
+
+func (h *held) seen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return slices.Clone(h.passed)
+}
+
+func TestServe_ChecksUnopenedPackagesAfterThoseTheyImport(t *testing.T) {
+	root := writeFiles(t, map[string]string{
+		"go.mod":        goModFile,
+		"cmd/m/m.go":    "package m\n\nimport \"example.com/a/lib\"\n\nvar x int = \"\"\nvar _ = lib.V\n",
+		"lib/lib.go":    "package lib\n\nimport \"example.com/a/zz\"\n\nvar V = zz.V\n",
+		"zz/zz.go":      "package zz\n\nvar V = 1\n",
+		"lib/l_test.go": "package lib\n",
+	})
+	h := holdPass(t, root, func(string, []string) {})
+	c := editor(t, root)
+
+	c.publishedFor(t, filepath.Join(root, "cmd/m/m.go"), mentions("cannot use"))
+
+	if got, want := h.seen(), []string{"zz", "lib", "cmd/m"}; !slices.Equal(got, want) {
+		t.Errorf("checked %v, want %v", got, want)
+	}
+}
+
+func TestServe_ReportsTheUnopenedFilesOfTheFoldersServed(t *testing.T) {
+	change := func(t *testing.T, c *client, added, removed []string) {
+		t.Helper()
+
+		folders := func(paths []string) []any {
+			out := []any{}
+			for _, path := range paths {
+				out = append(out, map[string]any{"uri": uriOf(path)})
+			}
+
+			return out
+		}
+		c.send(t, map[string]any{"method": "workspace/didChangeWorkspaceFolders", "params": map[string]any{
+			"event": map[string]any{"added": folders(added), "removed": folders(removed)},
+		}})
+	}
+	// A folder may be named as a file is.
+	files := map[string]string{"lib.go/go.mod": goModFile, "lib.go/p.go": mistyped, "ok/go.mod": goModFile, "ok/a.go": mistyped}
+
+	t.Run("added and removed", func(t *testing.T) {
+		root := writeFiles(t, files)
+		lib, path := filepath.Join(root, "lib.go"), filepath.Join(root, "lib.go/p.go")
+		c := editor(t, filepath.Join(root, "ok"))
+
+		// Only once all there was to start with has been looked at.
+		c.publishedFor(t, filepath.Join(root, "ok/a.go"), mentions("cannot use"))
+		change(t, c, []string{lib}, nil)
+		c.publishedFor(t, path, mentions("cannot use"))
+		change(t, c, nil, []string{lib})
+		c.publishedFor(t, path, clean)
+	})
+
+	t.Run("the last one removed", func(t *testing.T) {
+		root := writeFiles(t, files)
+		lib, path := filepath.Join(root, "lib.go"), filepath.Join(root, "lib.go/p.go")
+		c := editor(t, lib)
+
+		c.publishedFor(t, path, mentions("cannot use"))
+		change(t, c, nil, []string{lib})
+		c.publishedFor(t, path, clean)
+	})
+}
+
+func TestServe_ReportsUnopenedFilesByTheTextThatWasChecked(t *testing.T) {
+	const importer = "package c\n\nimport \"example.com/a/b\"\n\nvar x int = \"\"\nvar _ = b.V\n"
+
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "b/b.go": declaresV, "c/c.go": importer})
+	declared, path := filepath.Join(root, "b/b.go"), filepath.Join(root, "c/c.go")
+	c := watchingEditor(t, root)
+
+	c.publishedFor(t, path, mentions("cannot use"))
+
+	// The server is not told.
+	err := os.WriteFile(path, []byte("package c\n"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c.didOpen(t, declared, declaresW)
+
+	got := c.publishedFor(t, path, func(published) bool { return true })
+	wantLines(t, got.Diagnostics,
+		`4:12-4:14 1 compiler: cannot use "" (untyped string constant) as int value in variable declaration`,
+		`5:10-5:11 1 compiler: undefined: b.V`,
+	)
+}
+
+func TestServe_ASaveDoesNotWaitForThePassOverUnopenedFiles(t *testing.T) {
+	const source = "package a\n\nfunc Unused() {}\n"
+
+	files := map[string]string{"go.mod": goModFile, "a/a.go": source}
+	for _, pkg := range []string{"p1", "p2", "p3", "p4"} {
+		files[pkg+"/p.go"] = "package " + pkg + "\n"
+	}
+
+	root := writeFiles(t, files)
+	path := filepath.Join(root, "a/a.go")
+
+	atP2, atP3 := make(chan struct{}), make(chan struct{})
+	goOn, end := make(chan struct{}), make(chan struct{})
+	holdP2 := sync.OnceFunc(func() {
+		close(atP2)
+		<-goOn
+	})
+	holdP3 := sync.OnceFunc(func() {
+		close(atP3)
+		<-end
+	})
+	h := holdPass(t, root, func(dir string, _ []string) {
+		switch dir {
+		case "p2":
+			holdP2()
+		case "p3":
+			holdP3()
+		}
+	})
+
+	analyzed := make(chan struct{})
+	hook := analyzedModule
+	analyzedModule = sync.OnceFunc(func() { close(analyzed) })
+
+	t.Cleanup(func() { analyzedModule = hook })
+
+	c := connect(t)
+	// Runs before the server is waited for.
+	t.Cleanup(func() { close(end) })
+
+	r := c.ask(t, "initialize", map[string]any{
+		"rootUri":      uriOf(root),
+		"capabilities": map[string]any{"textDocument": map[string]any{"publishDiagnostics": map[string]any{}}},
+	})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	// Before the server starts on the workspace, so that the pass is one.
+	c.didOpen(t, path, source)
+	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
+	c.publishedFor(t, path, clean)
+
+	wait := func(reached <-chan struct{}, what string) {
+		t.Helper()
+
+		select {
+		case <-reached:
+		case <-time.After(patience):
+			t.Fatal(what)
+		}
+	}
+	wait(atP2, "p2 was not reached")
+	c.send(t, map[string]any{"method": "textDocument/didSave", "params": map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+	}})
+	wait(analyzed, "the module was not analyzed")
+
+	before := len(h.seen())
+
+	close(goOn)
+
+	c.publishedFor(t, path, mentions("unusedexport"))
+	wait(atP3, "the pass did not go on")
+
+	// The text is as it was, so what was checked is not checked again.
+	if got := h.seen()[before:]; !slices.Equal(got, []string{"p3"}) {
+		t.Errorf("then checked %v, want p3", got)
+	}
+}
+
+func TestServe_APackageThatPanicsDoesNotHideTheOthers(t *testing.T) {
+	root := writeFiles(t, map[string]string{"go.mod": goModFile, "p1/p.go": mistyped, "p2/p.go": mistyped})
+
+	holdPass(t, root, func(dir string, _ []string) {
+		if dir == "p1" {
+			panic("boom")
+		}
+	})
+
+	c := editor(t, root)
+	c.publishedFor(t, filepath.Join(root, "p2/p.go"), mentions("cannot use"))
 }

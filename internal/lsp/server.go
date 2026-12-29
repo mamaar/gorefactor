@@ -448,7 +448,7 @@ func (s *server) initialized() {
 	}
 
 	if s.publishes {
-		s.diagnosis.change(s.ctx, time.Time{}, s.folders...) // the folders, to report what is in them, at once
+		s.diagnosis.changeAll(s.ctx, time.Time{}) // to report what there is, at once
 		s.background.Go(s.diagnoseChanges)
 		s.background.Go(s.checkModules)
 		s.background.Go(s.checkModuleFiles)
@@ -753,10 +753,10 @@ func (s *server) useFolders(folders []string) {
 	s.folders = folders
 	arrived := time.Now()
 
-	s.diagnosis.change(s.ctx, arrived, folders...)
+	s.diagnosis.changeAll(s.ctx, arrived)
 	s.refactorer.changed(folders...)
 	s.nav.SetFolders(folders...)
-	s.diagnosis.change(s.ctx, arrived, folders...)
+	s.diagnosis.changeAll(s.ctx, arrived)
 	s.follow()
 
 	s.prepare()

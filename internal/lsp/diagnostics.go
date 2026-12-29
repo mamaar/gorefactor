@@ -1,13 +1,11 @@
 package lsp
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"path/filepath"
@@ -34,6 +32,9 @@ const idle = time.Second
 // checkingUnopened is called before the unopened files of a package are looked
 // at, for tests to hold the server there.
 var checkingUnopened = func(dir string) {}
+
+// analyzedModule is called once the findings of a module are in, for tests.
+var analyzedModule = func() {}
 
 const unnecessaryTag = 1
 
@@ -81,9 +82,12 @@ type diagnosis struct {
 	shown   map[string][]diagnostic
 	changed map[string]bool // directories with changes not yet diagnosed
 	all     bool            // or anything may have changed
-	arrived time.Time       // when the last change did
-	modules map[string]saved
-	toCheck map[string]bool // roots of modules with a saved file
+	// reanalyzed holds the directories of open documents whose module findings
+	// are new, the text being as it was.
+	reanalyzed map[string]bool
+	arrived    time.Time // when the last change did
+	modules    map[string]saved
+	toCheck    map[string]bool // roots of modules with a saved file
 
 	checking     string             // the root of the module under analysis
 	stopChecking context.CancelFunc // ends that analysis
@@ -97,10 +101,12 @@ func newDiagnosis(ctx context.Context) *diagnosis {
 		open:    make(map[string]int),
 		shown:   make(map[string][]diagnostic),
 		changed: make(map[string]bool),
-		modules: make(map[string]saved),
-		toCheck: make(map[string]bool),
-		wake:    make(chan struct{}, 1),
-		saves:   make(chan struct{}, 1),
+
+		reanalyzed: make(map[string]bool),
+		modules:    make(map[string]saved),
+		toCheck:    make(map[string]bool),
+		wake:       make(chan struct{}, 1),
+		saves:      make(chan struct{}, 1),
 	}
 	d.epoch, d.end = context.WithCancel(ctx)
 
@@ -154,9 +160,7 @@ func (d *diagnosis) change(ctx context.Context, arrived time.Time, paths ...stri
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	d.end()
-	d.epoch, d.end = context.WithCancel(ctx)
-	d.arrived = arrived
+	d.restart(ctx, arrived)
 
 	for _, path := range paths {
 		if strings.HasSuffix(path, ".go") {
@@ -167,6 +171,28 @@ func (d *diagnosis) change(ctx context.Context, arrived time.Time, paths ...stri
 	}
 
 	signal(d.wake)
+}
+
+// changeAll is change for one that may reach anything, as of the folders served.
+func (d *diagnosis) changeAll(ctx context.Context, arrived time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.restart(ctx, arrived)
+	d.all = true
+
+	signal(d.wake)
+}
+
+// restart ends the epoch for a change that arrived then. d.mu must be held.
+func (d *diagnosis) restart(ctx context.Context, arrived time.Time) {
+	d.end()
+	d.epoch, d.end = context.WithCancel(ctx)
+
+	// The work a change cuts short must not bring the time of an earlier one back.
+	if arrived.After(d.arrived) {
+		d.arrived = arrived
+	}
 }
 
 // saved queues the module at root to be analyzed, ending an analysis of it
@@ -269,7 +295,7 @@ func (s *server) related(snap *navigation.Snapshot, of []navigation.Related) []r
 	var out []relatedLocation
 
 	for _, r := range of {
-		content, err := snap.ReadFile(r.Path)
+		content, err := snap.Text(r.Path)
 		if err != nil || r.End > len(content) {
 			continue
 		}
@@ -354,23 +380,38 @@ func (s *server) diagnoseChanges() {
 
 		d.mu.Lock()
 		ctx, changed, anything := d.epoch, slices.Collect(maps.Keys(d.changed)), d.all
+		reanalyzed := slices.Collect(maps.Keys(d.reanalyzed))
 		paths := slices.Sorted(maps.Keys(d.open))
 		clear(d.changed)
+		clear(d.reanalyzed)
 		d.all = false
 		d.mu.Unlock()
 
-		err := s.recovered(func() error { return s.diagnose(ctx, paths, changed, anything, todo) })
+		err := s.recovered(func() error { return s.diagnose(ctx, paths, changed, reanalyzed, anything, todo) })
+		unloaded := errors.Is(err, errNoSnapshot)
 
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || unloaded {
 			// Cut short: the next round has these to do as well.
 			d.mu.Lock()
 			for _, dir := range changed {
 				d.changed[dir] = true
 			}
 
-			d.all = d.all || anything
-			d.mu.Unlock()
+			for _, dir := range reanalyzed {
+				d.reanalyzed[dir] = true
+			}
 
+			// Without a snapshot it is not known what the changes reach.
+			d.all = d.all || anything || unloaded
+			d.mu.Unlock()
+		}
+
+		if ctx.Err() != nil {
+			continue
+		}
+
+		if unloaded {
+			s.logger.Error("diagnostics failed", "err", err)
 			continue
 		}
 
@@ -388,7 +429,7 @@ func (s *server) diagnoseChanges() {
 			return
 		}
 
-		err = s.recovered(func() error { return s.diagnoseUnopened(ctx, changed, todo) })
+		err = s.recovered(func() error { return s.diagnoseUnopened(ctx, todo) })
 		if err != nil && ctx.Err() == nil {
 			s.logger.Error("diagnostics of unopened files failed", "err", err)
 		}
@@ -396,28 +437,38 @@ func (s *server) diagnoseChanges() {
 }
 
 // diagnoseUnopened publishes the compile errors of the unopened files of the
-// packages of todo, those of changed first, and takes out those it is done with.
-func (s *server) diagnoseUnopened(ctx context.Context, changed []string, todo map[string]bool) error {
-	dirs := slices.Sorted(maps.Keys(todo))
+// packages of todo, imports first, and takes out those it is done with. It
+// stops for whatever waits to wake the server.
+func (s *server) diagnoseUnopened(ctx context.Context, todo map[string]bool) error {
+	var dirs []string
 
-	rank := func(dir string) int {
-		if slices.Contains(changed, dir) {
-			return 0
-		}
-
-		return 1
+	err := s.under(ctx, func(snap *navigation.Snapshot) (err error) {
+		dirs, err = snap.ImportOrder(slices.Collect(maps.Keys(todo)))
+		return err
+	})
+	if err != nil {
+		return err
 	}
-
-	slices.SortStableFunc(dirs, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
 
 	var failures []error
 
 	for _, dir := range dirs {
-		checkingUnopened(dir)
+		if len(s.diagnosis.wake) > 0 {
+			break
+		}
 
-		err := s.under(ctx, func(snap *navigation.Snapshot) error { return s.unopened(ctx, snap, dir) })
+		// One package that panics must not hide those after it.
+		err := s.recovered(func() error {
+			checkingUnopened(dir)
+			return s.under(ctx, func(snap *navigation.Snapshot) error { return s.unopened(ctx, snap, dir) })
+		})
+
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+
+		if errors.Is(err, errNoSnapshot) {
+			return err
 		}
 
 		failures = append(failures, err)
@@ -439,7 +490,12 @@ func (s *server) unopened(ctx context.Context, snap *navigation.Snapshot, dir st
 		}
 	}
 
-	if pkg, ok := snap.PackageIn(dir); ok {
+	pkg, ok, err := snap.PackageIn(dir)
+	if err != nil {
+		return err
+	}
+
+	if ok {
 		found, err := navigation.CompileErrors(ctx, pkg.View, pkg.Dir)
 		if err != nil {
 			return err
@@ -454,8 +510,8 @@ func (s *server) unopened(ctx context.Context, snap *navigation.Snapshot, dir st
 		items := []diagnostic{}
 
 		if len(of[path]) > 0 {
-			content, err := snap.ReadFile(path)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			content, err := snap.Text(path)
+			if err != nil {
 				return fmt.Errorf("read a file with errors: %w", err)
 			}
 
@@ -476,11 +532,14 @@ type opened struct {
 	found   []navigation.Diagnostic
 }
 
+// errNoSnapshot reports that the modules could not be brought up to date.
+var errNoSnapshot = errors.New("no snapshot")
+
 // under runs f on a snapshot, unless ctx has ended.
 func (s *server) under(ctx context.Context, f func(*navigation.Snapshot) error) error {
 	snap, err := s.nav.Snapshot()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNoSnapshot, err)
 	}
 	defer snap.Release()
 
@@ -496,7 +555,9 @@ func (s *server) under(ctx context.Context, f func(*navigation.Snapshot) error) 
 // in the directories of changed reach, those of the changed packages first, and
 // then what the analyzers find. The navigator is let go between packages. It
 // adds the directories the changes reach to todo.
-func (s *server) diagnose(ctx context.Context, paths, changed []string, anything bool, todo map[string]bool) error {
+func (s *server) diagnose(
+	ctx context.Context, paths, changed, reanalyzed []string, anything bool, todo map[string]bool,
+) error {
 	var first, then []*opened
 
 	err := s.under(ctx, func(snap *navigation.Snapshot) error {
@@ -507,7 +568,12 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 		}
 
 		if anything {
-			for _, dir := range snap.PackageDirs() {
+			dirs, err := snap.PackageDirs()
+			if err != nil {
+				return err
+			}
+
+			for _, dir := range dirs {
 				todo[dir] = true
 			}
 
@@ -538,7 +604,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 			switch doc := (&opened{path: path, pkg: pkg, content: content}); {
 			case slices.Contains(changed, pkg.Dir):
 				first = append(first, doc)
-			case anything || affected[pkg.Dir]:
+			case anything || affected[pkg.Dir] || slices.Contains(reanalyzed, pkg.Dir):
 				then = append(then, doc)
 			}
 		}
@@ -737,10 +803,14 @@ func (s *server) checkModule(ctx context.Context, root string) error {
 
 	for path, f := range files {
 		d.modules[path] = f
-		d.changed[filepath.Dir(path)] = true // to be published
+
+		if _, open := d.open[path]; open {
+			d.reanalyzed[filepath.Dir(path)] = true // to be published
+		}
 	}
 
 	signal(d.wake)
+	analyzedModule()
 
 	return failures
 }

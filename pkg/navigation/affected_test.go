@@ -87,3 +87,24 @@ func TestSnapshot_AffectedLooksAtARepeatedReplaceOnce(t *testing.T) {
 		t.Errorf("following one directory takes %.0f allocations with %d go.mod files that replace it", more, modules)
 	}
 }
+
+func TestPackageDirs_LeaveOutTheModuleCache(t *testing.T) {
+	p := load(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": "package a\n"})
+	t.Setenv("GOMODCACHE", filepath.Dir(p.root))
+
+	s, err := p.nav.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+
+	dirs, err := s.PackageDirs()
+	if err != nil || len(dirs) > 0 {
+		t.Errorf("packages %v, %v", dirs, err)
+	}
+
+	_, ok, err := s.PackageIn(p.root)
+	if err != nil || ok {
+		t.Error("a package of the module cache", err)
+	}
+}
