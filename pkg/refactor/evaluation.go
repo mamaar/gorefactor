@@ -145,7 +145,7 @@ func (e *evaluator) visitEffects(n ast.Node, skip func(ast.Node) bool, report fu
 				report(n, reads)
 			}
 		case *ast.BinaryExpr:
-			if (n.Op == token.QUO || n.Op == token.REM) && e.info.Types[n.Y].Value == nil && hasBasicInfo(e.info.TypeOf(n), gotypes.IsInteger) {
+			if e.binaryMayPanic(n) {
 				report(n, reads)
 			}
 		case *ast.SelectorExpr:
@@ -183,6 +183,41 @@ func (e *evaluator) visitEffects(n ast.Node, skip func(ast.Node) bool, report fu
 
 		return true
 	})
+}
+
+// binaryMayPanic reports whether n divides or shifts by a value that may not
+// be allowed, or compares what may hold values that cannot be compared.
+func (e *evaluator) binaryMayPanic(n *ast.BinaryExpr) bool {
+	switch n.Op {
+	case token.QUO, token.REM:
+		return e.info.Types[n.Y].Value == nil && hasBasicInfo(e.info.TypeOf(n), gotypes.IsInteger)
+	case token.SHL, token.SHR:
+		return e.info.Types[n.Y].Value == nil && !hasBasicInfo(e.info.TypeOf(n.Y), gotypes.IsUnsigned)
+	case token.EQL, token.NEQ:
+		// Comparing with an operand that is no interface, nil too, cannot panic.
+		return holdsInterface(e.info.TypeOf(n.X)) && holdsInterface(e.info.TypeOf(n.Y))
+	}
+
+	return false
+}
+
+// holdsInterface reports whether comparing values of type t compares
+// interfaces, or may for a type parameter.
+func holdsInterface(t gotypes.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *gotypes.Interface:
+		return true
+	case *gotypes.Array:
+		return holdsInterface(u.Elem())
+	case *gotypes.Struct:
+		for f := range u.Fields() {
+			if holdsInterface(f.Type()) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // dereferences reports whether evaluating sel reads through a pointer.

@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/token"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -317,6 +318,105 @@ func (at *selected) effects(fn ast.Node, value ast.Expr) (calls, reads, creates 
 	})
 
 	return calls, reads, creates
+}
+
+// changesBetween reports whether the planner would refuse to use one variable
+// for value, written first and last within body: it calls or creates something,
+// or a statement from first to last assigns what it reads.
+func (at *selected) changesBetween(body ast.Node, value, first, last ast.Expr) bool {
+	calls, _, creates := at.effects(body, value)
+	ast.Inspect(value, func(n ast.Node) bool {
+		_, literal := n.(*ast.FuncLit)
+		creates = creates || literal
+
+		return !creates
+	})
+
+	if calls || creates {
+		return true
+	}
+
+	// The statements of the innermost list that holds both.
+	var from, to token.Pos
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		var list []ast.Stmt
+
+		switch n := n.(type) {
+		case *ast.BlockStmt:
+			list = n.List
+		case *ast.CaseClause:
+			list = n.Body
+		case *ast.CommClause:
+			list = n.Body
+		}
+
+		holds := func(e ast.Expr) int {
+			return slices.IndexFunc(list, func(s ast.Stmt) bool { return s.Pos() <= e.Pos() && e.End() <= s.End() })
+		}
+
+		i, j := holds(first), holds(last)
+		if i >= 0 && j >= 0 {
+			from, to = list[i].Pos(), list[j].End()
+		}
+
+		return true
+	})
+
+	assigned := map[token.Pos]bool{}
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		if s, is := n.(ast.Stmt); is && from <= s.Pos() && s.End() <= to {
+			maps.Copy(assigned, assignedIn(s))
+			return false
+		}
+
+		return true
+	})
+
+	found := false
+
+	ast.Inspect(value, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		found = found || ok && id.Obj != nil && assigned[id.Obj.Pos()]
+
+		return !found
+	})
+
+	return found
+}
+
+// writtenTwice reports whether the package has another literal equal to lit.
+func (at *selected) writtenTwice(lit *ast.BasicLit) bool {
+	value := constant.MakeFromLiteral(lit.Value, lit.Kind, 0)
+	found := false
+
+	for _, f := range at.packageFiles() {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.ImportSpec:
+				return false
+			case *ast.Field:
+				// A tag is no value.
+				ast.Inspect(n.Type, func(n ast.Node) bool {
+					other, ok := n.(*ast.BasicLit)
+					found = found || ok && other != lit && other.Kind == lit.Kind &&
+						constant.Compare(value, token.EQL, constant.MakeFromLiteral(other.Value, other.Kind, 0))
+
+					return !found
+				})
+
+				return false
+			case *ast.BasicLit:
+				found = found || n != lit && n.Kind == lit.Kind &&
+					constant.Compare(value, token.EQL, constant.MakeFromLiteral(n.Value, n.Kind, 0))
+			}
+
+			return !found
+		})
+	}
+
+	return found
 }
 
 // fixedSignature reports whether the parameters of fn cannot change: go test

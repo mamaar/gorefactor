@@ -19,7 +19,7 @@ import (
 )
 
 // ExtractConstantOperation declares a literal as a package-level constant and
-// replaces every equal literal of the package with it.
+// replaces every equal literal of the package with it, or that one alone.
 type ExtractConstantOperation struct {
 	Request pkgtypes.ExtractConstantRequest
 	// Sources holds every .go file of the workspace, so a name declared under
@@ -134,6 +134,10 @@ func (op *ExtractConstantOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 func (op *ExtractConstantOperation) replaceEqualLiterals(files []*pkgtypes.File, pkg *pkgtypes.Package, selected *ast.BasicLit, plan *pkgtypes.RefactoringPlan, ws *pkgtypes.Workspace, name string) {
 	for _, file := range files {
 		lits := op.equalLiterals(pkg, file, selected)
+		if op.Request.SelectedOnly {
+			lits = slices.DeleteFunc(lits, func(lit *ast.BasicLit) bool { return lit != selected })
+		}
+
 		if len(lits) == 0 {
 			continue
 		}

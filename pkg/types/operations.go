@@ -525,4 +525,5 @@ type ExtractConstantRequest struct {
 	Line         int // 1-based, any position inside the literal
 	Column       int // 1-based byte column
 	ConstantName string
+	SelectedOnly bool // replace the literal at the position, not every equal one
 }

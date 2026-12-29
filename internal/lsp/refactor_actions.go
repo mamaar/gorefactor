@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -36,11 +37,14 @@ var refactorings = []refactorAction{
 	{refactorExtract + ".function", extractFunction},
 	{refactorExtract + ".method", extractMethod},
 	{refactorExtract + ".variable", extractVariable},
+	{refactorExtract + ".variableAll", extractVariableAll},
 	{refactorExtract + ".constant", extractConstant},
+	{refactorExtract + ".constantOne", extractOneConstant},
 	{refactorExtract + ".interface", extractInterface},
 	{refactorInline + ".variable", inlineVariable},
 	{refactorInline + ".call", inlineCall},
 	{refactorInline + ".callAll", inlineAllCalls},
+	{refactorRewrite + ".eliminateDotImport", eliminateDotImport},
 	{refactorRewrite + ".safeDelete", safeDelete},
 	{refactorRewrite + ".addContext", addContext},
 	{refactorRewrite + ".removeParam", removeParam},
@@ -389,23 +393,23 @@ func receiverName(fn *ast.FuncDecl) string {
 	}
 }
 
-func extractVariable(at *selected) *refactoring {
+// selectedValue returns the expression that is selected in a function body and
+// that a variable could stand for.
+func (at *selected) selectedValue() (expr ast.Expr, nodes []ast.Node, ok bool) {
 	if at.from == at.to {
-		return nil
+		return nil, nil, false
 	}
 
 	path := at.enclosing()
 
 	_, _, inFunction := innermost[*ast.BlockStmt](path)
 
-	var expr ast.Expr
-
 	for i, n := range path {
 		e, is := n.(ast.Expr)
 		if is && at.offset(e.Pos()) == at.from && at.offset(e.End()) == at.to {
 			// A statement of its own has no value to name.
 			if _, statement := path[i-1].(*ast.ExprStmt); !statement {
-				expr = e
+				expr, nodes = e, path[:i]
 			}
 
 			break
@@ -414,19 +418,23 @@ func extractVariable(at *selected) *refactoring {
 
 	switch expr.(type) {
 	case nil, *ast.Ident, *ast.KeyValueExpr:
-		return nil
+		return nil, nil, false
 	}
 
-	if !inFunction {
-		return nil
-	}
+	return expr, nodes, inFunction
+}
 
+// variableRefactoring is the extraction of expr into a variable that extract plans.
+func (at *selected) variableRefactoring(
+	title string, expr ast.Expr,
+	extract func(*refactor.DefaultEngine, *types.Workspace, types.ExtractVariableRequest) (*types.RefactoringPlan, error),
+) *refactoring {
 	position := at.fset.Position(expr.Pos())
 	text := string(at.content[at.from:at.to])
 
-	return &refactoring{title: "Extract variable", prepare: planned(
+	return &refactoring{title: title, prepare: planned(
 		func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error) {
-			return engine.ExtractVariable(ws, types.ExtractVariableRequest{
+			return extract(engine, ws, types.ExtractVariableRequest{
 				SourceFile: at.path, StartLine: position.Line, EndLine: at.fset.Position(expr.End()).Line,
 				Column: position.Column, Expression: text,
 				VariableName: unusedName(engine.WorkspaceSet(), filepath.Dir(at.path), "value"),
@@ -434,38 +442,90 @@ func extractVariable(at *selected) *refactoring {
 		})}
 }
 
-func extractConstant(at *selected) *refactoring {
-	path := at.enclosing()
-
-	lit, i, ok := innermost[*ast.BasicLit](path)
+func extractVariable(at *selected) *refactoring {
+	expr, _, ok := at.selectedValue()
 	if !ok {
 		return nil
 	}
 
+	return at.variableRefactoring("Extract variable", expr, (*refactor.DefaultEngine).ExtractVariable)
+}
+
+func extractVariableAll(at *selected) *refactoring {
+	expr, path, ok := at.selectedValue()
+	if !ok {
+		return nil
+	}
+
+	// The body of the function around it.
+	i := slices.IndexFunc(path, func(n ast.Node) bool { _, is := n.(*ast.BlockStmt); return is })
+	found := refactor.Occurrences(path[i], expr, func(a, b *ast.Ident) bool { return a.Obj == b.Obj })
+
+	if len(found) < 2 || at.changesBetween(path[i], expr, found[0], found[len(found)-1]) {
+		return nil
+	}
+
+	title := fmt.Sprintf("Extract variable for all %d occurrences", len(found))
+
+	return at.variableRefactoring(title, expr, (*refactor.DefaultEngine).ExtractVariableAll)
+}
+
+// constantLiteral returns the selected literal when a constant may replace it.
+func (at *selected) constantLiteral() (*ast.BasicLit, bool) {
+	path := at.enclosing()
+
+	lit, i, ok := innermost[*ast.BasicLit](path)
+	if !ok {
+		return nil, false
+	}
+
 	switch parent := path[i-1].(type) {
 	case *ast.ImportSpec:
-		return nil
+		return nil, false
 	case *ast.Field:
 		if parent.Tag == lit {
-			return nil
+			return nil, false
 		}
 	}
 
 	// The planner leaves external test packages alone.
 	decl, _, ok := innermost[*ast.GenDecl](path)
 	if ok && decl.Tok == token.CONST || strings.HasSuffix(at.file.Name.Name, "_test") {
-		return nil
+		return nil, false
 	}
 
+	return lit, true
+}
+
+// constantRefactoring is the extraction of lit, or of every literal equal to it.
+func (at *selected) constantRefactoring(title string, lit *ast.BasicLit, selectedOnly bool) *refactoring {
 	position := at.fset.Position(lit.Pos())
 
-	return &refactoring{title: "Extract constant for every " + lit.Value + " in the package", prepare: planned(
+	return &refactoring{title: title, prepare: planned(
 		func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error) {
 			return engine.ExtractConstant(ws, types.ExtractConstantRequest{
-				SourceFile: at.path, Line: position.Line, Column: position.Column,
+				SourceFile: at.path, Line: position.Line, Column: position.Column, SelectedOnly: selectedOnly,
 				ConstantName: unusedName(engine.WorkspaceSet(), filepath.Dir(at.path), "constant"),
 			})
 		})}
+}
+
+func extractConstant(at *selected) *refactoring {
+	lit, ok := at.constantLiteral()
+	if !ok {
+		return nil
+	}
+
+	return at.constantRefactoring("Extract constant for every "+lit.Value+" in the package", lit, false)
+}
+
+func extractOneConstant(at *selected) *refactoring {
+	lit, ok := at.constantLiteral()
+	if !ok || !at.writtenTwice(lit) {
+		return nil
+	}
+
+	return at.constantRefactoring("Extract constant for this "+lit.Value, lit, true)
 }
 
 func extractInterface(at *selected) *refactoring {
@@ -851,4 +911,18 @@ func groupParams(at *selected) *refactoring {
 
 			return params
 		})
+}
+
+func eliminateDotImport(at *selected) *refactoring {
+	spec, _, ok := innermost[*ast.ImportSpec](at.enclosing())
+	if !ok || spec.Name == nil || spec.Name.Name != "." {
+		return nil
+	}
+
+	position := at.offset(spec.Pos())
+
+	return &refactoring{title: "Eliminate dot import", prepare: planned(
+		func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error) {
+			return engine.EliminateDotImport(ws, at.path, position)
+		})}
 }

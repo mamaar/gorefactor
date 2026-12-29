@@ -590,6 +590,27 @@ func (e *DefaultEngine) ExtractVariable(ws *types.Workspace, req types.ExtractVa
 	return plan, nil
 }
 
+// ExtractVariableAll extracts every occurrence in its function of the
+// requested expression into one variable.
+func (e *DefaultEngine) ExtractVariableAll(ws *types.Workspace, req types.ExtractVariableRequest) (*types.RefactoringPlan, error) {
+	operation := &ExtractVariableAllOperation{ExtractVariableOperation{
+		SourceFile: req.SourceFile, StartLine: req.StartLine, EndLine: req.EndLine, Column: req.Column,
+		VariableName: req.VariableName, Expression: req.Expression, Parser: e.parserFor(ws),
+	}}
+
+	err := operation.Validate(ws)
+	if err != nil {
+		return nil, fmt.Errorf("extract variable operation validation failed: %w", err)
+	}
+
+	plan, err := operation.Execute(ws)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate extract variable plan: %w", err)
+	}
+
+	return plan, nil
+}
+
 // ExtractConstant declares the selected literal as a package-level constant
 // and replaces every equal literal of its package with it.
 func (e *DefaultEngine) ExtractConstant(ws *types.Workspace, req types.ExtractConstantRequest) (*types.RefactoringPlan, error) {

@@ -177,11 +177,14 @@ at a cursor, as a disabled action that says why.
 |---|---|
 | `refactor.extract.function`, `.method` | a selection, widened to the statements it touches in the innermost block that holds it; `.method` inside a method |
 | `refactor.extract.variable` | a selected expression |
+| `refactor.extract.variableAll` | a selected expression that its function writes twice or more; one variable, declared before the first in the block that holds them all, stands for each. Refused when the expression calls or creates something, is written to, or may change between them, and when it may panic and would be evaluated where it was not |
 | `refactor.extract.constant` | a literal; replaces every equal literal of the package |
+| `refactor.extract.constantOne` | a literal that the package writes more than once; replaces that one only |
 | `refactor.extract.interface` | the name of a struct type with methods; its exported methods, or all, in the same file |
 | `refactor.inline.variable` | a local variable declared alone with its value and not assigned again |
 | `refactor.inline.call` | the name in a call; that call only, a function's within its package |
 | `refactor.inline.callAll` | the name of a function or method, in a call or its declaration; every call (a function's within its package), the declaration stays |
+| `refactor.rewrite.eliminateDotImport` | a dot import; qualifies each use. Refused where the package name is taken or means something else at a use |
 | `refactor.rewrite.safeDelete` | the name of a declared function, method, type, variable or constant that nothing uses; refused with the first use, and when its file would be left empty |
 | `refactor.rewrite.addContext` | the name of a function or method without a `context.Context` parameter; it and its callers get one |
 | `refactor.rewrite.removeParam`, `.moveParamLeft`, `.moveParamRight` | the name of a parameter |
