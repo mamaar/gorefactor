@@ -320,8 +320,18 @@ gorefactor's analyzers (hints), pushed to a client that takes `publishDiagnostic
 `textDocument/diagnostic`, as one that does both shows each twice. Unused imports and variables are tagged as
 unnecessary, and `//nolint` is honoured.
 
+A client that takes `publishDiagnostics` also gets the compile errors of the files that are not open, in every package
+of the workspace's modules, test and generated files included, under the default build configuration: once the modules
+are loaded, and then for the changed packages and those that import them. They come without a version. A file that no
+longer has errors, or is gone, gets an empty list, and closing a document leaves its compile errors and drops its other
+findings. Vet and gorefactor findings are of open documents only.
+
+A client that declares `publishDiagnostics.relatedInformation` gets the other places a diagnostic is about with it, such
+as the other declaration of a redeclared name.
+
 - They are worked out 200 ms after the last change: compile errors of the changed packages first, then of the open
-  files of packages that import them, then the analyzers. A further change cuts this short.
+  files of packages that import them, then the analyzers, and then the files that are not open. A further change cuts
+  this short.
 - A package with syntax errors gets those only, and a package that imports it gets none, as the compiler checks
   neither.
 - `unusedexport`, `unusedparam`, `singleimpliface` and `singleuserfunc` run when a file is saved, on what is on disk,

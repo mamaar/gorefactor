@@ -1,14 +1,17 @@
 package lsp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -32,6 +35,12 @@ type diagnostic struct {
 	Source   string              `json:"source"`
 	Message  string              `json:"message"`
 	Tags     []int               `json:"tags,omitempty"`
+	Related  []relatedLocation   `json:"relatedInformation,omitempty"`
+}
+
+type relatedLocation struct {
+	Location location `json:"location"`
+	Message  string   `json:"message"`
 }
 
 func (d diagnostic) String() string {
@@ -57,11 +66,14 @@ type diagnosis struct {
 	mu sync.Mutex
 	// epoch ends with the next change, and with it what is worked out from the
 	// text as it was.
-	epoch   context.Context
-	end     context.CancelFunc
-	open    map[string]int  // the versions of the open documents
+	epoch context.Context
+	end   context.CancelFunc
+	open  map[string]int // the versions of the open documents
+	// shown holds the compile errors the client has of each file that has some.
+	shown   map[string][]diagnostic
 	changed map[string]bool // directories with changes not yet diagnosed
 	all     bool            // or anything may have changed
+	arrived time.Time       // when the last change did
 	modules map[string]saved
 	toCheck map[string]bool // roots of modules with a saved file
 
@@ -75,6 +87,7 @@ type diagnosis struct {
 func newDiagnosis(ctx context.Context) *diagnosis {
 	d := &diagnosis{
 		open:    make(map[string]int),
+		shown:   make(map[string][]diagnostic),
 		changed: make(map[string]bool),
 		modules: make(map[string]saved),
 		toCheck: make(map[string]bool),
@@ -107,15 +120,35 @@ func (d *diagnosis) opened(path string, version int) {
 	d.open[path] = version
 }
 
+// keep records items as what the client has of the file at path. d.mu must be held.
+func (d *diagnosis) keep(path string, items []diagnostic) {
+	if len(items) == 0 {
+		delete(d.shown, path)
+		return
+	}
+
+	d.shown[path] = items
+}
+
+// filesShown returns the files the client has compile errors of.
+func (d *diagnosis) filesShown() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return slices.Collect(maps.Keys(d.shown))
+}
+
 // change ends the work on the text as it is, for a change to the files or
-// folders at paths. It is called before the navigator takes the change, which
-// waits for that work, and after, as work may have begun on the text before it.
-func (d *diagnosis) change(ctx context.Context, paths ...string) {
+// folders at paths that arrived then. It is called before the navigator takes
+// the change, which waits for that work, and after, as work may have begun on
+// the text before it.
+func (d *diagnosis) change(ctx context.Context, arrived time.Time, paths ...string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	d.end()
 	d.epoch, d.end = context.WithCancel(ctx)
+	d.arrived = arrived
 
 	for _, path := range paths {
 		if strings.HasSuffix(path, ".go") {
@@ -154,6 +187,15 @@ func (d *diagnosis) analyzing(ctx context.Context, root string) (context.Context
 	return ctx, cancel
 }
 
+// due returns how long it is until the last change has settled. The wait for
+// the work that it cut short counts.
+func (d *diagnosis) due() time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return time.Until(d.arrived.Add(settle))
+}
+
 // current ends with the next change.
 func (d *diagnosis) current() context.Context {
 	d.mu.Lock()
@@ -190,8 +232,8 @@ func (d *diagnosis) fixesOfModule(path string, content []byte, wanted func(navig
 	return slices.DeleteFunc(slices.Clone(s.fixes), func(f navigation.Fix) bool { return !wanted(f.Finding) })
 }
 
-// converted renders the diagnostics of the file at path, whose text is content.
-func (s *server) converted(content []byte, found []navigation.Diagnostic) []diagnostic {
+// converted renders the diagnostics of the file whose text is content.
+func (s *server) converted(snap *navigation.Snapshot, content []byte, found []navigation.Diagnostic) []diagnostic {
 	out := make([]diagnostic, 0, len(found))
 
 	for _, f := range found {
@@ -204,18 +246,47 @@ func (s *server) converted(content []byte, found []navigation.Diagnostic) []diag
 			d.Tags = []int{unnecessaryTag}
 		}
 
+		if s.relates {
+			d.Related = s.related(snap, f.Related)
+		}
+
 		out = append(out, d)
 	}
 
 	return out
 }
 
+// related renders the places of of, but for those that cannot be read.
+func (s *server) related(snap *navigation.Snapshot, of []navigation.Related) []relatedLocation {
+	var out []relatedLocation
+
+	for _, r := range of {
+		content, err := snap.ReadFile(r.Path)
+		if err != nil || r.End > len(content) {
+			continue
+		}
+
+		out = append(out, relatedLocation{location{uriOf(r.Path), s.span(content, r.Location)}, r.Message})
+	}
+
+	return out
+}
+
+// ofCompiler returns those of items that the compiler reports.
+func ofCompiler(items []diagnostic) []diagnostic {
+	return slices.DeleteFunc(slices.Clone(items), func(d diagnostic) bool {
+		return d.Source != navigation.SourceCompiler && d.Source != navigation.SourceSyntax
+	})
+}
+
 // publish sends the diagnostics of the open document at path, unless ctx, the
 // epoch they are of, has ended.
-func (s *server) publish(ctx context.Context, path string, content []byte, found []navigation.Diagnostic) {
+func (s *server) publish(
+	ctx context.Context, snap *navigation.Snapshot, path string, content []byte, found []navigation.Diagnostic,
+) {
 	d := s.diagnosis
 	found = slices.Concat(found, d.findingsOfModule(path, content))
-	items := s.converted(content, found)
+	items := s.converted(snap, content, found)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -223,13 +294,35 @@ func (s *server) publish(ctx context.Context, path string, content []byte, found
 	version, open := d.open[path]
 	if open && ctx.Err() == nil {
 		s.notify("textDocument/publishDiagnostics", map[string]any{"uri": uriOf(path), "version": version, "diagnostics": items})
+		d.keep(path, ofCompiler(items))
 	}
 }
 
-// diagnoseChanges publishes the diagnostics of the open documents that changes
-// reach, once no change has come for a while.
+// publishUnopened sends the compile errors of the file at path, if it is not
+// open and they differ from what the client has.
+func (s *server) publishUnopened(ctx context.Context, path string, items []diagnostic) {
+	d := s.diagnosis
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	_, open := d.open[path]
+	had := d.shown[path]
+
+	if open || ctx.Err() != nil || len(items) == 0 && len(had) == 0 || reflect.DeepEqual(items, had) {
+		return
+	}
+
+	s.notify("textDocument/publishDiagnostics", map[string]any{"uri": uriOf(path), "diagnostics": items})
+	d.keep(path, items)
+}
+
+// diagnoseChanges publishes the diagnostics that changes reach, once no change
+// has come for a while: those of the open documents, and then the compile errors
+// of the other files.
 func (s *server) diagnoseChanges() {
 	d := s.diagnosis
+	todo := make(map[string]bool) // packages with unopened files to report
 
 	for {
 		select {
@@ -238,12 +331,12 @@ func (s *server) diagnoseChanges() {
 			return
 		}
 
-		quiet := time.NewTimer(settle)
+		quiet := time.NewTimer(d.due())
 
 		for waiting := true; waiting; {
 			select {
 			case <-d.wake:
-				quiet.Reset(settle)
+				quiet.Reset(d.due())
 			case <-quiet.C:
 				waiting = false
 			case <-s.ctx.Done():
@@ -258,10 +351,9 @@ func (s *server) diagnoseChanges() {
 		d.all = false
 		d.mu.Unlock()
 
-		err := s.recovered(func() error { return s.diagnose(ctx, paths, changed, anything) })
+		err := s.recovered(func() error { return s.diagnose(ctx, paths, changed, anything, todo) })
 
-		switch {
-		case ctx.Err() != nil:
+		if ctx.Err() != nil {
 			// Cut short: the next round has these to do as well.
 			d.mu.Lock()
 			for _, dir := range changed {
@@ -270,10 +362,90 @@ func (s *server) diagnoseChanges() {
 
 			d.all = d.all || anything
 			d.mu.Unlock()
-		case err != nil:
+
+			continue
+		}
+
+		if err != nil {
 			s.logger.Error("diagnostics failed", "err", err)
 		}
+
+		err = s.recovered(func() error { return s.diagnoseUnopened(ctx, changed, todo) })
+		if err != nil && ctx.Err() == nil {
+			s.logger.Error("diagnostics of unopened files failed", "err", err)
+		}
 	}
+}
+
+// diagnoseUnopened publishes the compile errors of the unopened files of the
+// packages of todo, those of changed first, and takes out those it is done with.
+func (s *server) diagnoseUnopened(ctx context.Context, changed []string, todo map[string]bool) error {
+	dirs := slices.Sorted(maps.Keys(todo))
+
+	rank := func(dir string) int {
+		if slices.Contains(changed, dir) {
+			return 0
+		}
+
+		return 1
+	}
+
+	slices.SortStableFunc(dirs, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
+
+	var failures []error
+
+	for _, dir := range dirs {
+		err := s.under(ctx, func(snap *navigation.Snapshot) error { return s.unopened(ctx, snap, dir) })
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		failures = append(failures, err)
+
+		delete(todo, dir)
+	}
+
+	return errors.Join(failures...)
+}
+
+// unopened publishes the compile errors of the unopened files in dir, and none
+// for those that no longer have any.
+func (s *server) unopened(ctx context.Context, snap *navigation.Snapshot, dir string) error {
+	of := make(map[string][]navigation.Diagnostic)
+
+	for _, path := range s.diagnosis.filesShown() {
+		if filepath.Dir(path) == dir {
+			of[path] = nil
+		}
+	}
+
+	if pkg, ok := snap.PackageIn(dir); ok {
+		found, err := navigation.CompileErrors(ctx, pkg.View, pkg.Dir)
+		if err != nil {
+			return err
+		}
+
+		for _, f := range found {
+			of[f.Path] = append(of[f.Path], f)
+		}
+	}
+
+	for _, path := range slices.Sorted(maps.Keys(of)) {
+		items := []diagnostic{}
+
+		if len(of[path]) > 0 {
+			content, err := snap.ReadFile(path)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("read a file with errors: %w", err)
+			}
+
+			items = s.converted(snap, content, of[path])
+		}
+
+		s.publishUnopened(ctx, path, items)
+	}
+
+	return nil
 }
 
 // opened is an open document with a package, and its text.
@@ -302,12 +474,27 @@ func (s *server) under(ctx context.Context, f func(*navigation.Snapshot) error) 
 
 // diagnose publishes the compile errors of the documents at paths that changes
 // in the directories of changed reach, those of the changed packages first, and
-// then what the analyzers find. The navigator is let go between packages.
-func (s *server) diagnose(ctx context.Context, paths, changed []string, anything bool) error {
+// then what the analyzers find. The navigator is let go between packages. It
+// adds the directories the changes reach to todo.
+func (s *server) diagnose(ctx context.Context, paths, changed []string, anything bool, todo map[string]bool) error {
 	var first, then []*opened
 
 	err := s.under(ctx, func(snap *navigation.Snapshot) error {
 		affected := snap.Affected(changed)
+
+		for dir := range affected {
+			todo[dir] = true
+		}
+
+		if anything {
+			for _, dir := range snap.PackageDirs() {
+				todo[dir] = true
+			}
+
+			for _, path := range s.diagnosis.filesShown() {
+				todo[filepath.Dir(path)] = true
+			}
+		}
 
 		for _, path := range paths {
 			pkg, ok, err := snap.PackageOf(path)
@@ -317,7 +504,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 
 			if !ok {
 				if anything || slices.Contains(changed, filepath.Dir(path)) {
-					s.publish(ctx, path, nil, nil)
+					s.publish(ctx, snap, path, nil, nil)
 				}
 
 				continue
@@ -344,7 +531,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 
 	docs := slices.Concat(first, then)
 
-	err = s.eachPackage(ctx, docs, func(pkg navigation.Package, of []*opened) error {
+	err = s.eachPackage(ctx, docs, func(snap *navigation.Snapshot, pkg navigation.Package, of []*opened) error {
 		found, err := navigation.CompileErrors(ctx, pkg.View, pkg.Dir)
 		if err != nil {
 			return err
@@ -352,7 +539,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 
 		for _, doc := range of {
 			doc.found = in(found, doc.path)
-			s.publish(ctx, doc.path, doc.content, doc.found)
+			s.publish(ctx, snap, doc.path, doc.content, doc.found)
 		}
 
 		return nil
@@ -366,7 +553,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 
 	var failures []error
 
-	err = s.eachPackage(ctx, docs, func(pkg navigation.Package, of []*opened) error {
+	err = s.eachPackage(ctx, docs, func(snap *navigation.Snapshot, pkg navigation.Package, of []*opened) error {
 		found, err := navigation.Findings(ctx, pkg.View, pkg.Dir, navigation.PackageAnalyzers, shared)
 		if err != nil {
 			failures = append(failures, err)
@@ -375,7 +562,7 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 		for _, doc := range of {
 			more := in(found, doc.path)
 			if len(more) > 0 {
-				s.publish(ctx, doc.path, doc.content, slices.Concat(doc.found, more))
+				s.publish(ctx, snap, doc.path, doc.content, slices.Concat(doc.found, more))
 			}
 		}
 
@@ -387,7 +574,9 @@ func (s *server) diagnose(ctx context.Context, paths, changed []string, anything
 
 // eachPackage calls f with each package of docs and its documents, in the order
 // of the first of them, under a snapshot of its own.
-func (s *server) eachPackage(ctx context.Context, docs []*opened, f func(navigation.Package, []*opened) error) error {
+func (s *server) eachPackage(
+	ctx context.Context, docs []*opened, f func(*navigation.Snapshot, navigation.Package, []*opened) error,
+) error {
 	var order []navigation.Package
 
 	of := make(map[navigation.Package][]*opened)
@@ -401,7 +590,7 @@ func (s *server) eachPackage(ctx context.Context, docs []*opened, f func(navigat
 	}
 
 	for _, pkg := range order {
-		err := s.under(ctx, func(*navigation.Snapshot) error { return f(pkg, of[pkg]) })
+		err := s.under(ctx, func(snap *navigation.Snapshot) error { return f(snap, pkg, of[pkg]) })
 		if err != nil {
 			return err
 		}
@@ -455,7 +644,7 @@ func (s *server) diagnostic(ctx context.Context, snap *navigation.Snapshot, para
 
 	found := slices.Concat(in(errs, path), in(findings, path), s.diagnosis.findingsOfModule(path, content))
 
-	return report{Kind: "full", Items: s.converted(content, found)}, nil
+	return report{Kind: "full", Items: s.converted(snap, content, found)}, nil
 }
 
 // checkModules runs the module analyzers on the modules with saved files.

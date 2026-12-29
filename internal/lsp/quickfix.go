@@ -94,7 +94,7 @@ func (s *server) fixActions(
 				continue
 			}
 
-			a := codeAction{Title: fix.Title, Kind: quickFix, Diagnostics: s.converted(content, []navigation.Diagnostic{fix.Finding})}
+			a := codeAction{Title: fix.Title, Kind: quickFix, Diagnostics: s.converted(snap, content, []navigation.Diagnostic{fix.Finding})}
 
 			err := action(a, changes)
 			if err != nil {

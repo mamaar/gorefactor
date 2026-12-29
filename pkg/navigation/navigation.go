@@ -507,6 +507,11 @@ func (n *Navigator) moduleOf(path string) *module {
 	return nil
 }
 
+// moduleOfDir returns the innermost module that holds the files of dir, or nil.
+func (n *Navigator) moduleOfDir(dir string) *module {
+	return n.moduleOf(filepath.Join(dir, "x.go"))
+}
+
 // source is a type-checked file.
 type source struct {
 	view *analysis.View

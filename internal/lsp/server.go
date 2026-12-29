@@ -122,6 +122,7 @@ type server struct {
 	documentChanges bool
 	resolvesActions bool // the client asks for the edit of a code action later
 	publishes       bool // the client takes diagnostics unasked
+	relates         bool // and their related locations
 	moduleDocs      *moduleDocuments
 	appliesEdits    bool // the client applies edits when asked
 	createsFiles    bool // and creates files
@@ -447,6 +448,7 @@ func (s *server) initialized() {
 	}
 
 	if s.publishes {
+		s.diagnosis.change(s.ctx, time.Now(), s.folders...) // the folders, to report what is in them
 		s.background.Go(s.diagnoseChanges)
 		s.background.Go(s.checkModules)
 		s.background.Go(s.checkModuleFiles)
@@ -695,8 +697,10 @@ func (s *server) changed(paths []string) error {
 
 	// A watcher may tell of a write that was read already, which overtakes nothing.
 	if altered := s.nav.Altered(paths); len(altered) > 0 {
-		s.diagnosis.change(s.ctx, altered...)
-		defer s.diagnosis.change(s.ctx, altered...)
+		arrived := time.Now()
+
+		s.diagnosis.change(s.ctx, arrived, altered...)
+		defer s.diagnosis.change(s.ctx, arrived, altered...)
 	}
 
 	defer s.moduleDocs.recheck(s.ctx)
@@ -747,10 +751,12 @@ func (s *server) foldersChanged(params json.RawMessage) error {
 // useFolders serves folders from now on.
 func (s *server) useFolders(folders []string) {
 	s.folders = folders
-	s.diagnosis.change(s.ctx, folders...)
+	arrived := time.Now()
+
+	s.diagnosis.change(s.ctx, arrived, folders...)
 	s.refactorer.changed(folders...)
 	s.nav.SetFolders(folders...)
-	s.diagnosis.change(s.ctx, folders...)
+	s.diagnosis.change(s.ctx, arrived, folders...)
 	s.follow()
 
 	s.prepare()
@@ -799,11 +805,13 @@ func (s *server) documentChanged(m message) error {
 		s.moduleDocs.recheck(s.ctx)
 		d.saved(moduleRoot(path))
 	case m.Method == "textDocument/didClose":
-		d.change(s.ctx, path)
+		arrived := time.Now()
+
+		d.change(s.ctx, arrived, path)
 		s.overtake(path)
 		s.nav.Close(path)
 		s.closed(path)
-		d.change(s.ctx, path)
+		d.change(s.ctx, arrived, path)
 	case m.Method == "textDocument/didOpen":
 		s.edit(path, []byte(p.TextDocument.Text), p.TextDocument.Version)
 
@@ -826,15 +834,17 @@ func (s *server) serveAround(path string) {
 
 // edit takes in the text of the open document at path.
 func (s *server) edit(path string, text []byte, version int) {
-	s.diagnosis.change(s.ctx, path)
+	arrived := time.Now()
+
+	s.diagnosis.change(s.ctx, arrived, path)
 	s.overtake(path)
 	s.nav.Edit(path, text)
 	// Only now, so that no work on the text before passes for this version's.
 	s.diagnosis.opened(path, version)
-	s.diagnosis.change(s.ctx, path)
+	s.diagnosis.change(s.ctx, arrived, path)
 }
 
-// closed takes back the diagnostics of the document at path.
+// closed takes back what was found in the document at path besides its compile errors.
 func (s *server) closed(path string) {
 	d := s.diagnosis
 
@@ -844,7 +854,9 @@ func (s *server) closed(path string) {
 	delete(d.open, path)
 
 	if s.publishes {
-		s.notify("textDocument/publishDiagnostics", map[string]any{"uri": uriOf(path), "diagnostics": []diagnostic{}})
+		// The compile errors stay until the text on disk has been looked at.
+		items := append([]diagnostic{}, d.shown[path]...)
+		s.notify("textDocument/publishDiagnostics", map[string]any{"uri": uriOf(path), "diagnostics": items})
 	}
 }
 
@@ -871,8 +883,10 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 				} `json:"interactiveResolve"`
 			} `json:"experimental"`
 			TextDocument struct {
-				PublishDiagnostics *struct{} `json:"publishDiagnostics"`
-				Hover              struct {
+				PublishDiagnostics *struct {
+					RelatedInformation bool `json:"relatedInformation"`
+				} `json:"publishDiagnostics"`
+				Hover struct {
 					ContentFormat []string `json:"contentFormat"`
 				} `json:"hover"`
 				Completion struct {
@@ -940,7 +954,9 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 
 	s.markdown = slices.Contains(p.Capabilities.TextDocument.Hover.ContentFormat, "markdown")
 	s.nestedSymbols = p.Capabilities.TextDocument.DocumentSymbol.Hierarchical
-	s.publishes = p.Capabilities.TextDocument.PublishDiagnostics != nil
+	publishing := p.Capabilities.TextDocument.PublishDiagnostics
+	s.publishes = publishing != nil
+	s.relates = s.publishes && publishing.RelatedInformation
 
 	item := p.Capabilities.TextDocument.Completion.CompletionItem
 	s.completions = completionSupport{

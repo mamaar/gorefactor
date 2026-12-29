@@ -46,7 +46,14 @@ type Diagnostic struct {
 	Severity    Severity
 	Source      string
 	Message     string
-	Unnecessary bool // the code there can go
+	Unnecessary bool      // the code there can go
+	Related     []Related // other places it is about
+}
+
+// Related is a place a diagnostic is about besides its own, and what it is there.
+type Related struct {
+	Location
+	Message string
 }
 
 // PackageAnalyzers and ModuleAnalyzers are go vet's passes and gorefactor's own,
@@ -95,14 +102,30 @@ func CompileErrors(ctx context.Context, v *analysis.View, dir string) ([]Diagnos
 	fset := v.Workspace.FileSet
 	ends := exprEnds{}
 
+	place := func(pos token.Pos) Location {
+		at := fset.PositionFor(pos, false)
+		return Location{Path: at.Filename, Offset: at.Offset, End: ends.at(fset, fileOf(pkg, at.Filename), pos)}
+	}
+	last := -1 // of found, what an error that continues one belongs to
+
 	for _, e := range pkg.Errors {
-		if !e.Pos.IsValid() || strings.HasPrefix(e.Msg, "\t") {
-			continue // the latter continues the one before
+		more, continues := strings.CutPrefix(e.Msg, "\t")
+		if continues {
+			if last >= 0 && e.Pos.IsValid() {
+				found[last].Related = append(found[last].Related, Related{place(e.Pos), more})
+			}
+
+			continue
 		}
 
-		at := fset.PositionFor(e.Pos, false)
+		if !e.Pos.IsValid() {
+			last = -1
+			continue
+		}
+
+		last = len(found)
 		d := Diagnostic{
-			Path: at.Filename, Offset: at.Offset, End: ends.at(fset, fileOf(pkg, at.Filename), e.Pos),
+			Location: place(e.Pos),
 			Severity: SeverityError,
 			Source:   SourceCompiler,
 			Message:  e.Msg,
@@ -297,22 +320,29 @@ func Analyze(
 			severity = SeverityWarning
 		}
 
-		for _, d := range result.Diagnostics {
-			at := fset.PositionFor(d.Pos, false)
+		place := func(pos, end token.Pos) Location {
+			at := fset.PositionFor(pos, false)
 
-			var end int
-			if d.End.IsValid() {
-				end = fset.PositionFor(d.End, false).Offset
+			l := Location{Path: at.Filename, Offset: at.Offset}
+			if end.IsValid() {
+				l.End = fset.PositionFor(end, false).Offset
 			} else {
-				end = ends.at(fset, fileOf(pkg, at.Filename), d.Pos)
+				l.End = ends.at(fset, fileOf(pkg, at.Filename), pos)
 			}
 
-			found = append(found, finding{Diagnostic{
-				Path: at.Filename, Offset: at.Offset, End: end,
-				Severity: severity,
-				Source:   a.Name,
-				Message:  d.Message,
-			}, reported{a.Name, d}})
+			return l
+		}
+
+		for _, d := range result.Diagnostics {
+			one := Diagnostic{Location: place(d.Pos, d.End), Severity: severity, Source: a.Name, Message: d.Message}
+
+			for _, r := range d.Related {
+				if r.Pos.IsValid() {
+					one.Related = append(one.Related, Related{place(r.Pos, r.End), r.Message})
+				}
+			}
+
+			found = append(found, finding{one, reported{a.Name, d}})
 		}
 	}
 
@@ -341,6 +371,32 @@ func compareDiagnostics(a, b Diagnostic) int {
 type Package struct {
 	View *analysis.View
 	Dir  string
+}
+
+// PackageDirs returns the directories that hold the packages of the modules.
+func (s *Snapshot) PackageDirs() []string {
+	var out []string
+
+	for _, m := range s.n.modules {
+		for _, dir := range m.set.Sources().Dirs() {
+			if s.n.moduleOfDir(dir) == m {
+				out = append(out, dir)
+			}
+		}
+	}
+
+	return out
+}
+
+// PackageIn returns the package at dir as the default build configuration sees
+// it, or false if no module holds Go files there.
+func (s *Snapshot) PackageIn(dir string) (Package, bool) {
+	m := s.n.moduleOfDir(dir)
+	if m == nil || len(m.set.Sources().Dir(dir)) == 0 {
+		return Package{}, false
+	}
+
+	return Package{m.set.Primary(), dir}, true
 }
 
 // PackageOf returns the package of the .go file at path, or false if no module

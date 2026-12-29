@@ -45,7 +45,7 @@ func (s *server) importFixes(
 		edit := s.editOfFiles(map[string][]textEdit{path: s.lineEdits(content, string(after))}, s.diagnosis.versions())
 
 		return append(actions, codeAction{
-			Title: "Import " + spec, Kind: quickFix, Diagnostics: s.converted(content, []navigation.Diagnostic{d}), Edit: &edit,
+			Title: "Import " + spec, Kind: quickFix, Diagnostics: s.converted(snap, content, []navigation.Diagnostic{d}), Edit: &edit,
 		}), nil
 	}
 

@@ -121,3 +121,92 @@ func BenchmarkHoverDuringDiagnostics(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkEditAfterDiagnostics edits a file that much imports once its own
+// diagnostics are out, at a growing delay, and asks for a hover at once: the
+// work on the rest of the workspace must hold up neither.
+func BenchmarkEditAfterDiagnostics(b *testing.B) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	path := filepath.Join(root, "pkg/types/workspace.go")
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	text := string(content)
+	asked := map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"position":     utf16Encoding.position(content, strings.Index(text, "type Workspace ")+len("type ")),
+	}
+
+	c := connect(b)
+	c.initialize(b, map[string]any{
+		"rootUri":      uriOf(root),
+		"capabilities": map[string]any{"textDocument": map[string]any{"publishDiagnostics": map[string]any{}}},
+	})
+	c.didOpen(b, path, text)
+
+	version := 1
+	edit := func() {
+		version++
+		c.send(b, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+			"textDocument":   map[string]any{"uri": uriOf(path), "version": version},
+			"contentChanges": []map[string]any{{"text": text + "\n// " + strconv.Itoa(version) + "\n"}},
+		}})
+	}
+	// The findings, which the file has, follow the compile errors. All must be
+	// read for the server to get on.
+	compiled := func(p published) bool { return p.Version == version }
+	analyzed := func(p published) bool { return p.Version == version && len(p.Diagnostics) > 0 }
+
+	c.publishedFor(b, path, analyzed)
+
+	var worstHover, worstCompiled, sumCompiled time.Duration
+
+	for i := range b.N {
+		edit()
+		c.publishedFor(b, path, compiled)
+		c.publishedFor(b, path, analyzed)
+		time.Sleep(time.Duration(i%10) * 150 * time.Millisecond)
+
+		started := time.Now()
+
+		edit()
+
+		c.lastID++
+		c.send(b, map[string]any{"id": c.lastID, "method": "textDocument/hover", "params": asked})
+
+		for answered, published := false, false; !answered || !published; {
+			r := c.receive(b)
+
+			switch r.Method {
+			case "textDocument/publishDiagnostics":
+				if !published && strings.Contains(string(r.Params), `"version":`+strconv.Itoa(version)) {
+					published = true
+					worstCompiled = max(worstCompiled, time.Since(started))
+					sumCompiled += time.Since(started)
+				}
+			case "":
+				if r.Error != nil {
+					b.Fatal(r.Error)
+				}
+
+				answered = true
+				worstHover = max(worstHover, time.Since(started))
+			}
+		}
+	}
+
+	b.ReportMetric(float64(worstHover.Microseconds())/1000, "worst-hover-ms")
+	b.ReportMetric(float64(worstCompiled.Microseconds())/1000, "worst-compiled-ms")
+	b.ReportMetric(float64(sumCompiled.Microseconds())/1000/float64(b.N), "mean-compiled-ms")
+
+	if worstHover > within {
+		b.Errorf("a hover took %s", worstHover)
+	}
+}

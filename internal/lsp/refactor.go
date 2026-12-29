@@ -108,7 +108,7 @@ func (s *server) refactorActions(
 			Title: r.title, Kind: a.kind, Data: &actionData{Kind: a.kind, URI: uri, Range: within, Version: version},
 		}
 		if len(r.repairs) > 0 {
-			action.Diagnostics = s.converted(content, r.repairs)
+			action.Diagnostics = s.converted(snap, content, r.repairs)
 		}
 
 		actions = append(actions, action)
