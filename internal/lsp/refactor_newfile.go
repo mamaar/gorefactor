@@ -155,9 +155,10 @@ func specNames(spec ast.Spec) []string {
 	return names
 }
 
-// ownLines reports whether nothing but comments shares the lines of n.
-func (at *selected) ownLines(n ast.Node) bool {
-	start, end := at.offset(n.Pos()), at.offset(n.End())
+// ownLines reports whether nothing but comments shares the lines from one
+// position to another.
+func (at *selected) ownLines(from, to token.Pos) bool {
+	start, end := at.offset(from), at.offset(to)
 	before := at.content[bytes.LastIndexByte(at.content[:start], '\n')+1 : start]
 	after, _, _ := bytes.Cut(at.content[end:], []byte("\n"))
 
@@ -226,7 +227,7 @@ func extractToNewFile(at *selected) *refactoring {
 		return nil
 	}
 
-	if at.leavesNothing(names) || slices.ContainsFunc(decls, func(n ast.Node) bool { return !at.ownLines(n) || embeds(n) }) {
+	if at.leavesNothing(names) || slices.ContainsFunc(decls, func(n ast.Node) bool { return !at.ownLines(n.Pos(), n.End()) || embeds(n) }) {
 		return nil
 	}
 

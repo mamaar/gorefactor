@@ -19,7 +19,6 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
 	"github.com/mamaar/gorefactor/pkg/refactor"
-	"github.com/mamaar/gorefactor/pkg/refactor/extractsig"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -250,6 +249,9 @@ func (at *selected) wholeStatements() (first, last int, fn *ast.FuncDecl, why st
 
 	var touched []ast.Stmt
 
+	// A clause ends where the next one starts, or at the brace.
+	ends := make(map[ast.Stmt]token.Pos)
+
 	ast.Inspect(at.file, func(n ast.Node) bool {
 		if d, is := n.(*ast.FuncDecl); is && at.holds(d) {
 			fn = d
@@ -263,10 +265,15 @@ func (at *selected) wholeStatements() (first, last int, fn *ast.FuncDecl, why st
 		switch n := n.(type) {
 		case *ast.BlockStmt:
 			list, opening, closing = n.List, n.Lbrace, n.Rbrace
+
+			end := closing
+			for _, s := range slices.Backward(list) {
+				ends[s], end = end, s.Pos()
+			}
 		case *ast.CaseClause:
-			list, opening, closing = n.Body, n.Colon, n.End()
+			list, opening, closing = n.Body, n.Colon, ends[n]
 		case *ast.CommClause:
-			list, opening, closing = n.Body, n.Colon, n.End()
+			list, opening, closing = n.Body, n.Colon, ends[n]
 		default:
 			return true
 		}
@@ -304,10 +311,7 @@ func (at *selected) wholeStatements() (first, last int, fn *ast.FuncDecl, why st
 	}
 
 	start, end := touched[0].Pos(), touched[len(touched)-1].End()
-	before := at.content[bytes.LastIndexByte(at.content[:at.offset(start)], '\n')+1 : at.offset(start)]
-	after, _, _ := bytes.Cut(at.content[at.offset(end):], []byte("\n"))
-
-	if !extractsig.Blank(before) || !extractsig.Blank(after) {
+	if !at.ownLines(start, end) {
 		return 0, 0, nil, "the statements share a line with other code"
 	}
 

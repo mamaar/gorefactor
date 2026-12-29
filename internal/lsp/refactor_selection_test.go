@@ -40,6 +40,21 @@ func TestServe_ExtractingTakesTheStatementsTheSelectionTouches(t *testing.T) {
 			"func extracted() {\n\tprintln(1)\n}",
 		},
 		{
+			"into the comment after the last statement of a case",
+			"func f(n int) {\n\tswitch n {\n\tcase 1:\n\t\tprint«ln(1)\n\t\tprintln(2) // why» now\n\tcase 2:\n\t}\n}\n",
+			"func extracted() {\n\tprintln(1)\n\tprintln(2)",
+		},
+		{
+			"into a comment line before the next case",
+			"func f(n int) {\n\tswitch n {\n\tcase 1:\n\t\t«println(1)\n\t\t// more» to come\n\tdefault:\n\t}\n}\n",
+			"func extracted() {\n\tprintln(1)",
+		},
+		{
+			"into the comment at the end of the last case",
+			"func f(c chan int) {\n\tselect {\n\tcase <-c:\n\t\t«println(1) // do»ne\n\t}\n}\n",
+			"func extracted() {\n\tprintln(1)",
+		},
+		{
 			"from the comment at the end of the statement before",
 			"func f() {\n\tprintln(1) // o«ne\n\tprint»ln(2)\n}\n",
 			"func extracted() {\n\tprintln(2)\n}",
