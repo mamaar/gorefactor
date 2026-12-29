@@ -411,7 +411,7 @@ func moveSymbol(at *selected) *refactoring {
 // the package in the folder to.
 func movePlan(path, symbol, to string, moved []string) planner {
 	return func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error) {
-		why, err := engine.InitOrderObstacle(ws, path, moved)
+		why, err := engine.InitOrderObstacle(path, "", moved)
 		if err != nil {
 			return nil, err
 		}

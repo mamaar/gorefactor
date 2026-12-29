@@ -290,6 +290,11 @@ func (e *evaluator) localsOf(expr ast.Expr) []*gotypes.Var {
 // readsShared reports whether evaluating expr reads a package variable, or
 // memory that it reaches through a pointer, a slice, a map or a channel.
 func (e *evaluator) readsShared(expr ast.Expr) bool {
+	return e.readsMemory(expr, func(*gotypes.Var) bool { return true })
+}
+
+// readsMemory is readsShared for the package variables that changes holds for.
+func (e *evaluator) readsMemory(expr ast.Expr, changes func(*gotypes.Var) bool) bool {
 	found := false
 
 	isA := func(x ast.Expr, kinds func(gotypes.Type) bool) bool { return kinds(e.info.TypeOf(x).Underlying()) }
@@ -313,7 +318,7 @@ func (e *evaluator) readsShared(expr ast.Expr) bool {
 			}
 		case *ast.Ident:
 			v, ok := e.info.Uses[n].(*gotypes.Var)
-			found = found || ok && !v.IsField() && v.Parent() == v.Pkg().Scope()
+			found = found || ok && !v.IsField() && v.Parent() == v.Pkg().Scope() && changes(v)
 		case *ast.StarExpr:
 			found = found || e.info.Types[n].IsValue()
 		case *ast.SelectorExpr:

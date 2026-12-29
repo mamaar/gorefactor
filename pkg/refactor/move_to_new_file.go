@@ -7,7 +7,6 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
-	gotypes "go/types"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,18 +50,18 @@ func (e *DefaultEngine) MoveToNewFile(req types.MoveToNewFileRequest) (*types.Re
 		return nil, refuseMove("there is no declaration to move")
 	}
 
-	why, err = e.InitOrderObstacle(ws, source.Path, req.Names)
+	move.ToFile, err = e.newFileFor(source.Path, req.Names[0])
+	if err != nil {
+		return nil, err
+	}
+
+	why, err = e.InitOrderObstacle(source.Path, move.ToFile, req.Names)
 	if err != nil {
 		return nil, err
 	}
 
 	if why != "" {
 		return nil, refuseMove("%s, and files are initialized in the order of their names", why)
-	}
-
-	move.ToFile, err = e.newFileFor(source.Path, req.Names[0])
-	if err != nil {
-		return nil, err
 	}
 
 	plan, err := e.MoveSymbolAcrossConfigs(move)
@@ -104,9 +103,41 @@ func newFileObstacle(file *types.File, pkg *types.Package) string {
 	return ""
 }
 
-// harmlessCalls only make a value of their arguments.
+// harmlessCalls are the functions that only make a value of their arguments.
 var harmlessCalls = map[string]bool{
-	"errors.New": true, "regexp.MustCompile": true, "strings.NewReplacer": true,
+	"errors.New": true, "math/big.NewInt": true, "reflect.TypeFor": true, "regexp.MustCompile": true,
+	"strings.NewReplacer": true, "strings.Repeat": true, "sync.OnceFunc": true, "sync.OnceValue": true,
+	"sync.OnceValues": true, "time.Date": true,
+	"html/template.Must": true, "html/template.New": true, "text/template.Must": true, "text/template.New": true,
+}
+
+// constantCalls are harmless on constants, as they call methods of other arguments.
+var constantCalls = map[string]bool{"fmt.Errorf": true, "fmt.Sprint": true, "fmt.Sprintf": true}
+
+// harmless reports whether call, its arguments aside, changes nothing outside
+// its result.
+func (e *evaluator) harmless(call *ast.CallExpr) bool {
+	fn, receiver := calledFunc(e.info, call)
+	if fn == nil || fn.Pkg() == nil {
+		return false
+	}
+
+	// Parse changes the template it is called on, which here is its own.
+	if receiver != nil {
+		made, ok := ast.Unparen(receiver).(*ast.CallExpr)
+		if !ok || fn.Name() != "Parse" || !strings.HasSuffix(fn.Pkg().Path(), "/template") {
+			return false
+		}
+
+		maker, on := calledFunc(e.info, made)
+
+		return maker != nil && on == nil && maker.Name() == "New" && maker.Pkg() == fn.Pkg()
+	}
+
+	name := fn.Pkg().Path() + "." + fn.Name()
+
+	return harmlessCalls[name] || constantCalls[name] &&
+		!slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return e.info.Types[arg].Value == nil })
 }
 
 // firstRun returns the first call or receive in expr that is not harmless, or nil.
@@ -118,14 +149,8 @@ func (e *evaluator) firstRun(expr ast.Expr) ast.Node {
 			return
 		}
 
-		if call, ok := n.(*ast.CallExpr); ok {
-			sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if ok {
-				fn, ok := e.info.Uses[sel.Sel].(*gotypes.Func)
-				if ok && fn.Pkg() != nil && harmlessCalls[fn.Pkg().Path()+"."+fn.Name()] {
-					return
-				}
-			}
+		if call, ok := n.(*ast.CallExpr); ok && e.harmless(call) {
+			return
 		}
 
 		found = n
@@ -226,7 +251,8 @@ func fileHeader(file *types.File) string {
 		}
 
 		text := string(file.OriginalContent[group.Pos()-file.AST.FileStart : group.End()-file.AST.FileStart])
-		license := slices.ContainsFunc(licenseMarks, func(mark string) bool { return strings.Contains(text, mark) })
+		documents := group == file.AST.Doc && strings.HasPrefix(group.Text(), "Package ")
+		license := !documents && licenseMark.MatchString(text)
 
 		var lines []string
 
@@ -246,7 +272,7 @@ func fileHeader(file *types.File) string {
 }
 
 var (
-	licenseMarks = []string{"Copyright", "SPDX-License-Identifier", "Licensed under"}
+	licenseMark = regexp.MustCompile(`(?i)copyright|license|\(c\)|©`)
 	// directive matches a comment line that tells a tool something.
 	directive = regexp.MustCompile(`^//([a-z0-9]+:[a-z0-9]|(nolint|line|export|extern)\b)`)
 )

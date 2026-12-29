@@ -87,6 +87,11 @@ func (p *renameSymbolPlanner) planWorkspace(ws *types.Workspace, _ *analysis.Ref
 		return nil, nil, fmt.Errorf("rename operation validation failed: %w", err)
 	}
 
+	err = refuseAssemblyUse(ws, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	plan, err := op.planSymbols(ws, resolver, targets)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate rename plan: %w", err)

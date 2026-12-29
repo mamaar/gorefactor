@@ -3,6 +3,7 @@ package refactor
 import (
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,9 @@ import (
 func writeThreadContextWorkspace(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
+
+	// Parallel subtests share the map.
+	files = maps.Clone(files)
 
 	_, ok := files["go.mod"]
 	if !ok {

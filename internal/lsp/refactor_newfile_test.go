@@ -210,6 +210,11 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 			"t.go", []string{"type T struct", "func newT(n int)", "func one() T"}, []string{"func use() int"},
 		},
 		{
+			"a generic type with what returns it",
+			source("type |N[T any] struct{ v T }\n\nfunc NewN[T any]() *N[T] { return &N[T]{} }\n\nfunc two() (N[int], int) { return N[int]{}, 2 }\n\nfunc f() {}\n"),
+			"n.go", []string{"type N[T any]", "func NewN[T any]()", "func two()"}, []string{"func f()"},
+		},
+		{
 			"a selected type without its methods",
 			source("«type T struct{ n int }»\n\nfunc newT() T { return T{n: 1} }\n\nfunc (t T) N() int { return t.n }\n"),
 			"t.go", []string{"type T struct"}, []string{"func newT() T", "func (t T) N()"},
@@ -369,28 +374,28 @@ func TestServe_AMoveToANewFileSaysWhyItRefuses(t *testing.T) {
 	}{
 		{
 			"a variable whose initializer calls a function",
-			source("var |x = next()\n\nfunc next() int { return 1 }\n"),
+			source("var |x = next()\n\nvar y = next()\n\nfunc next() int { return 1 }\n"),
 			"next()",
 		},
 		{
 			"a call in the arguments of a harmless one",
-			source("import \"errors\"\n\nvar |x = errors.New(name())\n\nfunc name() string { return \"\" }\n"),
+			source("import \"errors\"\n\nvar |x = errors.New(name())\n\nvar y = name()\n\nfunc name() string { return \"\" }\n"),
 			"name()",
 		},
 		{
 			"a variable that reads what another initializer writes",
-			source("var env = map[string]string{}\n\nvar loaded = load()\n\nvar |home = env[\"HOME\"]\n\nfunc load() bool { env[\"HOME\"] = \"/\"; return true }\n"),
-			`home is initialized at a.go:7 from env["HOME"]`,
+			source("var env = map[string]string{}\n\nvar |home = env[\"HOME\"]\n\nvar loaded = load()\n\nfunc load() bool { env[\"HOME\"] = \"/\"; return true }\n"),
+			`home is initialized at a.go:5 from env["HOME"]`,
 		},
 		{
 			"a variable that a staying initializer that does something reads",
-			source("var x = log(b)\n\nvar y = log(1)\n\nvar |b = 5\n\nfunc log(v int) int { println(v); return v }\n"),
-			"x at a.go:3 is initialized after b",
+			source("var |b = 5\n\nvar x = log(b)\n\nvar y = log(1)\n\nfunc log(v int) int { println(v); return v }\n"),
+			"y at a.go:7 would be initialized before x at a.go:5",
 		},
 		{
 			"a variable without a value that a function of an initializer reads",
-			source("var x = first()\n\nvar |b int\n\nfunc first() int { println(b); return b }\n"),
-			"x at a.go:3 is initialized after b",
+			source("var |b int\n\nvar x = first()\n\nvar y = second()\n\nfunc first() int { println(b); return b }\n\nfunc second() int { println(); return 0 }\n"),
+			"y at a.go:7 would be initialized before x at a.go:5",
 		},
 	}
 
@@ -494,6 +499,11 @@ func TestServe_ANewFileTakesOnlyTheConstraintAndLicenseOfTheOld(t *testing.T) {
 		{"directives beside the license", "// Copyright 2026 A.\n//go:generate echo hi\n//nolint:all\n\n", "// Copyright 2026 A.\n\n"},
 		{"directives in the package doc", "// Package main is.\n//\n//go:debug panicnil=1\n", ""},
 		{"a block license", "/*\nSPDX-License-Identifier: MIT\n*/\n\n", "/*\nSPDX-License-Identifier: MIT\n*/\n\n"},
+		{"a holder by a sign", "// (C) 2020 A.\n\n", "// (C) 2020 A.\n\n"},
+		{"a holder by another sign", "// \u00a9 2020 A.\n\n", "// \u00a9 2020 A.\n\n"},
+		{"small letters", "// copyright 2020 A.\n\n", "// copyright 2020 A.\n\n"},
+		{"a license that names no holder", "// This file is part of A.\n// Its License is MIT.\n\n", "// This file is part of A.\n// Its License is MIT.\n\n"},
+		{"package documentation that speaks of licenses", "// Package main checks license keys.\n", ""},
 		{"a constraint among directives", "//go:generate echo hi\n//go:build " + runtime.GOOS + "\n\n", "//go:build " + runtime.GOOS + "\n\n"},
 	}
 

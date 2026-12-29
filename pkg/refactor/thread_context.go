@@ -701,6 +701,13 @@ func (op *ThreadContextOperation) discover(
 
 func (op *ThreadContextOperation) planCtxParam(f *gotypes.Func, plan *threadPlan, fd *funcDecl, gen *generatedReach, ws *pkgtypes.Workspace, idx *analysis.ReferenceIndex) error {
 	if !funcHasContextParam(f) {
+		if fd.Decl != nil && fd.Decl.Recv == nil {
+			err := refuseAssemblyUse(ws, []*pkgtypes.Symbol{{Name: f.Name(), Kind: pkgtypes.FunctionSymbol, File: fd.File.Path}})
+			if err != nil {
+				return err
+			}
+		}
+
 		plan.Funcs[f] = uniqueCtxName(fd.Pkg, fd.Decl)
 
 		stmt, ok := isFakeRootCtxCreation(fd.Decl)
