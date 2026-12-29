@@ -376,19 +376,19 @@ func (a *analyzer) startsItsLine(pos token.Pos) bool {
 	src := a.file.OriginalContent
 	start := bytes.LastIndexByte(src[:end], '\n') + 1
 
-	return blank(src[start:end])
+	return Blank(src[start:end])
 }
 
 // endsItsLine is startsItsLine for what follows pos.
 func (a *analyzer) endsItsLine(pos token.Pos) bool {
 	rest, _, _ := bytes.Cut(a.file.OriginalContent[a.offset(pos):], []byte{'\n'})
 
-	return blank(rest)
+	return Blank(rest)
 }
 
-// blank reports whether src is nothing but comments, semicolons and space. A
+// Blank reports whether src is nothing but comments, semicolons and space. A
 // comment that src only opens or closes counts as code.
-func blank(src []byte) bool {
+func Blank(src []byte) bool {
 	var (
 		sc     scanner.Scanner
 		broken bool

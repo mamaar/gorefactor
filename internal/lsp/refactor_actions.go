@@ -18,6 +18,7 @@ import (
 	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/navigation"
 	"github.com/mamaar/gorefactor/pkg/refactor"
+	"github.com/mamaar/gorefactor/pkg/refactor/extractsig"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -228,67 +229,112 @@ func planned(plan planner) func(context.Context, *navigation.Snapshot) (planner,
 	return func(context.Context, *navigation.Snapshot) (planner, error) { return plan, nil }
 }
 
-// wholeStatements returns the lines of the statements the selection is, and
-// the function that has them.
-func (at *selected) wholeStatements() (first, last int, fn *ast.FuncDecl, ok bool) {
+// wholeStatements returns the lines of the statements the selection touches in
+// the innermost list that holds it, and the function that has them; or why
+// there are none to extract.
+func (at *selected) wholeStatements() (first, last int, fn *ast.FuncDecl, why string) {
+	const unselected = "select the statements to extract"
+
 	if at.from == at.to {
-		return 0, 0, nil, false
+		return 0, 0, nil, unselected
 	}
 
-	lineStart := func(off int) int { return bytes.LastIndexByte(at.content[:off], '\n') + 1 }
+	var touched []ast.Stmt
 
 	ast.Inspect(at.file, func(n ast.Node) bool {
 		if d, is := n.(*ast.FuncDecl); is && at.holds(d) {
 			fn = d
 		}
 
-		var list []ast.Stmt
+		var (
+			list             []ast.Stmt
+			opening, closing token.Pos
+		)
 
 		switch n := n.(type) {
 		case *ast.BlockStmt:
-			list = n.List
+			list, opening, closing = n.List, n.Lbrace, n.Rbrace
 		case *ast.CaseClause:
-			list = n.Body
+			list, opening, closing = n.Body, n.Colon, n.End()
 		case *ast.CommClause:
-			list = n.Body
+			list, opening, closing = n.Body, n.Colon, n.End()
+		default:
+			return true
 		}
 
-		var from, to ast.Stmt
+		if at.offset(opening) >= at.from || at.offset(closing) < at.to {
+			return true
+		}
 
-		for _, s := range list {
-			switch s.(type) {
+		// The clauses of a switch or select are no statements to move.
+		if len(list) > 0 {
+			switch list[0].(type) {
 			case *ast.CaseClause, *ast.CommClause:
 				return true
 			}
-
-			// Beside the statements, the selection may take in the comments of their lines.
-			start, end := at.offset(s.Pos()), at.offset(s.End())
-			if from == nil && start >= at.from && lineStart(start) <= at.from {
-				from = s
-			}
-
-			if from != nil && end <= at.to && !bytes.ContainsRune(at.content[end:at.to], '\n') {
-				to = s
-			}
 		}
 
-		if from != nil && to != nil {
-			first, last, ok = at.fset.Position(from.Pos()).Line, at.fset.Position(to.End()).Line, true
+		// The lists within this one come later and take its place.
+		touched = nil
+
+		for _, s := range list {
+			if at.offset(s.Pos()) < at.to && at.from < at.offset(s.End()) {
+				touched = append(touched, s)
+			}
 		}
 
 		return true
 	})
 
-	return first, last, fn, ok && fn != nil
+	if len(touched) == 0 {
+		return 0, 0, nil, unselected
+	}
+
+	if fn == nil {
+		return 0, 0, nil, "only the statements of a declared function can be extracted"
+	}
+
+	start, end := touched[0].Pos(), touched[len(touched)-1].End()
+	before := at.content[bytes.LastIndexByte(at.content[:at.offset(start)], '\n')+1 : at.offset(start)]
+	after, _, _ := bytes.Cut(at.content[at.offset(end):], []byte("\n"))
+
+	if !extractsig.Blank(before) || !extractsig.Blank(after) {
+		return 0, 0, nil, "the statements share a line with other code"
+	}
+
+	return at.fset.Position(start).Line, at.fset.Position(end).Line, fn, ""
+}
+
+// inBody reports whether the selection lies between the braces of a function body.
+func (at *selected) inBody() bool {
+	return slices.ContainsFunc(at.enclosing(), func(n ast.Node) bool {
+		var body *ast.BlockStmt
+
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			body = n.Body
+		case *ast.FuncLit:
+			body = n.Body
+		}
+
+		return body != nil && at.offset(body.Lbrace) < at.from && at.to <= at.offset(body.Rbrace)
+	})
 }
 
 func extractFunction(at *selected) *refactoring {
-	first, last, _, ok := at.wholeStatements()
-	if !ok {
+	const title = "Extract function"
+
+	first, last, _, why := at.wholeStatements()
+
+	switch {
+	case why == "":
+	case at.inBody():
+		return &refactoring{title: title, disabled: why}
+	default:
 		return nil
 	}
 
-	return &refactoring{title: "Extract function", prepare: planned(
+	return &refactoring{title: title, prepare: planned(
 		func(engine *refactor.DefaultEngine, ws *types.Workspace) (*types.RefactoringPlan, error) {
 			return engine.ExtractFunction(ws, types.ExtractFunctionRequest{
 				SourceFile: at.path, StartLine: first, EndLine: last,
@@ -298,8 +344,8 @@ func extractFunction(at *selected) *refactoring {
 }
 
 func extractMethod(at *selected) *refactoring {
-	first, last, fn, ok := at.wholeStatements()
-	if !ok || fn.Recv == nil || len(fn.Recv.List[0].Names) == 0 {
+	first, last, fn, why := at.wholeStatements()
+	if why != "" || fn.Recv == nil || len(fn.Recv.List[0].Names) == 0 {
 		return nil
 	}
 

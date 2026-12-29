@@ -13,6 +13,13 @@ import (
 func refactorClient(t *testing.T, root string, resolves bool) *client {
 	t.Helper()
 
+	return disabledClient(t, root, resolves, false)
+}
+
+// disabledClient is refactorClient for a client that may also show actions as disabled.
+func disabledClient(t *testing.T, root string, resolves, disabled bool) *client {
+	t.Helper()
+
 	c := connect(t)
 	properties := []string{}
 
@@ -23,8 +30,10 @@ func refactorClient(t *testing.T, root string, resolves bool) *client {
 	r := c.ask(t, "initialize", map[string]any{
 		"rootUri": uriOf(root),
 		"capabilities": map[string]any{
-			"textDocument": map[string]any{"codeAction": map[string]any{"resolveSupport": map[string]any{"properties": properties}}},
-			"workspace":    map[string]any{"workspaceEdit": map[string]any{"documentChanges": true}},
+			"textDocument": map[string]any{"codeAction": map[string]any{
+				"resolveSupport": map[string]any{"properties": properties}, "disabledSupport": disabled,
+			}},
+			"workspace": map[string]any{"workspaceEdit": map[string]any{"documentChanges": true}},
 		},
 	})
 	if r.Error != nil {
@@ -387,7 +396,7 @@ func TestServe_ActionsAreOfferedOnlyWhereTheyApply(t *testing.T) {
 		want      []string
 	}{
 		{"nothing at the cursor", "package a\n\nfunc f() {\n\t|\n}\n", []string{}},
-		{"half a statement", "package a\n\nfunc f() {\n\tprint«ln(1)»\n}\n", []string{}},
+		{"half a statement", "package a\n\nfunc f() {\n\tprint«ln(1)»\n}\n", []string{"refactor.extract.function"}},
 		{"a syntax error", "package a\n\nfunc f() {\n\t«println(1)»\n", []string{}},
 		{"a builtin", "package a\n\nfunc f() {\n\tprin|tln(1)\n}\n", []string{}},
 		{"an import path", "package a\n\nimport _ \"o|s\"\n", []string{}},

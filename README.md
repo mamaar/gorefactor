@@ -170,10 +170,12 @@ on disk without notice, is answered with `ContentModified`.
 leaving out what the planner is sure to refuse; the plan is made when the action is resolved, on the same strict
 workspaces as rename and with unsaved text, and a refusal says why. A client that cannot resolve actions gets the edit
 with the action, only for the kinds it asks for by name (and for the repairs of errors), and only what is not refused.
+A client with `disabledSupport` also gets `refactor.extract.function` in a function body where it cannot be run, such as
+at a cursor, as a disabled action that says why.
 
 | Kind | Offered on |
 |---|---|
-| `refactor.extract.function`, `.method` | whole statements; `.method` inside a method |
+| `refactor.extract.function`, `.method` | a selection, widened to the statements it touches in the innermost block that holds it; `.method` inside a method |
 | `refactor.extract.variable` | a selected expression |
 | `refactor.extract.constant` | a literal; replaces every equal literal of the package |
 | `refactor.extract.interface` | the name of a struct type with methods; its exported methods, or all, in the same file |

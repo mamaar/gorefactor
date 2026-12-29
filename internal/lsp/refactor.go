@@ -32,6 +32,8 @@ type refactoring struct {
 	signature *navigation.Target
 	// repairs are the compile errors the action is a fix of.
 	repairs []navigation.Diagnostic
+	// disabled says why the action cannot be run; prepare is then nil.
+	disabled string
 }
 
 // refactorAction is one kind of code action. find tells cheaply, mostly from the
@@ -85,6 +87,14 @@ func (s *server) refactorActions(
 			continue
 		}
 
+		if r.disabled != "" {
+			if s.disablesActions {
+				actions = append(actions, codeAction{Title: r.title, Kind: a.kind, Disabled: &disabled{Reason: r.disabled}})
+			}
+
+			continue
+		}
+
 		action := codeAction{
 			Title: r.title, Kind: a.kind, Data: &actionData{Kind: a.kind, URI: uri, Range: within, Version: version},
 		}
@@ -106,6 +116,11 @@ func (s *server) refactorActions(
 	planned := actions[:0]
 
 	for _, a := range actions {
+		if a.Disabled != nil {
+			planned = append(planned, a)
+			continue
+		}
+
 		fresh, err := s.nav.Snapshot()
 		if err != nil {
 			return nil, err
@@ -173,7 +188,7 @@ func (s *server) resolveCodeAction(ctx context.Context, snap *navigation.Snapsho
 		r = refactorings[i].find(at)
 	}
 
-	if r == nil {
+	if r == nil || r.disabled != "" {
 		return nil, moved
 	}
 

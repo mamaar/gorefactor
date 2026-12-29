@@ -40,6 +40,12 @@ type codeAction struct {
 	Edit        *workspaceEdit `json:"edit,omitempty"` // left out until resolved
 	Data        *actionData    `json:"data,omitempty"`
 	Command     *command       `json:"command,omitempty"`
+	Disabled    *disabled      `json:"disabled,omitempty"`
+}
+
+// disabled says why an action that is listed cannot be run.
+type disabled struct {
+	Reason string `json:"reason"`
 }
 
 // formatting is gofmt. A file with a syntax error stays as it is, which the

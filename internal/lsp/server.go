@@ -125,6 +125,7 @@ type server struct {
 	moduleDocs      *moduleDocuments
 	appliesEdits    bool // the client applies edits when asked
 	createsFiles    bool // and creates files
+	disablesActions bool // the client lists actions it cannot run
 	completions     completionSupport
 
 	foldsLines        bool // the client folds whole lines only
@@ -875,6 +876,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 					ResolveSupport struct {
 						Properties []string `json:"properties"`
 					} `json:"resolveSupport"`
+					DisabledSupport bool `json:"disabledSupport"`
 				} `json:"codeAction"`
 				DocumentSymbol struct {
 					Hierarchical bool `json:"hierarchicalDocumentSymbolSupport"`
@@ -957,6 +959,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.relativePatterns = p.Capabilities.Workspace.DidChangeWatchedFiles.RelativePatternSupport
 	s.documentChanges = p.Capabilities.Workspace.WorkspaceEdit.DocumentChanges
 	s.resolvesActions = slices.Contains(p.Capabilities.TextDocument.CodeAction.ResolveSupport.Properties, "edit")
+	s.disablesActions = p.Capabilities.TextDocument.CodeAction.DisabledSupport
 	s.appliesEdits = p.Capabilities.Workspace.ApplyEdit
 	s.createsFiles = slices.Contains(p.Capabilities.Workspace.WorkspaceEdit.ResourceOperations, "create")
 
