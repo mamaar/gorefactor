@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -224,6 +225,15 @@ func (s *server) prepareRename(ctx context.Context, snap *navigation.Snapshot, p
 		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
+	at, found, err := s.signatureAt(snap, p)
+	if err != nil {
+		return nil, err
+	}
+
+	if found {
+		return map[string]any{"range": at.span, "placeholder": at.Text}, nil
+	}
+
 	target, err := s.renameable(ctx, snap, p)
 	if err != nil {
 		return nil, err
@@ -256,6 +266,15 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 		return nil, rpcError{Code: codeInvalidParams, Message: err.Error()}
 	}
 
+	at, found, err := s.signatureAt(snap, p)
+	if err != nil {
+		return nil, err
+	}
+
+	if found {
+		return s.editSignature(ctx, snap, at, p.NewName)
+	}
+
 	req, err := s.renamingOf(ctx, snap, p)
 	if err != nil {
 		return nil, err
@@ -274,6 +293,10 @@ func (s *server) rename(ctx context.Context, snap *navigation.Snapshot, params j
 
 	s.warnOfGenerated(req.root, "rename", generated)
 
+	if req.movesPackage() {
+		return s.operationsEditOf(files, versions)
+	}
+
 	return s.workspaceEditOf(files, versions), nil
 }
 
@@ -283,16 +306,19 @@ func (s *server) renamingOf(ctx context.Context, snap *navigation.Snapshot, p re
 		return nil, err
 	}
 
-	err = refactor.CheckNewName(p.NewName)
-	if err != nil {
-		return nil, refused(err)
+	req := &renameRequest{target: target, newName: p.NewName, open: snap.Overlay()}
+
+	if !req.movesPackage() {
+		err = refactor.CheckNewName(p.NewName)
+		if err != nil {
+			return nil, refused(err)
+		}
 	}
 
 	if p.NewName == target.Name {
 		return nil, refused(fmt.Errorf("%s is already the name", p.NewName))
 	}
 
-	req := &renameRequest{target: target, newName: p.NewName, open: snap.Overlay()}
 	req.root = rootOf(snap.ModuleRoots(), target.Declared.Path)
 
 	private := target.Kind == navigation.LocalName || target.Kind != navigation.PackageName && !token.IsExported(target.Name)
@@ -321,6 +347,13 @@ func (s *server) renamingOf(ctx context.Context, snap *navigation.Snapshot, p re
 	req.refs = slices.Concat(refs.Declarations, refs.Uses)
 
 	return req, nil
+}
+
+// movesPackage reports whether the new name, on a package clause, is a folder.
+func (r *renameRequest) movesPackage() bool {
+	t := r.target
+
+	return t.Kind == navigation.PackageName && t.At == t.Declared && strings.Contains(r.newName, "/")
 }
 
 // checkStillExported refuses to unexport a name other packages write, which
@@ -376,8 +409,9 @@ func placeIn(root string, content []byte, l navigation.Location) string {
 // fileEdit is the changes of one file, in the text they were planned from.
 type fileEdit struct {
 	path    string
-	created bool // there is no file at path yet
-	deleted bool // nothing is left in the file
+	from    string // the file that moves to path, or ""
+	created bool   // there is no file at path yet
+	deleted bool   // nothing is left in the file
 	content []byte
 	changes []types.Change // by start
 }
@@ -393,6 +427,15 @@ func (e staleError) Error() string { return e.path + " changed on disk" }
 func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) error {
 	paths := make([]string, 0, len(files)+len(req.refs))
 	for _, f := range files {
+		if f.from != "" {
+			err := movable(req, f)
+			if err != nil {
+				return err
+			}
+
+			continue
+		}
+
 		if f.deleted {
 			err := unchangedOnDisk(req, f)
 			if err != nil {
@@ -439,6 +482,65 @@ func unchangedOnDisk(req *renameRequest, f fileEdit) error {
 	}
 
 	return staleError{f.path}
+}
+
+// movable refuses to move the file of f unless its new place is free and the
+// disk has it, with the text that was planned from where that is rewritten.
+func movable(req *renameRequest, f fileEdit) error {
+	name := filepath.Base(f.from)
+
+	_, err := os.Lstat(f.path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return refused(fmt.Errorf("cannot move %s: %s already exists", name, f.path))
+	}
+
+	_, err = os.Lstat(f.from)
+	if err != nil {
+		if _, open := req.open[f.from]; open {
+			return refused(fmt.Errorf("%s is not on disk: save it first", name))
+		}
+
+		return staleError{f.from}
+	}
+
+	// The bytes of the others move as they are.
+	if len(f.changes) == 0 && filepath.Ext(f.from) != ".go" {
+		return nil
+	}
+
+	content, err := req.open.ReadFile(f.from)
+	if err == nil && bytes.Equal(content, f.content) {
+		return nil
+	}
+
+	if _, open := req.open[f.from]; open && filepath.Ext(f.from) != ".go" {
+		return refused(fmt.Errorf("%s has unsaved changes: save it first", name))
+	}
+
+	return staleError{f.from}
+}
+
+// checkNothingLeft refuses a package move that does not take every file of the
+// folder the package is in.
+func checkNothingLeft(set *analysis.WorkspaceSet, dir string, files []fileEdit) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("read the package folder: %w", err)
+	}
+
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+
+		switch {
+		case entry.IsDir() || slices.ContainsFunc(files, func(f fileEdit) bool { return f.from == path }):
+		case filepath.Ext(path) == ".go" && set.Sources().File(path) == nil:
+			return staleError{path}
+		default:
+			return refused(fmt.Errorf("cannot move the package: %s would be left behind", entry.Name()))
+		}
+	}
+
+	return nil
 }
 
 // settled returns the error to reply with after planning, which ended with err
@@ -508,7 +610,8 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, []st
 
 	set := engine.WorkspaceSet()
 
-	if req.target.Kind != navigation.LocalName {
+	// A package move checks what it reads itself.
+	if req.target.Kind != navigation.LocalName && !req.movesPackage() {
 		err := checkSyntaxErrors(set, req)
 		if err != nil {
 			return nil, nil, err
@@ -530,6 +633,12 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, []st
 		return nil, nil, err
 	}
 
+	// A package move checks every import itself, and keeps the old name where
+	// the new one is taken.
+	if req.movesPackage() {
+		return files, refactor.EditedGeneratedFiles(plan.Changes), checkNothingLeft(set, req.target.Dir(), files)
+	}
+
 	err = checkComplete(set, req, plan, files)
 	if err != nil {
 		return nil, nil, err
@@ -541,6 +650,10 @@ func (s *server) plan(ctx context.Context, req *renameRequest) ([]fileEdit, []st
 // planRename picks the planner for what req renames.
 func planRename(engine *refactor.DefaultEngine, req *renameRequest) (*types.RefactoringPlan, error) {
 	t := req.target
+
+	if req.movesPackage() {
+		return engine.MovePackageToFolder(req.root, t.Dir(), req.newName)
+	}
 
 	switch t.Kind {
 	case navigation.LocalName:
@@ -630,8 +743,14 @@ func namesIdentifier(src []byte, name string) bool {
 // editsOf groups the changes of plan by file, against the text set holds.
 func editsOf(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) ([]fileEdit, error) {
 	byFile := make(map[string][]types.Change)
+	moved := make(map[string]bool) // the files that move away
+
 	for _, c := range plan.Changes {
 		byFile[c.File] = append(byFile[c.File], c)
+
+		if c.MovedFrom != "" {
+			moved[c.MovedFrom] = true
+		}
 	}
 
 	out := make([]fileEdit, 0, len(byFile))
@@ -642,6 +761,21 @@ func editsOf(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) ([]fileEdi
 		changes = slices.CompactFunc(changes, func(a, b types.Change) bool {
 			return a.Start == b.Start && a.End == b.End && a.NewText == b.NewText
 		})
+
+		if moved[path] {
+			continue // the deletion that is part of its move
+		}
+
+		if changes[0].MovedFrom != "" {
+			f, err := movedFile(changes[0])
+			if err != nil {
+				return nil, err
+			}
+
+			out = append(out, f)
+
+			continue
+		}
 
 		file := set.Sources().File(path)
 		if file == nil && len(changes) == 1 && changes[0].End == 0 {
@@ -674,6 +808,23 @@ func editsOf(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) ([]fileEdi
 	}
 
 	return out, nil
+}
+
+// movedFile is the move of the file that c creates.
+func movedFile(c types.Change) (fileEdit, error) {
+	f := fileEdit{path: c.File, from: c.MovedFrom, content: []byte(c.MovedText)}
+
+	if c.NewText == c.MovedText {
+		return f, nil
+	}
+
+	if !utf8.Valid(f.content) {
+		return f, refused(fmt.Errorf("cannot move %s: it is not text, and would be rewritten", filepath.Base(f.from)))
+	}
+
+	f.changes = []types.Change{{File: f.from, End: len(f.content), OldText: c.MovedText, NewText: c.NewText}}
+
+	return f, nil
 }
 
 // checkComplete refuses a plan that leaves a use as it is, which the planners
@@ -725,6 +876,8 @@ type documentEdit struct {
 	// Kind and URI are those of an operation on a file, which has no edits.
 	Kind         string `json:"kind,omitempty"`
 	URI          string `json:"uri,omitempty"`
+	OldURI       string `json:"oldUri,omitempty"`
+	NewURI       string `json:"newUri,omitempty"`
 	TextDocument struct {
 		URI     string `json:"uri"`
 		Version *int   `json:"version"`

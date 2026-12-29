@@ -67,22 +67,27 @@ func operated(t *testing.T, edit *workspaceEdit, root string, files map[string]s
 	var operations []string
 
 	for _, d := range edit.DocumentChanges {
+		if d.Kind == "rename" {
+			from, to := below(t, root, d.OldURI), below(t, root, d.NewURI)
+
+			text, ok := out[from]
+			if _, taken := out[to]; !ok || taken {
+				t.Fatalf("rename of %s to %s", from, to)
+			}
+
+			delete(out, from)
+			out[to] = text
+			operations = append(operations, "rename "+from+" "+to)
+
+			continue
+		}
+
 		uri := d.TextDocument.URI
 		if d.Kind != "" {
 			uri = d.URI
 		}
 
-		path, err := pathOf(uri)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		name = filepath.ToSlash(name)
+		name := below(t, root, uri)
 		_, exists := out[name]
 
 		if exists == (d.Kind == "create") {
@@ -104,6 +109,23 @@ func operated(t *testing.T, edit *workspaceEdit, root string, files map[string]s
 	}
 
 	return out, operations
+}
+
+// below is the file of uri, by path below root.
+func below(t *testing.T, root, uri string) string {
+	t.Helper()
+
+	path, err := pathOf(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := filepath.Rel(root, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return filepath.ToSlash(name)
 }
 
 // offeredAt offers the actions of kind at the mark of files.

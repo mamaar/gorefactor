@@ -173,9 +173,10 @@ with the action, only for the kinds it asks for by name (and for the repairs of 
 A client with `disabledSupport` also gets `refactor.extract.function` in a function body where it cannot be run, such as
 at a cursor, as a disabled action that says why.
 
-An edit may create and delete files. The server sends `{"kind":"create","uri":…}` before the edits of
-`documentChanges` and `{"kind":"delete","uri":…}` after them, only to a client with `documentChanges` and that operation
-in `resourceOperations`. A file is not deleted when it has unsaved changes or changed on disk since it was read.
+An edit may create, rename and delete files. The server sends `{"kind":"create","uri":…}` and
+`{"kind":"rename","oldUri":…,"newUri":…}` before the edits of `documentChanges`, those of a moved file under its new URI,
+and `{"kind":"delete","uri":…}` after them, only to a client with `documentChanges` and that operation in
+`resourceOperations`. A file is not deleted when it has unsaved changes or changed on disk since it was read.
 
 | Kind | Offered on |
 |---|---|
@@ -230,7 +231,7 @@ and those outside the workspace included.
 ### Rename
 
 `textDocument/rename` and `prepareRename` rename local names, package-level names, methods, fields of any struct
-type, and packages at their package clause. A rename covers every module of the workspace that uses the name, in one
+type, and packages at their package clause; it also moves packages and edits signatures, below. A rename covers every module of the workspace that uses the name, in one
 answer: the modules of a `go.work`, opened or not, and those a `replace` directive joins. Other modules are left alone.
 Edits are for the text of open documents, saved or not, and name their versions for a client that takes
 `documentChanges`. The server writes no file, and answers `ContentModified` when anything changes while it plans.
@@ -256,6 +257,30 @@ Edits are for the text of open documents, saved or not, and name their versions 
   name cannot be loaded.
 - Renaming a package changes its package clauses and the qualified uses, but not the directory or the import paths.
   Comments are not changed, and renaming a receiver changes that method only.
+
+#### Moving a package
+
+A new name with a `/` on a package clause is a folder, from the module root (`internal/store`, or `store/` for one at the
+root), and moves the package there: its files are renamed, and imports of it rewritten in every linked module. Test
+files, files that no build includes and the other files of the folder move with it; folders below it that are packages
+stay, as for `move_package`. The package is renamed only when its name was the folder's. The old folders are left empty.
+
+It is refused when the folder is outside the module or in another one, has Go files or a file in the way, is inside the
+package's own folder and exists, or is one `go` leaves out; for `main` and the module root package; when an `internal`
+folder would hide an import; for a client that cannot rename files; and where the move might not build or might strand
+a file: cgo, C or assembly sources, a symlink, a `//go:linkname` or `go.mod` line naming the import path, a `//go:embed`
+pattern that would match other files, a file of the folder with a syntax error or one with such an error that imports
+the package, an import in a raw string, and a file that is not saved yet. Paths written in strings or comments, as in
+`go:generate` directives and tests that read `../`, are not changed.
+
+#### Editing a signature
+
+On the `func` keyword of a declaration, `prepareRename` answers the signature, on one line, and the new name is the
+signature wanted. Parameters are matched by name, and one kind of change is made at a time: one parameter added, one
+removed, or all put in another order. Calls pass the zero value for an added one. It is planned as `change_signature`
+plans it. Refused: a change of name, receiver, type parameters, results or the type of a parameter; a parameter that may
+be renamed; unnamed parameters; a new name that a body already uses; a signature with comments, generic functions, `init`
+and `main`; and whatever the planner refuses or leaves that does not type-check.
 
 ### go.mod and go.work
 

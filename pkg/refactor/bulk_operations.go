@@ -310,6 +310,11 @@ func planDirMoves(op types.Operation, ws *types.Workspace, sources *analysis.Sou
 			// A main package keeps its name, so its external tests keep main.X.
 			renamed: newName != oldName && oldName != "main" && isValidGoIdentifier(newName),
 		}
+
+		if mv, ok := op.(*MovePackageOperation); ok && mv.Request.KeepOtherName && oldName != filepath.Base(m.source) {
+			rw.renamed = false
+		}
+
 		rewrites = append(rewrites, rw)
 		rewriteByDir[m.source] = rw
 	}
@@ -371,7 +376,7 @@ func planDirMoves(op types.Operation, ws *types.Workspace, sources *analysis.Sou
 				return nil, err
 			}
 
-			appendFileMove(plan, file.Path, targetFilePath, content, 0)
+			appendFileMove(plan, file.Path, targetFilePath, string(file.Content), content, 0)
 		}
 	}
 
@@ -391,7 +396,7 @@ func planDirMoves(op types.Operation, ws *types.Workspace, sources *analysis.Sou
 			text = rewriteImportPaths(text)
 		}
 
-		appendFileMove(plan, c.source, c.target, text, c.mode)
+		appendFileMove(plan, c.source, c.target, string(content), text, c.mode)
 	}
 
 	// Rewrite imports (and renamed-package references) in every other source
@@ -422,13 +427,16 @@ func packageRenames(rewrites []dirPkgRewrite) []pkgRename {
 	return renames
 }
 
-// appendFileMove adds the create and delete changes that move one file.
-func appendFileMove(plan *types.RefactoringPlan, from, to, content string, mode os.FileMode) {
+// appendFileMove adds the create and delete changes that move one file, which
+// held before and is to hold content.
+func appendFileMove(plan *types.RefactoringPlan, from, to, before, content string, mode os.FileMode) {
 	plan.Changes = append(plan.Changes,
 		types.Change{
 			File:        to,
 			NewText:     content,
 			Mode:        mode,
+			MovedFrom:   from,
+			MovedText:   before,
 			Description: fmt.Sprintf("Move file from %s to %s", from, to),
 		},
 		types.Change{

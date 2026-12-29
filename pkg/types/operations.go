@@ -324,6 +324,9 @@ type Change struct {
 	// ignored for a delete. A file targeted by a Delete change must not also
 	// have other (edit) changes in the same plan.
 	Delete bool
+	// MovedFrom, when set, is the file that moves to File, which held
+	// MovedText; another change deletes it.
+	MovedFrom, MovedText string
 	// Relocation marks a change that belongs to relocating a whole file or
 	// package (a move or a package rename).
 	Relocation bool
@@ -439,6 +442,8 @@ type MovePackageRequest struct {
 	TargetPackage string
 	CreateTarget  bool
 	UpdateImports bool
+	// KeepOtherName keeps a package name that is not the folder's.
+	KeepOtherName bool
 }
 
 // MoveDirRequest represents moving a directory structure

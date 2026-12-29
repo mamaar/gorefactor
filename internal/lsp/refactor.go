@@ -245,15 +245,32 @@ func (s *server) refactorEdit(
 	return s.operationsEditOf(files, versions)
 }
 
-// operationsEditOf renders files, creating those that are new before any edit
-// and deleting those left empty after all of them.
+// operationsEditOf renders files, creating those that are new and renaming
+// those that move before any edit, and deleting those left empty after all of
+// them.
 func (s *server) operationsEditOf(files []fileEdit, versions map[string]int) (*workspaceEdit, error) {
 	edits := make(map[string][]textEdit, len(files))
 
-	var created, deleted []documentEdit
+	var created, renamed, deleted []documentEdit
 
 	for _, f := range files {
 		name := filepath.Base(f.path)
+
+		if f.from != "" {
+			if !s.renamesFiles || !s.documentChanges {
+				return nil, refused(fmt.Errorf("%s would move and this editor cannot rename files", filepath.Base(f.from)))
+			}
+
+			renamed = append(renamed, documentEdit{Kind: "rename", OldURI: uriOf(f.from), NewURI: uriOf(f.path)})
+
+			if version, ok := versions[f.from]; ok {
+				versions[f.path] = version
+			}
+
+			if len(f.changes) == 0 {
+				continue
+			}
+		}
 
 		if f.deleted {
 			if !s.deletesFiles || !s.documentChanges {
@@ -284,7 +301,7 @@ func (s *server) operationsEditOf(files []fileEdit, versions map[string]int) (*w
 	}
 
 	edit := s.editOfFiles(edits, versions)
-	edit.DocumentChanges = slices.Concat(created, edit.DocumentChanges, deleted)
+	edit.DocumentChanges = slices.Concat(created, renamed, edit.DocumentChanges, deleted)
 
 	return &edit, nil
 }

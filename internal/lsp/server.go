@@ -126,6 +126,7 @@ type server struct {
 	appliesEdits    bool // the client applies edits when asked
 	createsFiles    bool // and creates files
 	deletesFiles    bool // and deletes them
+	renamesFiles    bool // and renames them
 	disablesActions bool // the client lists actions it cannot run
 	completions     completionSupport
 
@@ -965,6 +966,7 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	operations := p.Capabilities.Workspace.WorkspaceEdit.ResourceOperations
 	s.createsFiles = slices.Contains(operations, "create")
 	s.deletesFiles = slices.Contains(operations, "delete")
+	s.renamesFiles = slices.Contains(operations, "rename")
 
 	if p.Capabilities.Window.WorkDoneProgress {
 		s.nav.Loading = s.loading
