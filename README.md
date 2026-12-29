@@ -288,7 +288,7 @@ the package, an import in a raw string, and a file that is not saved yet. Paths 
 
 On the `func` keyword of a declaration, `prepareRename` answers the signature, on one line, and the new name is the
 signature wanted. Parameters are matched by name, and one kind of change is made at a time: one parameter added, one
-removed, or all put in another order. Calls pass the zero value for an added one. It is planned as `change_signature`
+removed, or all put in another order. Calls pass the zero value for an added one, a struct or array named as each calling file names it, with the import it lacks. It is planned as `change_signature`
 plans it. Refused: a change of name, receiver, type parameters, results or the type of a parameter; a parameter that may
 be renamed; unnamed parameters; a new name that a body already uses; a signature with comments, generic functions, `init`
 and `main`; and whatever the planner refuses or leaves that does not type-check.

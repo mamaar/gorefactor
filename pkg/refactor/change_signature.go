@@ -36,6 +36,10 @@ type ChangeSignatureRequest struct {
 	DefaultValue         string
 	NewParamPosition     int
 	CachedIndex          *analysis.ReferenceIndex
+	// DefaultType, when set, is the type of the added parameter as the declaring
+	// file writes it. DefaultValue is its empty literal, which the calls of
+	// other files write with the names they have for it.
+	DefaultType string
 
 	// Subcommand distinguishes the operations: add_param, remove_param,
 	// add_return, remove_return, deref_param, group_params, narrow_param,
@@ -84,6 +88,7 @@ func (req ChangeSignatureRequest) operation(logger *slog.Logger) *ChangeSignatur
 		Scope:                req.Scope,
 		PropagateToInterface: req.PropagateToInterface,
 		DefaultValue:         req.DefaultValue,
+		DefaultType:          req.DefaultType,
 		NewParamPosition:     newParamPos,
 		NewReturnPosition:    newReturnPosition,
 		RemovedReturnIndex:   removedReturnIndex,
@@ -113,6 +118,7 @@ type ChangeSignatureOperation struct {
 	Scope                pkgtypes.RenameScope     // PackageScope or WorkspaceScope
 	PropagateToInterface bool                     // When targeting a concrete method, also update interface + siblings
 	DefaultValue         string                   // Default value to use for new parameters at call sites
+	DefaultType          string                   // See ChangeSignatureRequest
 	NewParamPosition     int                      // Position where the new parameter was inserted (-1 if not an add-param operation)
 	NewReturnPosition    int                      // Position where a new return type was inserted (-1 if N/A)
 	RemovedReturnIndex   int                      // Which return was removed (-1 if N/A)
@@ -142,6 +148,7 @@ type ChangeSignatureOperation struct {
 	Importer                  gotypes.Importer // type-checked the workspace; only narrowing needs it
 
 	altered       []AlteredDecl
+	zero          *zeroLiteral // of DefaultType
 	derefIdx      int
 	derefParamObj gotypes.Object // the parameter at derefIdx in the function body
 	derefSkips    []pkgtypes.SkippedSite
@@ -392,6 +399,15 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 
 	op.removedSpans = nil
 	op.keptImports = nil
+	op.zero = nil
+
+	if op.DefaultType != "" {
+		op.zero, err = newZeroLiteral(ws, sourcePackage, sourceFile, op.DefaultType)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	op.forwards, op.forwarded, op.forwardRefused, op.forwardedKeys = nil, nil, false, nil
 
 	if op.GroupParams {
@@ -535,7 +551,13 @@ func (op *ChangeSignatureOperation) Execute(ws *pkgtypes.Workspace) (*pkgtypes.R
 	}
 
 	plan.SkippedSites = append(plan.SkippedSites, op.derefSkips...)
-	op.addDefaultValueImports(ws, plan)
+
+	if op.zero != nil {
+		plan.Changes = append(plan.Changes, op.zero.importChanges(ws)...)
+	} else {
+		op.addDefaultValueImports(ws, plan)
+	}
+
 	op.buildImpactAnalysis(ws, plan, primaryFuncDecl, callSiteCount)
 
 	return plan, nil
@@ -1019,7 +1041,19 @@ func (op *ChangeSignatureOperation) updateCallSite(ref *pkgtypes.Reference, ws *
 					info = refFile.Package.TypesInfo
 				}
 
-				newCall := op.generateNewCall(callExpr, ref, ws, refFile.OriginalContent, info)
+				added := op.DefaultValue
+
+				if op.zero != nil {
+					var reason string
+
+					added, reason = op.zero.in(ws, refFile)
+					if reason != "" {
+						op.refuse(ws, callExpr.Pos(), reason)
+						return false
+					}
+				}
+
+				newCall := op.generateNewCall(callExpr, ref, ws, refFile.OriginalContent, info, added)
 				if newCall != "" {
 					start := op.tokenPosToOffset(ws, callExpr.Pos())
 					end := op.tokenPosToOffset(ws, callExpr.End())
@@ -1129,7 +1163,7 @@ func (op *ChangeSignatureOperation) containsReference(callExpr *ast.CallExpr, po
 	}
 }
 
-func (op *ChangeSignatureOperation) generateNewCall(callExpr *ast.CallExpr, ref *pkgtypes.Reference, ws *pkgtypes.Workspace, fileContent []byte, info *gotypes.Info) string {
+func (op *ChangeSignatureOperation) generateNewCall(callExpr *ast.CallExpr, ref *pkgtypes.Reference, ws *pkgtypes.Workspace, fileContent []byte, info *gotypes.Info, added string) string {
 	// Extract existing arguments from source text to preserve original formatting
 	existingArgs := op.argSourceTexts(callExpr, ws, fileContent)
 
@@ -1176,7 +1210,7 @@ func (op *ChangeSignatureOperation) generateNewCall(callExpr *ast.CallExpr, ref 
 
 	// If this is an add-param operation (DefaultValue is set and NewParamPosition >= 0),
 	// insert the default value at the specified position
-	op.mapFixedArgs(newArgCount, existingArgs, newArgs)
+	op.mapFixedArgs(newArgCount, existingArgs, newArgs, added)
 
 	if op.isVariadic() {
 		start := newArgCount
@@ -1208,7 +1242,7 @@ func (op *ChangeSignatureOperation) argSourceTexts(callExpr *ast.CallExpr, ws *p
 	return existingArgs
 }
 
-func (op *ChangeSignatureOperation) mapFixedArgs(newArgCount int, existingArgs []string, newArgs []string) {
+func (op *ChangeSignatureOperation) mapFixedArgs(newArgCount int, existingArgs, newArgs []string, added string) {
 	if op.DefaultValue != "" && op.NewParamPosition >= 0 {
 		// Insert default value at the new parameter position
 		for i := range newArgCount {
@@ -1222,7 +1256,7 @@ func (op *ChangeSignatureOperation) mapFixedArgs(newArgCount int, existingArgs [
 				}
 			case i == op.NewParamPosition:
 				// The new parameter - use default value
-				newArgs[i] = op.DefaultValue
+				newArgs[i] = added
 			default:
 				// Arguments after the new parameter (shifted by 1)
 				oldArgIdx := i - 1

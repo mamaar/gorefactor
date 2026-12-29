@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -130,5 +131,59 @@ func TestServe_RenameOnFuncRefuses(t *testing.T) {
 		c, root := renaming(t, map[string]string{"a.go": generic}, true)
 		where := cursor(t, filepath.Join(root, "a.go"), generic, "\nfunc")
 		refusal(t, c.ask(t, "textDocument/prepareRename", where), "type parameters")
+	})
+}
+
+// The zero value of a struct or array names its type, as each caller's file does.
+func TestServe_AnAddedParametersZeroValueIsWrittenForEachCaller(t *testing.T) {
+	files := map[string]string{
+		"a/a.go": "package a\n\nimport (\n\t\"image\"\n\t\"time\"\n)\n\ntype Opts struct{ n int }\n\ntype opts struct{}\n\nvar (\n\t_ image.Point\n\t_ time.Time\n)\n\nfunc F(n int) {}\n",
+		"a/b.go": "package a\n\nfunc g() { F(1) }\n",
+		"a/x_test.go": "package a_test\n\nimport \"example.com/a/a\"\n\nfunc h() { a.F(2) }\n",
+		"c/c.go": "package c\n\nimport \"example.com/a/a\"\n\nfunc g() { a.F(3) }\n",
+		"d/d.go": "package d\n\nimport at \"example.com/a/a\"\n\nfunc g() { at.F(4) }\n",
+	}
+	source := files["a/a.go"]
+
+	for _, tc := range []struct {
+		parameter string
+		want      map[string][]string
+	}{
+		{"o Opts", map[string][]string{
+			"a/b.go": {"F(1, Opts{})"}, "a/x_test.go": {"a.F(2, a.Opts{})"},
+			"c/c.go": {"a.F(3, a.Opts{})"}, "d/d.go": {"at.F(4, at.Opts{})"},
+		}},
+		{"t time.Time", map[string][]string{
+			"a/b.go": {"F(1, time.Time{})", `"time"`}, "c/c.go": {"a.F(3, time.Time{})", `"time"`},
+		}},
+		{"p [2]image.Point", map[string][]string{"c/c.go": {"a.F(3, [2]image.Point{})", `"image"`}}},
+	} {
+		t.Run(tc.parameter, func(t *testing.T) {
+			c, root := renaming(t, files, true)
+			path := filepath.Join(root, "a/a.go")
+
+			got := renamed(t, renameAt(t, c, cursor(t, path, source, "\nfunc"), "func F(n int, "+tc.parameter+")"), root, files)
+
+			all := maps.Clone(files)
+			maps.Copy(all, got)
+			all["go.mod"] = "module example.com/a\n\ngo 1.24\n"
+
+			for name, want := range tc.want {
+				for _, w := range want {
+					if !strings.Contains(all[name], w) {
+						t.Errorf("no %q in %s:\n%s", w, name, all[name])
+					}
+				}
+			}
+
+			compiles(t, all)
+		})
+	}
+
+	t.Run("an unexported type", func(t *testing.T) {
+		c, root := renaming(t, files, true)
+		where := cursor(t, filepath.Join(root, "a/a.go"), source, "\nfunc")
+
+		refusal(t, renameAt(t, c, where, "func F(n int, o opts)"), "opts")
 	})
 }

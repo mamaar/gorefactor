@@ -347,13 +347,16 @@ type interfaceImports struct {
 	target *types.Package
 	file   *types.File
 	taken  map[string]bool
-	names  map[string]string // by import path
-	needed []neededImport
+	// external says file is of the external test package, which imports the
+	// package of its folder like any other.
+	external bool
+	names    map[string]string // by import path
+	needed   []neededImport
 }
 
 func (i *interfaceImports) qualifier(p *gotypes.Package) string {
 	path := p.Path()
-	if path == packagePathToImportPath(i.ws, i.target.Path) {
+	if !i.external && path == packagePathToImportPath(i.ws, i.target.Path) {
 		return ""
 	}
 

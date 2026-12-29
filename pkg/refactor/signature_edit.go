@@ -385,6 +385,10 @@ func (e *DefaultEngine) EditSignature(ws *types.Workspace, path string, offset i
 		}
 
 		req.NewParamPosition = edit.added
+
+		if typ := edit.params[edit.added].Type; req.DefaultValue == typ+"{}" {
+			req.DefaultType = typ
+		}
 	}
 
 	plan, err := e.ChangeSignatureAcrossConfigs(req)
