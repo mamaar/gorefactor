@@ -353,11 +353,5 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 	edit := s.editOfFiles(files, versions)
 	edit.DocumentChanges = append(created, edit.DocumentChanges...)
 
-	// The client says in its reply whether it did, and tells the user if not.
-	err := s.ask("workspace/applyEdit", map[string]any{"label": label, "edit": edit})(nil)
-	if err != nil {
-		return fmt.Errorf("apply: %w", err)
-	}
-
-	return nil
+	return s.applyEdit(label, &edit)
 }

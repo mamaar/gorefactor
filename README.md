@@ -307,7 +307,7 @@ pkg.go.dev link on each requirement. The other features answer nothing for them.
   link is to what replaces a requirement. `GOPRIVATE` modules get none.
 - "Run go mod tidy" (kind `source.tidy`), and the quick fix "Add ... to go.mod" at the `go.mod` diagnostic or at the
   import in a Go file, use the network as `GOPROXY` and `GOPRIVATE` say, and only when picked. They run on copies of
-  `go.mod` and `go.sum`, with the unsaved text of Go files, and ask the client to apply the changes. They are offered to
+  `go.mod` and `go.sum`, with the unsaved text of Go files, and ask the client to apply the changes, failing when it does not. They are offered to
   a client with `workspace.applyEdit`; one that cannot create files is refused when there is no `go.sum` yet. A module
   is tidied on its own, without its `go.work`.
 - Nothing else done for these files reaches the network or writes a file: the `go` commands run with `GOPROXY=off`,

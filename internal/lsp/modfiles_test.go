@@ -722,3 +722,29 @@ func TestServe_LeavingStopsGoCommandsAndRemovesTheirCopies(t *testing.T) {
 		t.Errorf("left behind: %v %v", left, err)
 	}
 }
+
+func TestServe_AModuleCommandFailsWhenTheClientDoesNotApplyItsEdit(t *testing.T) {
+	moduleProxy(t)
+
+	root := writeTree(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.22\n", "go.sum": "", "a.go": usesDep})
+	c := moduleEditor(t, root)
+	a := pick(t, c.actionsAt(t, filepath.Join(root, "go.mod"), span{}), "Run go mod tidy")
+
+	c.lastID++
+	c.send(t, map[string]any{"id": c.lastID, "method": "workspace/executeCommand", "params": a.Command})
+
+	for {
+		r := c.receive(t)
+
+		switch r.Method {
+		case "workspace/applyEdit":
+			c.send(t, map[string]any{"id": r.ID, "result": map[string]any{"applied": false, "failureReason": "no room"}})
+		case "":
+			if r.Error == nil || !strings.Contains(r.Error.Message, "no room") {
+				t.Errorf("reply = %s %+v", r.Result, r.Error)
+			}
+
+			return
+		}
+	}
+}
