@@ -280,3 +280,30 @@ func TestServe_AnExtractedVariableKeepsTheIndentationOfAnUnformattedFile(t *test
 		}
 	}
 }
+
+// The files of the folder that the default build leaves out count too.
+func TestServe_EliminatingADotImportHeedsOtherBuildConfigurations(t *testing.T) {
+	const head = "package a\n\nimport . |\"strings\"\n\n"
+
+	for name, tc := range map[string]struct{ file, text, want string }{
+		"the package name in a constrained file": {"w.go", "//go:build foo\n\npackage a\n\nfunc strings() {}\n", "w.go:5"},
+		"the package name in a test file":        {"w_test.go", "package a\n\nvar strings = 1\n", "w_test.go:3"},
+		"a used name declared elsewhere":         {"w_plan9.go", "package a\n\nfunc ToUpper(s string) string { return s }\n", "w_plan9.go:3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, within := markedSelection(t, head+"var v = ToUpper(\"a\")\n")
+			root := writeFiles(t, map[string]string{"go.mod": "module example.com/a\n\ngo 1.24\n", "a.go": text, tc.file: tc.text})
+			c := refactorClient(t, root, true)
+
+			actions := refactorActionsAt(t, c, filepath.Join(root, "a.go"), within, dotImportKind)
+			if len(actions) != 1 {
+				t.Fatalf("offered %v", kinds(actions))
+			}
+
+			r := c.ask(t, "codeAction/resolve", actions[0])
+			if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+				t.Errorf("resolve = %+v %s, want %q", r.Error, r.Result, tc.want)
+			}
+		})
+	}
+}

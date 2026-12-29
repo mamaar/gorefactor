@@ -1,9 +1,12 @@
 package refactor
 
 import (
+	"fmt"
 	"go/ast"
 	gotypes "go/types"
+	"path/filepath"
 
+	"github.com/mamaar/gorefactor/pkg/analysis"
 	"github.com/mamaar/gorefactor/pkg/types"
 )
 
@@ -34,7 +37,13 @@ func (e *DefaultEngine) EliminateDotImport(ws *types.Workspace, path string, off
 	imported := pkgName.Imported()
 	name := imported.Name()
 
-	// Another import of the name, or a declaration of the package, takes it.
+	// Other build configurations may declare what the default one does not.
+	declared := g.declaredInFolder(e.WorkspaceSet().Sources(), ev.file)
+	if at, taken := declared[name]; taken {
+		return nil, refuseGenerating("the name %s is already taken at %s", name, at)
+	}
+
+	// Another import of the name takes it too.
 	if ev.lookup(name, ev.file.AST.Name.Pos()) != nil {
 		return nil, refuseGenerating("the name %s is already taken in this file or package", name)
 	}
@@ -61,9 +70,46 @@ func (e *DefaultEngine) EliminateDotImport(ws *types.Workspace, path string, off
 				return nil, refuseGenerating("the name %s means something else at line %d", name, ev.line(n.Pos()))
 			}
 
+			if at, taken := declared[n.Name]; taken {
+				return nil, refuseGenerating("%s is declared at %s, so %s.%s would not be the same under every build configuration", n.Name, at, name, n.Name)
+			}
+
 			g.insert(ev.file, g.offset(n.Pos()), name+".", "Qualify "+n.Name)
 		}
 	}
 
 	return g.plan("eliminating the dot import")
+}
+
+// declaredInFolder returns where each package-level name of the package of file
+// is declared, in any file of its folder.
+func (g *generator) declaredInFolder(sources *analysis.SourceTree, file *types.File) map[string]string {
+	out := make(map[string]string)
+
+	for _, f := range sources.Dir(filepath.Dir(file.Path)) {
+		if f.AST == nil || f.AST.Name.Name != file.AST.Name.Name {
+			continue
+		}
+
+		add := func(id *ast.Ident) {
+			out[id.Name] = fmt.Sprintf("%s:%d", f.Name, g.ws.FileSet.Position(id.Pos()).Line)
+		}
+
+		for _, d := range f.AST.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					add(d.Name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					for _, id := range specNames(spec) {
+						add(id)
+					}
+				}
+			}
+		}
+	}
+
+	return out
 }

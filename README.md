@@ -190,7 +190,7 @@ and `{"kind":"delete","uri":…}` after them, only to a client with `documentCha
 | `refactor.inline.variable` | a local variable declared alone with its value and not assigned again |
 | `refactor.inline.call` | the name in a call; that call only, a function's within its package |
 | `refactor.inline.callAll` | the name of a function or method, in a call or its declaration; every call (a function's within its package), the declaration stays |
-| `refactor.rewrite.eliminateDotImport` | a dot import; qualifies each use. Refused where the package name is taken or means something else at a use |
+| `refactor.rewrite.eliminateDotImport` | a dot import; qualifies each use. Refused where the package name is taken or means something else at a use, and where a file of the folder, built or not, declares the package name or a name that would be qualified |
 | `refactor.rewrite.safeDelete` | the name of a declared function, method, type, variable or constant that nothing uses; refused with the first use. A file left with nothing in it is deleted, unless it is the last of a package that a blank import names |
 | `refactor.rewrite.addContext` | the name of a function or method without a `context.Context` parameter; it and its callers get one |
 | `refactor.rewrite.removeParam`, `.moveParamLeft`, `.moveParamRight` | the name of a parameter |
