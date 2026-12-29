@@ -50,7 +50,7 @@ func (op *ExtractVariableAllOperation) Execute(ws *types.Workspace) (*types.Refa
 
 	expr := e.text(found[0].Node())
 	insert, _ := nodeOffsets(ws, stmt.Node())
-	declare := op.VariableName + " := " + expr + "\n"
+	declare := op.VariableName + " := " + expr + "\n" + lineIndent(e.file.OriginalContent, insert)
 
 	changes := []types.Change{{
 		File: e.file.Path, Start: insert, End: insert, NewText: declare,

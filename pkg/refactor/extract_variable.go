@@ -1,6 +1,7 @@
 package refactor
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	gotypes "go/types"
@@ -93,7 +94,7 @@ func (op *ExtractVariableOperation) Execute(ws *types.Workspace) (*types.Refacto
 		File:        e.file.Path,
 		Start:       insert,
 		End:         insert,
-		NewText:     op.VariableName + " := " + expr + "\n",
+		NewText:     op.VariableName + " := " + expr + "\n" + lineIndent(e.file.OriginalContent, insert),
 		Description: fmt.Sprintf("Declare extracted variable %s", op.VariableName),
 	}
 	replace := types.Change{
@@ -112,6 +113,14 @@ func (op *ExtractVariableOperation) Execute(ws *types.Workspace) (*types.Refacto
 	}
 
 	return e.singleFilePlan(op, "extracting variable "+op.VariableName, changes, op.Parser)
+}
+
+// lineIndent returns the white space that starts the line of offset, for the
+// line a declaration inserted there pushes down.
+func lineIndent(content []byte, offset int) string {
+	line := content[bytes.LastIndexByte(content[:offset], '\n')+1 : offset]
+
+	return string(line[:len(line)-len(bytes.TrimLeft(line, " \t"))])
 }
 
 func (op *ExtractVariableOperation) refuse(format string, args ...any) error {

@@ -251,3 +251,32 @@ func TestServe_EliminatingADotImport(t *testing.T) {
 		}
 	})
 }
+
+func TestServe_AnExtractedVariableKeepsTheIndentationOfAnUnformattedFile(t *testing.T) {
+	cases := []struct{ kind, src, want string }{
+		{
+			variableAllKind,
+			"func f(a int) {\n  x := «a+1»\n  println(x, a+1)\n}\n",
+			"  value := a+1\n  x := value\n  println(x, value)\n",
+		},
+		{
+			"refactor.extract.variable",
+			"func f(a int) {\n  x := «a+1»\n  println(x)\n}\n",
+			"  value := a+1\n  x := value\n",
+		},
+	}
+
+	for _, tc := range cases {
+		c, actions, root, files := offeredSmall(t, tc.kind, "package a\n\n", tc.src)
+		if len(actions) != 1 {
+			t.Fatalf("offered %v", kinds(actions))
+		}
+
+		a := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
+		changed := editedFiles(t, a, root, files)
+
+		if !strings.Contains(changed["a.go"], tc.want) {
+			t.Errorf("no %q in\n%q", tc.want, changed["a.go"])
+		}
+	}
+}
