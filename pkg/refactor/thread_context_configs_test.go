@@ -3,6 +3,7 @@ package refactor
 import (
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ const configsGoMod = "module example.com/threadtest\n\ngo 1.24\n"
 func loadConfigsEngine(t *testing.T, files map[string]string) (*DefaultEngine, string) {
 	t.Helper()
 
+	files = maps.Clone(files)
 	files["go.mod"] = configsGoMod
 	dir := writeThreadContextWorkspace(t, files)
 	cfg := analysis.NewBuildConfig("linux", "amd64", true)
