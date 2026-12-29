@@ -210,6 +210,11 @@ func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
 			"t.go", []string{"type T struct", "func newT(n int)", "func one() T"}, []string{"func use() int"},
 		},
 		{
+			"a generic type with what returns it",
+			source("type |N[T any] struct{ v T }\n\nfunc NewN[T any]() *N[T] { return &N[T]{} }\n\nfunc two() (N[int], int) { return N[int]{}, 2 }\n\nfunc f() {}\n"),
+			"n.go", []string{"type N[T any]", "func NewN[T any]()", "func two()"}, []string{"func f()"},
+		},
+		{
 			"a selected type without its methods",
 			source("«type T struct{ n int }»\n\nfunc newT() T { return T{n: 1} }\n\nfunc (t T) N() int { return t.n }\n"),
 			"t.go", []string{"type T struct"}, []string{"func newT() T", "func (t T) N()"},

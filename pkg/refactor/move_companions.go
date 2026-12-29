@@ -195,27 +195,13 @@ func DeclaredBeside(file *ast.File, typeName string) []*ast.FuncDecl {
 	return decls
 }
 
-// returnsType reports whether fn has a result of type typeName or *typeName.
+// returnsType reports whether fn has a result of type typeName, a pointer to it or an instance of it.
 func returnsType(fn *ast.FuncDecl, typeName string) bool {
 	if fn.Type.Results == nil {
 		return false
 	}
 
-	for _, field := range fn.Type.Results.List {
-		expr := field.Type
-
-		star, ok := expr.(*ast.StarExpr)
-		if ok {
-			expr = star.X
-		}
-
-		ident, ok := expr.(*ast.Ident)
-		if ok && ident.Name == typeName {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(fn.Type.Results.List, func(f *ast.Field) bool { return baseTypeName(f.Type) == typeName })
 }
 
 func containsSamePackageCompositeLit(node ast.Node, typeName string, unexportedFields map[string]bool) bool {
