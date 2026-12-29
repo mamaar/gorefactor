@@ -27,6 +27,14 @@ import (
 // settle is how long after the last change diagnostics are worked out.
 const settle = 200 * time.Millisecond
 
+// idle is how long after the last change the files that are not open are looked
+// at: a request waits for the package being checked, which typing should not run into.
+const idle = time.Second
+
+// checkingUnopened is called before the unopened files of a package are looked
+// at, for tests to hold the server there.
+var checkingUnopened = func(dir string) {}
+
 const unnecessaryTag = 1
 
 type diagnostic struct {
@@ -187,13 +195,13 @@ func (d *diagnosis) analyzing(ctx context.Context, root string) (context.Context
 	return ctx, cancel
 }
 
-// due returns how long it is until the last change has settled. The wait for
-// the work that it cut short counts.
-func (d *diagnosis) due() time.Duration {
+// due returns how long it is until there has been no change for quiet. The wait
+// for the work that the last one cut short counts.
+func (d *diagnosis) due(quiet time.Duration) time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return time.Until(d.arrived.Add(settle))
+	return time.Until(d.arrived.Add(quiet))
 }
 
 // current ends with the next change.
@@ -331,12 +339,12 @@ func (s *server) diagnoseChanges() {
 			return
 		}
 
-		quiet := time.NewTimer(d.due())
+		quiet := time.NewTimer(d.due(settle))
 
 		for waiting := true; waiting; {
 			select {
 			case <-d.wake:
-				quiet.Reset(d.due())
+				quiet.Reset(d.due(settle))
 			case <-quiet.C:
 				waiting = false
 			case <-s.ctx.Done():
@@ -370,6 +378,16 @@ func (s *server) diagnoseChanges() {
 			s.logger.Error("diagnostics failed", "err", err)
 		}
 
+		select {
+		case <-time.After(d.due(idle)):
+		case <-d.wake:
+			signal(d.wake) // for the next round
+
+			continue
+		case <-s.ctx.Done():
+			return
+		}
+
 		err = s.recovered(func() error { return s.diagnoseUnopened(ctx, changed, todo) })
 		if err != nil && ctx.Err() == nil {
 			s.logger.Error("diagnostics of unopened files failed", "err", err)
@@ -395,6 +413,8 @@ func (s *server) diagnoseUnopened(ctx context.Context, changed []string, todo ma
 	var failures []error
 
 	for _, dir := range dirs {
+		checkingUnopened(dir)
+
 		err := s.under(ctx, func(snap *navigation.Snapshot) error { return s.unopened(ctx, snap, dir) })
 		if ctx.Err() != nil {
 			return ctx.Err()

@@ -1,11 +1,14 @@
 package lsp
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/tools/go/analysis"
 
@@ -191,5 +194,73 @@ func TestServe_RelatedLocations(t *testing.T) {
 				t.Errorf("related %q, want %q", related, want)
 			}
 		})
+	}
+}
+
+func TestServe_AnEditStopsThePassOverUnopenedFilesWhichThenGoesOn(t *testing.T) {
+	files := map[string]string{"go.mod": goModFile, "a/a.go": "package a\n"}
+	for _, pkg := range []string{"p1", "p2", "p3", "p4"} {
+		files[pkg+"/p.go"] = strings.Replace(mistyped, "package c", "package "+pkg, 1)
+	}
+
+	root := writeFiles(t, files)
+	of := func(pkg string) string { return filepath.Join(root, pkg, "p.go") }
+	path := filepath.Join(root, "a/a.go")
+
+	// The server waits before p2 until the edit is in.
+	reached, release := make(chan struct{}), make(chan struct{})
+	hold := sync.OnceFunc(func() {
+		close(reached)
+		<-release
+	})
+	hook := checkingUnopened
+	checkingUnopened = func(dir string) {
+		if dir == filepath.Join(root, "p2") {
+			hold()
+		}
+	}
+
+	t.Cleanup(func() { checkingUnopened = hook })
+
+	c := editor(t, root)
+
+	// The messages of the server in order, which wantNext reads one at a time.
+	wantNext := func(path, message string) {
+		t.Helper()
+
+		stop := time.AfterFunc(patience, func() { _ = c.outW.Close() })
+		defer stop.Stop()
+
+		r := c.receive(t)
+
+		var p published
+
+		err := json.Unmarshal(r.Params, &p)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if p.URI != uriOf(path) || !mentions(message)(p) {
+			t.Fatalf("published %s %v, want %s of %s", p.URI, lines(p.Diagnostics), message, path)
+		}
+	}
+
+	wantNext(of("p1"), "cannot use")
+
+	select {
+	case <-reached:
+	case <-time.After(patience):
+		t.Fatal("p2 was not reached")
+	}
+
+	c.didOpen(t, path, "package a\n\nvar y string = 1\n")
+	// Answered once the server has taken the document in.
+	c.ask(t, "textDocument/foldingRange", map[string]any{"textDocument": map[string]any{"uri": uriOf(path)}})
+	close(release)
+
+	wantNext(path, "cannot use 1")
+
+	for _, pkg := range []string{"p2", "p3", "p4"} {
+		wantNext(of(pkg), "cannot use")
 	}
 }

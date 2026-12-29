@@ -20,7 +20,6 @@ func watchingEditor(t *testing.T, root string) *client {
 			"workspace":    map[string]any{"didChangeWatchedFiles": map[string]any{"dynamicRegistration": true}},
 		},
 	})
-	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
 
 	return c
 }

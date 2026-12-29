@@ -70,33 +70,38 @@ type reply struct {
 func (c *client) receive(tb testing.TB) reply {
 	tb.Helper()
 
-	header, err := c.out.ReadString('\n')
+	r, err := c.read()
 	if err != nil {
 		tb.Fatal(err)
+	}
+
+	return r
+}
+
+// read is receive for a goroutine other than the test's.
+func (c *client) read() (reply, error) {
+	var r reply
+
+	header, err := c.out.ReadString('\n')
+	if err != nil {
+		return r, err
 	}
 
 	var length int
 
 	err = json.Unmarshal([]byte(header[len("Content-Length: "):len(header)-2]), &length)
 	if err != nil {
-		tb.Fatal(err)
+		return r, err
 	}
 
 	body := make([]byte, length+2)
 
 	_, err = io.ReadFull(c.out, body)
 	if err != nil {
-		tb.Fatal(err)
+		return r, err
 	}
 
-	var r reply
-
-	err = json.Unmarshal(body, &r)
-	if err != nil {
-		tb.Fatal(err)
-	}
-
-	return r
+	return r, json.Unmarshal(body, &r)
 }
 
 func (c *client) ask(tb testing.TB, method string, params any) reply {

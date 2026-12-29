@@ -448,7 +448,7 @@ func (s *server) initialized() {
 	}
 
 	if s.publishes {
-		s.diagnosis.change(s.ctx, time.Now(), s.folders...) // the folders, to report what is in them
+		s.diagnosis.change(s.ctx, time.Time{}, s.folders...) // the folders, to report what is in them, at once
 		s.background.Go(s.diagnoseChanges)
 		s.background.Go(s.checkModules)
 		s.background.Go(s.checkModuleFiles)

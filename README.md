@@ -330,8 +330,8 @@ A client that declares `publishDiagnostics.relatedInformation` gets the other pl
 as the other declaration of a redeclared name.
 
 - They are worked out 200 ms after the last change: compile errors of the changed packages first, then of the open
-  files of packages that import them, then the analyzers, and then the files that are not open. A further change cuts
-  this short.
+  files of packages that import them, then the analyzers. A further change cuts this short.
+- The files that are not open follow once there has been no change for 1 s, at once after loading.
 - A package with syntax errors gets those only, and a package that imports it gets none, as the compiler checks
   neither.
 - `unusedexport`, `unusedparam`, `singleimpliface` and `singleuserfunc` run when a file is saved, on what is on disk,

@@ -30,7 +30,6 @@ func editor(t *testing.T, root string) *client {
 			"publishDiagnostics": map[string]any{"versionSupport": true},
 		}},
 	})
-	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
 
 	return c
 }

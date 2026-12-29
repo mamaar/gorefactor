@@ -40,7 +40,6 @@ func BenchmarkHoverDuringDiagnostics(b *testing.B) {
 		"rootUri":      uriOf(root),
 		"capabilities": map[string]any{"textDocument": map[string]any{"publishDiagnostics": map[string]any{}}},
 	})
-	c.send(b, map[string]any{"method": "initialized", "params": map[string]any{}})
 	c.didOpen(b, path, text)
 
 	version := 1
@@ -209,4 +208,90 @@ func BenchmarkEditAfterDiagnostics(b *testing.B) {
 	if worstHover > within {
 		b.Errorf("a hover took %s", worstHover)
 	}
+}
+
+// BenchmarkHoverWhileTyping edits a file that much imports every 300 ms, and
+// asks for a hover right after each edit.
+func BenchmarkHoverWhileTyping(b *testing.B) {
+	const between = 300 * time.Millisecond
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	path := filepath.Join(root, "pkg/types/workspace.go")
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	text := string(content)
+	asked := map[string]any{
+		"textDocument": map[string]any{"uri": uriOf(path)},
+		"position":     utf16Encoding.position(content, strings.Index(text, "type Workspace ")+len("type ")),
+	}
+
+	c := connect(b)
+	c.initialize(b, map[string]any{
+		"rootUri":      uriOf(root),
+		"capabilities": map[string]any{"textDocument": map[string]any{"publishDiagnostics": map[string]any{}}},
+	})
+	c.didOpen(b, path, text)
+	c.publishedFor(b, path, func(p published) bool { return len(p.Diagnostics) > 0 })
+
+	// The server waits for what it sends to be read, also between edits.
+	answers, done := make(chan reply), make(chan struct{})
+	defer close(done)
+
+	go func() {
+		for {
+			r, err := c.read()
+			if err != nil {
+				return
+			}
+
+			if r.Method != "" {
+				continue
+			}
+
+			select {
+			case answers <- r:
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	var worst, sum time.Duration
+
+	b.ResetTimer()
+
+	for i := range b.N {
+		next := time.After(between)
+
+		c.send(b, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+			"textDocument":   map[string]any{"uri": uriOf(path), "version": i + 2},
+			"contentChanges": []map[string]any{{"text": text + "\n// " + strconv.Itoa(i) + "\n"}},
+		}})
+
+		started := time.Now()
+
+		c.lastID++
+		c.send(b, map[string]any{"id": c.lastID, "method": "textDocument/hover", "params": asked})
+
+		r := <-answers
+		if r.Error != nil {
+			b.Fatal(r.Error)
+		}
+
+		worst = max(worst, time.Since(started))
+		sum += time.Since(started)
+
+		<-next
+	}
+
+	b.ReportMetric(float64(worst.Microseconds())/1000, "worst-hover-ms")
+	b.ReportMetric(float64(sum.Microseconds())/1000/float64(b.N), "mean-hover-ms")
 }
