@@ -1,0 +1,8 @@
+package fix
+
+import "errors"
+
+// none has a doc comment.
+func none(err error) bool {
+	return errors.Is(err, errX) // want `errors.Is`
+}

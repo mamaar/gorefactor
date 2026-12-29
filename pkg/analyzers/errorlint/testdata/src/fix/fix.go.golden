@@ -1,0 +1,151 @@
+package fix
+
+import (
+	"errors"
+	"fmt"
+	"io"
+)
+
+var errX = fmt.Errorf("x")
+
+type myError struct{ code int }
+
+func (*myError) Error() string { return "" }
+
+func get() error { return nil }
+
+func compare(err, other error, mine *myError, x any) {
+	if errors.Is(err, errX) { // want `errors.Is`
+		return
+	}
+
+	if !errors.Is(err, io.EOF) && !(errors.Is(err, errX)) { // want `errors.Is` `errors.Is`
+		return
+	}
+
+	_ = errors.Is(get(), errX) // want `errors.Is`
+	_ = errors.Is(mine, errX)  // want `errors.Is`
+
+	// Which side is the target is not known.
+	_ = err == other // want `errors.Is`
+
+	// errors.Is takes no any.
+	_ = x == errX // want `errors.Is`
+
+	// The comparison takes the type of flag, the result of errors.Is does not.
+	type flag bool
+	var f flag = err == errX // want `errors.Is`
+	_ = f
+
+	_ = err == // want `errors.Is`
+		// kept
+		errX
+}
+
+func switches(err, other error) {
+	switch {
+	case err == nil:
+	case errors.Is(err, errX), errors.Is(err, io.EOF): // want `errors.Is`
+	case errors.Is(err, io.ErrClosedPipe):
+	default:
+	}
+
+	switch err := get(); {
+	case errors.Is(err, errX): // want `errors.Is`
+		_ = err
+	}
+
+	// get would run once for each case.
+	switch get() {
+	case errX: // want `errors.Is`
+	}
+
+	switch err {
+	case errX, other: // want `errors.Is`
+	}
+}
+
+var anything any
+
+func switchOnAny(err error) {
+	switch err {
+	case anything: // want `errors.Is`
+	}
+}
+
+func assertions(err error) int {
+	var mine *myError // want `errors.As`
+	if errors.As(err, &mine) {
+		return mine.code
+	}
+
+	var coded *myError // want `errors.As`
+	if !errors.As(err, &coded) || coded.code == 0 {
+		return 0
+	}
+
+	switch {
+	default:
+		var inCase *myError // want `errors.As`
+		if errors.As(err, &inCase) && inCase.code == 1 {
+			return 1
+		}
+	}
+
+	return 0
+}
+
+func assertionsLeft(err error) {
+	// ok is read again.
+	again, ok := err.(*myError) // want `errors.As`
+	if ok {
+		_ = again
+	}
+
+	_ = ok
+
+	// ok3 is not what the condition evaluates first.
+	late, ok3 := err.(*myError) // want `errors.As`
+	if late != nil && ok3 {
+		return
+	}
+
+	// mine2 would live on after the if.
+	if mine2, ok := err.(*myError); ok { // want `errors.As`
+		_ = mine2
+	}
+
+	between, ok4 := err.(*myError) // want `errors.As`
+	err = nil
+	if ok4 {
+		_ = between
+	}
+
+	var assigned *myError
+	assigned, ok5 := err.(*myError) // want `errors.As`
+	if ok5 {
+		_ = assigned
+	}
+
+	_ = err.(*myError) // want `errors.As`
+
+	func() {
+		// The new err would hide the one asserted on.
+		err, ok := err.(*myError) // want `errors.As`
+		if ok {
+			_ = err
+		}
+	}()
+
+	{
+		both, ok := err.(*myError) // want `errors.As`
+		if ok {
+			_, _ = both, ok
+		}
+	}
+
+	switch err.(type) { // want `errors.As`
+	}
+
+	_ = fmt.Errorf("a: %v", err) // want `%w`
+}

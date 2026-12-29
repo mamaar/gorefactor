@@ -360,6 +360,10 @@ A new linter is a package under `pkg/analyzers` that exports an `Analyzer`, plus
 - `wsl_v5`, without its `decl` check
 - `nolintlint`: `//nolint` comments that are malformed or suppress nothing. Names it does not know are left alone
 
+`errorlint` has fixes for a comparison with a sentinel error, for a switch on an error variable whose cases are all
+sentinels or `nil`, and for `v, ok := err.(T)` right before an `if` that alone reads `ok`. The rest it only reports:
+`%w` in place of `%v` would make the inner error part of what callers can rely on.
+
 The passes are listed in `pkg/analyzers/all/standard.go`, the other linters in `pkg/analyzers/all/linters.go`. There is
 no `exptostd`: uses of `golang.org/x/exp` that the standard library covers are not reported.
 
