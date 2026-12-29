@@ -138,7 +138,7 @@ func (m *folderMove) checkFolders(cleaned string) error {
 		return refuseFolder("its folder holds go.mod, which stays")
 	case m.source == m.target:
 		return refuseFolder("it is already in %s", cleaned)
-	case name == "main" || strings.HasSuffix(name, "_test"):
+	case name == "main" || name == "init" || strings.HasSuffix(name, "_test"):
 		return refuseFolder("a package is not renamed to %s", name)
 	}
 

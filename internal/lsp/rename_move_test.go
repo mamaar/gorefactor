@@ -180,6 +180,7 @@ func TestServe_APackageMoveIsRefused(t *testing.T) {
 		{"a file that is in the way", "z/", "already exists", with(map[string]string{"x/n.txt": "", "z/n.txt": ""})},
 		{"a folder within it that exists", "x/d", "inside", with(map[string]string{"x/d/n.txt": ""})},
 		{"a package named main", "main/", "main", plain},
+		{"a package named init", "y/init", "not renamed to init", plain},
 		{"an internal folder an importer cannot see", "z/internal/y", "cannot import", plain},
 		{
 			"an internal import the package can no longer make", "y/", "cannot import",

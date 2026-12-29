@@ -277,7 +277,7 @@ files, files that no build includes and the other files of the folder move with 
 stay, as for `move_package`. The package is renamed only when its name was the folder's. The old folders are left empty.
 
 It is refused when the folder is outside the module or in another one, has Go files or a file in the way, is inside the
-package's own folder and exists, or is one `go` leaves out; for `main` and the module root package; when an `internal`
+package's own folder and exists, or is one `go` leaves out; to a folder named `main` or `init`; for the module root package; when an `internal`
 folder would hide an import; for a client that cannot rename files; and where the move might not build or might strand
 a file: cgo, C or assembly sources, a symlink, a `//go:linkname` or `go.mod` line naming the import path, a `//go:embed`
 pattern that would match other files, a file of the folder with a syntax error or one with such an error that imports
