@@ -1,0 +1,9 @@
+package fix
+
+import "errors"
+import "io"
+import "os"
+
+func ungrouped(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, os.ErrExist) // want `errors.Is` `errors.Is`
+}

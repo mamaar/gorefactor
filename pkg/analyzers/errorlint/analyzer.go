@@ -2,6 +2,7 @@
 package errorlint
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -13,14 +14,17 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/mamaar/gorefactor/pkg/analyzers/filedata"
 )
 
 // Analyzer reports errors formatted by fmt.Errorf without %w, comparisons of an
 // error with == or switch, and type assertions on an error.
 var Analyzer = &analysis.Analyzer{
-	Name: "errorlint",
-	Doc:  "detects error handling that wrapping breaks",
-	Run:  run,
+	Name:     "errorlint",
+	Doc:      "detects error handling that wrapping breaks",
+	Run:      run,
+	Requires: []*analysis.Analyzer{filedata.Analyzer},
 }
 
 var (
@@ -39,12 +43,30 @@ type checker struct {
 	pass *analysis.Pass
 	// sources holds what was assigned to each variable.
 	sources map[types.Object][]ast.Expr
+	// uses counts the reads and writes of each object after its declaration.
+	uses map[types.Object]int
+	// assertionFixes holds the edits for the type assertions that have a fix.
+	assertionFixes map[*ast.TypeAssertExpr][]analysis.TextEdit
+
+	file    *ast.File
+	content []byte
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	c := &checker{pass: pass, sources: assignments(pass)}
+	c := &checker{
+		pass: pass, sources: assignments(pass), uses: make(map[types.Object]int),
+		assertionFixes: make(map[*ast.TypeAssertExpr][]analysis.TextEdit),
+	}
+
+	for _, obj := range pass.TypesInfo.Uses {
+		c.uses[obj]++
+	}
+
+	contents := pass.ResultOf[filedata.Analyzer].(*filedata.Data).Content
 
 	for _, file := range pass.Files {
+		c.file, c.content = file, contents[file]
+
 		for _, decl := range file.Decls {
 			// An Is method is where errors.Is compares.
 			fn, ok := decl.(*ast.FuncDecl)
@@ -66,6 +88,12 @@ func (c *checker) inspect(decl ast.Decl, inIs bool) {
 		}
 
 		switch n := n.(type) {
+		case *ast.BlockStmt:
+			c.findAssertionFixes(n.List)
+		case *ast.CaseClause:
+			c.findAssertionFixes(n.Body)
+		case *ast.CommClause:
+			c.findAssertionFixes(n.Body)
 		case *ast.BinaryExpr:
 			c.comparison(n)
 		case *ast.SwitchStmt:
@@ -93,7 +121,7 @@ func (c *checker) comparison(cmp *ast.BinaryExpr) {
 	}
 
 	if (c.isErrorInterface(cmp.X) || c.isErrorInterface(cmp.Y)) && !c.unwrapped(cmp.X, cmp.Y) && !c.unwrapped(cmp.Y, cmp.X) {
-		c.pass.Reportf(cmp.Pos(), compareMsg, cmp.Op)
+		c.report(cmp.Pos(), fmt.Sprintf(compareMsg, cmp.Op), c.comparisonFix(cmp))
 	}
 }
 
@@ -109,7 +137,7 @@ func (c *checker) switchOn(s *ast.SwitchStmt) {
 		if slices.ContainsFunc(clause.List, func(e ast.Expr) bool {
 			return !c.pass.TypesInfo.Types[e].IsNil() && !c.unwrapped(s.Tag, e)
 		}) {
-			c.pass.Reportf(clause.Pos(), switchMsg)
+			c.report(clause.Pos(), switchMsg, c.switchFix(s))
 
 			return
 		}
@@ -122,7 +150,7 @@ func (c *checker) assertion(a *ast.TypeAssertExpr) {
 	}
 
 	if t := c.pass.TypesInfo.TypeOf(a.Type); t != nil && types.Implements(t, errorIfc) {
-		c.pass.Reportf(a.Pos(), assertMsg)
+		c.report(a.Pos(), assertMsg, c.assertionFixes[a])
 	}
 }
 
