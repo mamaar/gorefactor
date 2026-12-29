@@ -251,7 +251,8 @@ func fileHeader(file *types.File) string {
 		}
 
 		text := string(file.OriginalContent[group.Pos()-file.AST.FileStart : group.End()-file.AST.FileStart])
-		license := slices.ContainsFunc(licenseMarks, func(mark string) bool { return strings.Contains(text, mark) })
+		documents := group == file.AST.Doc && strings.HasPrefix(group.Text(), "Package ")
+		license := !documents && licenseMark.MatchString(text)
 
 		var lines []string
 
@@ -271,7 +272,7 @@ func fileHeader(file *types.File) string {
 }
 
 var (
-	licenseMarks = []string{"Copyright", "SPDX-License-Identifier", "Licensed under"}
+	licenseMark = regexp.MustCompile(`(?i)copyright|license|\(c\)|©`)
 	// directive matches a comment line that tells a tool something.
 	directive = regexp.MustCompile(`^//([a-z0-9]+:[a-z0-9]|(nolint|line|export|extern)\b)`)
 )

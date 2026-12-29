@@ -499,6 +499,11 @@ func TestServe_ANewFileTakesOnlyTheConstraintAndLicenseOfTheOld(t *testing.T) {
 		{"directives beside the license", "// Copyright 2026 A.\n//go:generate echo hi\n//nolint:all\n\n", "// Copyright 2026 A.\n\n"},
 		{"directives in the package doc", "// Package main is.\n//\n//go:debug panicnil=1\n", ""},
 		{"a block license", "/*\nSPDX-License-Identifier: MIT\n*/\n\n", "/*\nSPDX-License-Identifier: MIT\n*/\n\n"},
+		{"a holder by a sign", "// (C) 2020 A.\n\n", "// (C) 2020 A.\n\n"},
+		{"a holder by another sign", "// \u00a9 2020 A.\n\n", "// \u00a9 2020 A.\n\n"},
+		{"small letters", "// copyright 2020 A.\n\n", "// copyright 2020 A.\n\n"},
+		{"a license that names no holder", "// This file is part of A.\n// Its License is MIT.\n\n", "// This file is part of A.\n// Its License is MIT.\n\n"},
+		{"package documentation that speaks of licenses", "// Package main checks license keys.\n", ""},
 		{"a constraint among directives", "//go:generate echo hi\n//go:build " + runtime.GOOS + "\n\n", "//go:build " + runtime.GOOS + "\n\n"},
 	}
 
