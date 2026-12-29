@@ -510,3 +510,23 @@ func TestServe_ANewFileTakesOnlyTheConstraintAndLicenseOfTheOld(t *testing.T) {
 		})
 	}
 }
+
+func TestServe_ASafeDeleteKeepsTheFileThatABlankImportNeeds(t *testing.T) {
+	for name, importer := range map[string]string{
+		"a string":                   "package c\n\nimport _ \"example.com/a\"\n",
+		"backquotes":                 "package c\n\nimport _ `example.com/a`\n",
+		"a file that nothing builds": "//go:build ignore\n\npackage c\n\nimport _ \"example.com/a\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := map[string]string{"a.go": "package a\n\nfunc |f() {}\n", "c/c.go": importer, "c/d.go": "package c\n"}
+			c, actions, root, files := offeredAt(t, safeDeleteKind, src, "delete")
+
+			a := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
+			changed, operations := operated(t, a.Edit, root, files)
+
+			if len(operations) != 0 || changed["a.go"] != "package a\n" {
+				t.Errorf("%v, a.go = %q", operations, changed["a.go"])
+			}
+		})
+	}
+}

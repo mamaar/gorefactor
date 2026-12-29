@@ -479,30 +479,15 @@ func blankImported(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) erro
 			continue
 		}
 
-		imported := strconv.Quote(analysis.ComputeImportPath(ws, dir))
+		imported := analysis.ComputeImportPath(ws, dir)
 
-		for _, other := range set.Sources().Dirs() {
-			for _, f := range set.Sources().Dir(other) {
-				if f.AST == nil {
-					continue
-				}
-
-				for _, spec := range f.AST.Imports {
-					if spec.Path.Value == imported && spec.Name != nil && spec.Name.Name == "_" {
-						return fmt.Errorf("%s:%d imports %s for its effects, and the move would delete %s, its last file",
-							f.Path, lineOf(f.Content, spec.Pos()-f.AST.FileStart), imported, gone)
-					}
-				}
-			}
+		if file, line, ok := set.Sources().BlankImport(imported); ok {
+			return fmt.Errorf("%s:%d imports %s for its effects, and the move would delete %s, its last file",
+				file, line, strconv.Quote(imported), gone)
 		}
 	}
 
 	return nil
-}
-
-// lineOf returns the line of the byte at offset.
-func lineOf(content []byte, offset token.Pos) int {
-	return strings.Count(string(content[:offset]), "\n") + 1
 }
 
 // implementInterface offers to declare the methods that the type named at the

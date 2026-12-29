@@ -413,6 +413,7 @@ func (p *GoParser) projectWorkspace(absRoot string, module *types.Module) *types
 	p.importer = &workspaceImporter{ws: workspace, fset: workspace.FileSet, parser: p}
 	workspace.DependencyInterfaceMethods = p.importer.interfaceMethods
 	workspace.OtherFiles = p.otherFiles
+	workspace.BlankImport = p.sources.BlankImport
 
 	return workspace
 }

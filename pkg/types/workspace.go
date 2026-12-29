@@ -37,6 +37,10 @@ type Workspace struct {
 	// OtherFiles lists the assembly, C and other non-Go sources of a directory,
 	// split by whether BuildConfig builds them. Nil like the above.
 	OtherFiles func(dir string) (built, ignored []string, err error)
+
+	// BlankImport returns where a file, built or not, first imports the package
+	// at importPath for its effects. Nil like the above.
+	BlankImport func(importPath string) (file string, line int, ok bool)
 }
 
 // Package represents a single Go package

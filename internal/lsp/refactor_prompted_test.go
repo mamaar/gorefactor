@@ -281,14 +281,23 @@ func moveRefusal(t *testing.T, p *prompting, to string) string {
 }
 
 func TestServe_MovingTheLastFileOfABlankImportedPackageIsRefused(t *testing.T) {
-	p := prompted(t, map[string]string{
-		"a/a.go": "package a\n\nfunc |F() {}\n",
-		"b/b.go": "package b\n",
-		"c/c.go": "package c\n\nimport _ \"example.com/a/a\"\n",
-	})
+	for name, importer := range map[string]string{
+		"a string":                  "package c\n\nimport _ \"example.com/a/a\"\n",
+		"backquotes":                "package c\n\nimport _ `example.com/a/a`\n",
+		"a file that nothing builds": "//go:build ignore\n\npackage c\nimport _ \"example.com/a/a\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := prompted(t, map[string]string{
+				"a/a.go": "package a\n\nfunc |F() {}\n",
+				"b/b.go": "package b\n",
+				"c/c.go": importer,
+				"c/d.go": "package c\n",
+			})
 
-	got := moveRefusal(t, p, "example.com/a/b")
-	contains(t, "reason", got, "c/c.go:3", "a/a.go")
+			got := moveRefusal(t, p, "example.com/a/b")
+			contains(t, "reason", got, "c/c.go:", "a/a.go")
+		})
+	}
 }
 
 func TestServe_MovingAVariableThatDependsOnWhenItIsInitializedIsRefused(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -229,6 +230,31 @@ func (t *SourceTree) Remove(path string) {
 	}
 
 	t.byDir[f.Dir] = files
+}
+
+// BlankImport returns where a file first imports the package at importPath for
+// its effects, whether or not any build configuration has that file.
+func (t *SourceTree) BlankImport(importPath string) (file string, line int, ok bool) {
+	for _, dir := range t.Dirs() {
+		for _, f := range t.Dir(dir) {
+			if f.AST == nil {
+				continue
+			}
+
+			for _, spec := range f.AST.Imports {
+				if spec.Name == nil || spec.Name.Name != "_" {
+					continue
+				}
+
+				imported, err := strconv.Unquote(spec.Path.Value)
+				if err == nil && imported == importPath {
+					return f.Path, t.fset.Position(spec.Pos()).Line, true
+				}
+			}
+		}
+	}
+
+	return "", 0, false
 }
 
 // Forget drops from the file set the trees of records that Replace or Remove
