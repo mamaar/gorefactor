@@ -265,7 +265,7 @@ func genericReceiver(fn *ast.FuncDecl) bool {
 	return false
 }
 
-// MarshalJSON writes an edit of a document, or the creation of one.
+// MarshalJSON writes an edit of a document, or an operation on a file.
 func (d documentEdit) MarshalJSON() ([]byte, error) {
 	if d.Kind != "" {
 		return json.Marshal(map[string]string{"kind": d.Kind, "uri": d.URI})

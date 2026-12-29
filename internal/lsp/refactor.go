@@ -242,31 +242,72 @@ func (s *server) refactorEdit(
 
 	s.warnOfGenerated(req.root, "refactoring", generated)
 
+	return s.operationsEditOf(files, versions)
+}
+
+// operationsEditOf renders files, creating those that are new before any edit
+// and deleting those left empty after all of them.
+func (s *server) operationsEditOf(files []fileEdit, versions map[string]int) (*workspaceEdit, error) {
 	edits := make(map[string][]textEdit, len(files))
 
+	var created, deleted []documentEdit
+
 	for _, f := range files {
-		edits[f.path], err = s.rewritten(f.content, f.changes)
+		name := filepath.Base(f.path)
+
+		if f.deleted {
+			if !s.deletesFiles || !s.documentChanges {
+				return nil, refused(fmt.Errorf("%s would be left with nothing in it and this editor cannot delete files", name))
+			}
+
+			deleted = append(deleted, fileOperation("delete", f.path))
+
+			continue
+		}
+
+		if f.created && (!s.createsFiles || !s.documentChanges) {
+			return nil, refused(fmt.Errorf("%s does not exist and this editor cannot create files", name))
+		}
+
+		var err error
+
+		if f.created {
+			created = append(created, fileOperation("create", f.path))
+			edits[f.path], err = s.newText(f)
+		} else {
+			edits[f.path], err = s.rewritten(f.content, f.changes)
+		}
+
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	edit := s.editOfFiles(edits, versions)
-
-	// A file is created before it is written.
-	for _, f := range files {
-		if !f.created {
-			continue
-		}
-
-		if !s.createsFiles || !s.documentChanges {
-			return nil, refused(fmt.Errorf("%s does not exist and this editor cannot create files", filepath.Base(f.path)))
-		}
-
-		edit.DocumentChanges = append([]documentEdit{{Kind: "create", URI: uriOf(f.path)}}, edit.DocumentChanges...)
-	}
+	edit.DocumentChanges = slices.Concat(created, edit.DocumentChanges, deleted)
 
 	return &edit, nil
+}
+
+// newText returns the edit that fills the new file of f: formatted, with its
+// imports grouped and the line ends of what it was made of.
+func (s *server) newText(f fileEdit) ([]textEdit, error) {
+	after, err := refactor.NewSerializer().ApplyChangesToContent(nil, f.changes)
+	if err != nil {
+		return nil, err
+	}
+
+	after, err = format.Source(after)
+	if err != nil {
+		return nil, fmt.Errorf("format %s: %w", f.path, err)
+	}
+
+	after, err = grouped(f.path, nil, after)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.lineEdits(nil, string(refactor.LineEnded([]byte(f.changes[0].NewText), after))), nil
 }
 
 // planRefactoring runs plan and returns its changes per file, and the
@@ -372,19 +413,6 @@ func checkPlan(root string, plan *types.RefactoringPlan) error {
 				return errors.New(issue.Description)
 			}
 		}
-	}
-
-	for _, c := range plan.Changes {
-		if !c.Delete {
-			continue
-		}
-
-		file, err := filepath.Rel(root, c.File)
-		if err != nil {
-			file = c.File
-		}
-
-		return fmt.Errorf("%s would be left with nothing in it, and deleting a file is not supported", file)
 	}
 
 	if len(plan.SkippedSites) > 0 {

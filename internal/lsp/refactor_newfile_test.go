@@ -1,0 +1,438 @@
+package lsp
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const toNewFileKind = "refactor.extract.toNewFile"
+
+// operatingClient starts a client that resolves actions and does the file operations named.
+func operatingClient(t *testing.T, root string, operations ...string) *client {
+	t.Helper()
+
+	c := connect(t)
+
+	r := c.ask(t, "initialize", map[string]any{
+		"rootUri": uriOf(root),
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{"codeAction": map[string]any{
+				"resolveSupport": map[string]any{"properties": []string{"edit"}},
+			}},
+			"workspace": map[string]any{"workspaceEdit": map[string]any{
+				"documentChanges": true, "resourceOperations": operations,
+			}},
+		},
+	})
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	c.send(t, map[string]any{"method": "initialized", "params": map[string]any{}})
+
+	return c
+}
+
+// marking returns a module of files, one of which has the mark, and where it is.
+func marking(t *testing.T, files map[string]string) (texts map[string]string, name string, within span) {
+	t.Helper()
+
+	texts = maps.Clone(files)
+	name, within = markedFile(t, texts)
+
+	if _, ok := texts["go.mod"]; !ok {
+		texts["go.mod"] = "module example.com/a\n\ngo 1.24\n"
+	}
+
+	return texts, name, within
+}
+
+// operated applies the changes of edit, in order, to files by path below root,
+// and returns the operations on files among them.
+func operated(t *testing.T, edit *workspaceEdit, root string, files map[string]string) (map[string]string, []string) {
+	t.Helper()
+
+	if edit == nil {
+		t.Fatal("there is no edit")
+	}
+
+	out := maps.Clone(files)
+	var operations []string
+
+	for _, d := range edit.DocumentChanges {
+		uri := d.TextDocument.URI
+		if d.Kind != "" {
+			uri = d.URI
+		}
+
+		path, err := pathOf(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		name = filepath.ToSlash(name)
+		_, exists := out[name]
+
+		if exists == (d.Kind == "create") {
+			t.Fatalf("%q of %s, which exists: %v", d.Kind, name, exists)
+		}
+
+		switch d.Kind {
+		case "create":
+			out[name] = ""
+		case "delete":
+			delete(out, name)
+		default:
+			out[name] = edited(t, utf16Encoding, out[name], d.Edits)
+
+			continue
+		}
+
+		operations = append(operations, d.Kind+" "+name)
+	}
+
+	return out, operations
+}
+
+// offeredAt offers the actions of kind at the mark of files.
+func offeredAt(t *testing.T, kind string, files map[string]string, operations ...string) (*client, []codeAction, string, map[string]string) {
+	t.Helper()
+
+	texts, name, within := marking(t, files)
+	root := writeFiles(t, texts)
+	c := operatingClient(t, root, operations...)
+
+	return c, refactorActionsAt(t, c, filepath.Join(root, name), within, kind), root, texts
+}
+
+func TestServe_AMoveToANewFileCreatesItBeforeFillingIt(t *testing.T) {
+	c, actions, root, _ := offeredAt(t, toNewFileKind,
+		source("func |ParseHTTPHeader() {}\n\nfunc g() { ParseHTTPHeader() }\n"), "create")
+	if len(actions) != 1 || actions[0].Title != "Move ParseHTTPHeader to a new file" {
+		t.Fatalf("offered %v", titles(actions))
+	}
+
+	r := c.ask(t, "codeAction/resolve", actions[0])
+	if r.Error != nil {
+		t.Fatal(r.Error)
+	}
+
+	var got struct {
+		Edit struct {
+			DocumentChanges []json.RawMessage `json:"documentChanges"`
+		} `json:"edit"`
+	}
+
+	err := json.Unmarshal(r.Result, &got)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := uriOf(filepath.Join(root, "parse_http_header.go"))
+	want := fmt.Sprintf(`{"kind":"create","uri":%q}`, path)
+
+	if len(got.Edit.DocumentChanges) != 3 || string(got.Edit.DocumentChanges[0]) != want {
+		t.Errorf("got %s, want %s and then two edits", r.Result, want)
+	}
+}
+
+func TestServe_DeclarationsMoveToANewFile(t *testing.T) {
+	const header = "// Copyright 2026 A.\n\n//go:build " + runtime.GOOS + "\n\n"
+
+	cases := []struct {
+		name  string
+		files map[string]string
+		// new is the file that is made, which has all of want, and left are
+		// parts of the other files.
+		new        string
+		// gone is a file that the move empties.
+		gone       string
+		want, left []string
+	}{
+		{
+			"two selected functions with their docs and imports",
+			source("import (\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\n// f prints.\n«func f() { fmt.Println() }\n\n// G joins.\nfunc G() string { return strings.Join(nil, \"\") } // trailing»\n\nfunc h() { f(); os.Exit(0) }\n"),
+			"f.go", "", []string{"// f prints.\nfunc f()", "// G joins.\nfunc G()", "// trailing", `"fmt"`, `"strings"`},
+			[]string{"import (\n\t\"os\"\n)", "func h() { f(); os.Exit(0) }"},
+		},
+		{
+			"a type with its methods in another file",
+			map[string]string{
+				"a.go": "package a\n\ntype |T struct{ n int }\n\nvar x int\n",
+				"b.go": "package a\n\n// N is n.\nfunc (t T) N() int { return t.n }\n",
+			},
+			"t.go", "b.go", []string{"type T struct", "// N is n.\nfunc (t T) N()"}, []string{"var x int"},
+		},
+		{
+			"a method alone",
+			source("type T struct{}\n\nfunc (T) |DoIt() {}\n"),
+			"do_it.go", "", []string{"func (T) DoIt()"}, []string{"type T struct{}"},
+		},
+		{
+			"the whole of an iota group by one of its names",
+			source("type c int\n\n// The colours.\nconst (\n\tred c = iota\n\t|green\n)\n"),
+			"red.go", "", []string{"// The colours.\nconst (\n\tred c = iota\n\tgreen\n)"}, []string{"type c int"},
+		},
+		{
+			"a selected group with its own comments",
+			source("var y int\n\n«// The types.\ntype (\n\t// A is one.\n\tA int\n\n\t// loose\n\n\tB int\n)»\n"),
+			"a1.go", "", []string{"// The types.\ntype (", "// A is one.", "// loose", "B int\n)"}, []string{"var y int"},
+		},
+		{
+			"one of a group that stands alone",
+			source("var (\n\t// x is x.\n\t|x = 1\n\ty = 2\n)\n"),
+			"x.go", "", []string{"// x is x.\nvar x = 1"}, []string{"y = 2"},
+		},
+		{
+			"a test stays a test",
+			map[string]string{
+				"a.go":      "package a\n",
+				"a_test.go": "package a\n\nimport \"testing\"\n\nfunc Test|Parse(t *testing.T) {}\n\nfunc helper() {}\n",
+			},
+			"test_parse_test.go", "", []string{"func TestParse(t *testing.T)", `"testing"`}, []string{"func helper()"},
+		},
+		{
+			"a constrained file, with its header and its name's suffix",
+			map[string]string{
+				"a.go": "package a\n",
+				"b_" + runtime.GOOS + ".go": header + "// Package doc.\npackage a\n\nfunc |f() {}\n\nfunc g() { f() }\n",
+				"b_plan9.go":                "package a\n\nfunc f() {}\n\nfunc g() { f() }\n",
+			},
+			"f_" + runtime.GOOS + ".go", "", []string{header + "package a\n\nfunc f() {}"}, []string{"// Package doc.\npackage a"},
+		},
+		{
+			"a name that is taken, in another case",
+			map[string]string{"a.go": "package a\n\nfunc |F() {}\n\nfunc g() {}\n", "F.go": "package a\n"},
+			"f1.go", "", []string{"func F()"}, nil,
+		},
+		{
+			"a name that would say where the file is built",
+			source("func |runOn_linux() {}\n\nfunc g() {}\n"),
+			"run_on_linux1.go", "", []string{"func runOn_linux()"}, nil,
+		},
+		{
+			"a name that would make a test file",
+			source("func |runTest() {}\n\nfunc g() {}\n"),
+			"run_test1.go", "", []string{"func runTest()"}, nil,
+		},
+		{
+			"line ends of CRLF",
+			map[string]string{"a.go": "package a\r\n\r\n// F.\r\nfunc |F() {\r\n}\r\n\r\nfunc g() {}\r\n"},
+			"f.go", "", []string{"package a\r\n\r\n// F.\r\nfunc F() {\r\n}\r\n"}, nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, actions, root, files := offeredAt(t, toNewFileKind, tc.files, "create", "delete")
+			if len(actions) != 1 {
+				t.Fatalf("offered %v", titles(actions))
+			}
+
+			a := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
+			changed, operations := operated(t, a.Edit, root, files)
+
+			want := []string{"create " + tc.new}
+			if tc.gone != "" {
+				want = append(want, "delete "+tc.gone)
+			}
+
+			if !slices.Equal(operations, want) {
+				t.Fatalf("got %v, want %s made", operations, tc.new)
+			}
+
+			for _, want := range tc.want {
+				if !strings.Contains(changed[tc.new], want) {
+					t.Errorf("no %q in %s:\n%q", want, tc.new, changed[tc.new])
+				}
+			}
+
+			var others strings.Builder
+
+			for name, text := range changed {
+				if name != tc.new {
+					others.WriteString(text)
+				}
+			}
+
+			for _, want := range tc.left {
+				if !strings.Contains(others.String(), want) {
+					t.Errorf("no %q left in\n%q", want, others.String())
+				}
+			}
+
+			compiles(t, changed)
+		})
+	}
+}
+
+func TestServe_AMoveToANewFileIsNotOfferedWhereItWouldBeRefused(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+	}{
+		{"nothing would be left", source("func |f() {}\n")},
+		{"everything is selected", source("«func f() {}\n\nvar x int»\n")},
+		{"only a type and its methods", source("type |T int\n\nfunc (T) f() {}\n")},
+		{"part of a declaration is selected", source("func f() «{}\n\nfunc g() {}»\n\nfunc h() {}\n")},
+		{"an import is selected", source("«import \"os\"\n\nvar x = os.Args»\n\nvar y int\n")},
+		{"init", source("func |init() {}\n\nfunc g() {}\n")},
+		{"a blank variable", source("«var _ = 1»\n\nfunc g() {}\n")},
+		{"an embedded file", source("import _ \"embed\"\n\n//go:embed a.txt\nvar |text string\n\nfunc g() {}\n")},
+		{"a file that imports C", source("import \"C\"\n\nfunc |f() {}\n\nfunc g() {}\n")},
+		{"a linkname directive", source("import _ \"unsafe\"\n\n//go:linkname f runtime.f\nfunc |f()\n\nfunc g() {}\n")},
+		{"declarations that share a line", source("var |x = 1; var y = 2\n\nfunc g() {}\n")},
+		{"an external test file", map[string]string{"a.go": "package a\n", "a_test.go": "package a_test\n\nfunc |f() {}\n\nfunc g() {}\n"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, actions, _, _ := offeredAt(t, toNewFileKind, tc.files, "create", "delete")
+			if len(actions) != 0 {
+				t.Errorf("offered %v", titles(actions))
+			}
+		})
+	}
+
+	t.Run("the client cannot create files", func(t *testing.T) {
+		_, actions, _, _ := offeredAt(t, toNewFileKind, source("func |f() {}\n\nfunc g() {}\n"))
+		if len(actions) != 0 {
+			t.Errorf("offered %v", titles(actions))
+		}
+	})
+}
+
+func TestServe_AMoveToANewFileSaysWhyItRefuses(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			"a method that is built elsewhere",
+			map[string]string{
+				"a.go":                      "package a\n\ntype |T int\n\nvar x int\n",
+				"b_" + runtime.GOOS + ".go": "package a\n\nfunc (T) f() {}\n",
+			},
+			"other constraints",
+		},
+		{
+			"a comment that the cut would take",
+			map[string]string{
+				"a.go": "package a\n\ntype |T int\n\nvar x int\n",
+				"b.go": "package a\n\nfunc (T) f() {} /* starts\nhere */\n\nvar y int\n",
+			},
+			"would not parse",
+		},
+		{
+			"a file that the default build leaves out",
+			map[string]string{"a.go": "package a\n", "b_plan9.go": "package a\n\nfunc |f() {}\n\nfunc g() {}\n"},
+			"default configuration",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, actions, _, _ := offeredAt(t, toNewFileKind, tc.files, "create", "delete")
+			if len(actions) != 1 {
+				t.Fatalf("offered %v", titles(actions))
+			}
+
+			r := c.ask(t, "codeAction/resolve", actions[0])
+			if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+				t.Errorf("got %s %v, want a refusal with %q", r.Result, r.Error, tc.want)
+			}
+		})
+	}
+}
+
+func TestServe_ASafeDeleteThatEmptiesAFileDeletesIt(t *testing.T) {
+	files := map[string]string{"a.go": "package a\n\nfunc |f() {}\n", "b.go": "package a\n"}
+
+	t.Run("by an operation after the edits", func(t *testing.T) {
+		c, actions, root, texts := offeredAt(t, safeDeleteKind, files, "delete")
+
+		r := c.ask(t, "codeAction/resolve", actions[0])
+		a := result[codeAction](t, r)
+
+		want := fmt.Sprintf(`"documentChanges":[{"kind":"delete","uri":%q}]`, uriOf(filepath.Join(root, "a.go")))
+		if !strings.Contains(string(r.Result), want) {
+			t.Errorf("got %s, want %s", r.Result, want)
+		}
+
+		changed, _ := operated(t, a.Edit, root, texts)
+		compiles(t, changed)
+	})
+
+	refusals := []struct {
+		name string
+		// meddle changes the file a.go at path after the offer.
+		meddle func(t *testing.T, c *client, path string)
+		want   string
+	}{
+		{"unsaved text", func(t *testing.T, c *client, path string) {
+			t.Helper()
+			c.send(t, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+				"textDocument": map[string]any{"uri": uriOf(path), "languageId": "go", "version": 1, "text": "package a\n\nfunc f() { println() }\n"},
+			}})
+		}, "unsaved changes"},
+		{"a change on disk that nothing told of", func(t *testing.T, _ *client, path string) {
+			t.Helper()
+
+			err := os.WriteFile(path, []byte("package a\n\nfunc f() {}\n\nfunc kept() {}\n"), 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "changed"},
+	}
+
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			texts, name, within := marking(t, files)
+			root := writeFiles(t, texts)
+			c := operatingClient(t, root, "delete")
+			path := filepath.Join(root, name)
+
+			// Plan once, so that the planner holds the text of the disk.
+			first := refactorActionsAt(t, c, path, within, safeDeleteKind)
+			result[codeAction](t, c.ask(t, "codeAction/resolve", first[0]))
+
+			tc.meddle(t, c, path)
+
+			again := refactorActionsAt(t, c, path, within, safeDeleteKind)
+			r := c.ask(t, "codeAction/resolve", again[0])
+
+			if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+				t.Errorf("got %s %v, want a refusal with %q", r.Result, r.Error, tc.want)
+			}
+		})
+	}
+
+	t.Run("not one that a blank import needs", func(t *testing.T) {
+		c, actions, root, texts := offeredAt(t, safeDeleteKind, map[string]string{
+			"a.go":   "package a\n\nimport _ \"example.com/a/b\"\n",
+			"b/b.go": "package b\n\nfunc |f() {}\n",
+		}, "delete")
+
+		a := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
+		changed, operations := operated(t, a.Edit, root, texts)
+
+		if len(operations) != 0 {
+			t.Errorf("got %v, want the file kept", operations)
+		}
+
+		compiles(t, changed)
+	})
+}

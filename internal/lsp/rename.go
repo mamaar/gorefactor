@@ -377,6 +377,7 @@ func placeIn(root string, content []byte, l navigation.Location) string {
 type fileEdit struct {
 	path    string
 	created bool // there is no file at path yet
+	deleted bool // nothing is left in the file
 	content []byte
 	changes []types.Change // by start
 }
@@ -387,10 +388,18 @@ type staleError struct{ path string }
 func (e staleError) Error() string { return e.path + " changed on disk" }
 
 // outdated returns a staleError for the first file that a plan or a use of the
-// target is in and that reads otherwise than what set holds.
+// target is in and that reads otherwise than what set holds. A file to delete
+// has to be the same on disk too, as unsaved text goes with it.
 func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) error {
 	paths := make([]string, 0, len(files)+len(req.refs))
 	for _, f := range files {
+		if f.deleted {
+			err := unchangedOnDisk(req, f)
+			if err != nil {
+				return err
+			}
+		}
+
 		if !f.created {
 			paths = append(paths, f.path)
 			continue
@@ -415,6 +424,21 @@ func outdated(set *analysis.WorkspaceSet, req *renameRequest, files []fileEdit) 
 	}
 
 	return nil
+}
+
+// unchangedOnDisk refuses to delete the file of f unless the disk has the text
+// that was planned from.
+func unchangedOnDisk(req *renameRequest, f fileEdit) error {
+	content, err := os.ReadFile(f.path)
+	if err == nil && bytes.Equal(content, f.content) {
+		return nil
+	}
+
+	if _, open := req.open[f.path]; open && err == nil {
+		return refused(fmt.Errorf("%s would be deleted and has unsaved changes: save it first", filepath.Base(f.path)))
+	}
+
+	return staleError{f.path}
 }
 
 // settled returns the error to reply with after planning, which ended with err
@@ -632,6 +656,11 @@ func editsOf(set *analysis.WorkspaceSet, plan *types.RefactoringPlan) ([]fileEdi
 			return nil, fmt.Errorf("plan changes %s, which is not loaded", path)
 		}
 
+		if slices.ContainsFunc(changes, func(c types.Change) bool { return c.Delete }) {
+			out = append(out, fileEdit{path: path, deleted: true, content: file.Content})
+			continue
+		}
+
 		at := 0
 		for _, c := range changes {
 			if c.Start < at || c.End > len(file.Content) || string(file.Content[c.Start:c.End]) != c.OldText {
@@ -701,6 +730,11 @@ type documentEdit struct {
 		Version *int   `json:"version"`
 	} `json:"textDocument"`
 	Edits []textEdit `json:"edits"`
+}
+
+// fileOperation is the creation or deletion of the file at path, by kind.
+func fileOperation(kind, path string) documentEdit {
+	return documentEdit{Kind: kind, URI: uriOf(path)}
 }
 
 // workspaceEditOf renders files as the client takes them, with the versions of

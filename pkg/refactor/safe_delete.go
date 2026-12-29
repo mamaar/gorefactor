@@ -557,6 +557,8 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 		}
 	}
 
+	deleted := map[*pkgtypes.Package]int{}
+
 	for _, t := range targets {
 		changes, ok := removals[t.file]
 		if !ok {
@@ -566,8 +568,12 @@ func (op *SafeDeleteOperation) removalPlan(ws *pkgtypes.Workspace, targets []del
 		delete(removals, t.file)
 
 		deletion, ok := emptiedFileDeletion(t.file, changes)
-		if ok {
-			plan.Changes = append(slices.DeleteFunc(plan.Changes, func(c pkgtypes.Change) bool { return c.File == t.file.Path }), deletion)
+		if ok && !lastOfBlankImported(ws, t.file, deleted[t.file.Package]) {
+			deleted[t.file.Package]++
+
+			plan.Changes = slices.DeleteFunc(plan.Changes, func(c pkgtypes.Change) bool { return c.File == t.file.Path })
+			plan.Changes = append(plan.Changes, deletion)
+
 			continue
 		}
 

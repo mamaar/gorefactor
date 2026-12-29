@@ -125,6 +125,7 @@ type server struct {
 	moduleDocs      *moduleDocuments
 	appliesEdits    bool // the client applies edits when asked
 	createsFiles    bool // and creates files
+	deletesFiles    bool // and deletes them
 	disablesActions bool // the client lists actions it cannot run
 	completions     completionSupport
 
@@ -961,7 +962,9 @@ func (s *server) initialize(params json.RawMessage) (any, error) {
 	s.resolvesActions = slices.Contains(p.Capabilities.TextDocument.CodeAction.ResolveSupport.Properties, "edit")
 	s.disablesActions = p.Capabilities.TextDocument.CodeAction.DisabledSupport
 	s.appliesEdits = p.Capabilities.Workspace.ApplyEdit
-	s.createsFiles = slices.Contains(p.Capabilities.Workspace.WorkspaceEdit.ResourceOperations, "create")
+	operations := p.Capabilities.Workspace.WorkspaceEdit.ResourceOperations
+	s.createsFiles = slices.Contains(operations, "create")
+	s.deletesFiles = slices.Contains(operations, "delete")
 
 	if p.Capabilities.Window.WorkDoneProgress {
 		s.nav.Loading = s.loading

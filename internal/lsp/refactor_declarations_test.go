@@ -110,7 +110,7 @@ func TestServe_DeclarationActionsSayWhyTheyRefuse(t *testing.T) {
 		{
 			"a file that would be left empty", safeDeleteKind,
 			map[string]string{"a.go": "package a\n\nfunc |f() {}\n"},
-			[]string{"a.go", "deleting a file"},
+			[]string{"a.go", "cannot delete files"},
 		},
 		{
 			"a syntax error that may hide a use", safeDeleteKind,

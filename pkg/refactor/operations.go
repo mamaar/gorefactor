@@ -356,6 +356,8 @@ type movingSymbol struct {
 	lone       bool
 	sharedWith *movingSymbol
 	removal    []types.Change
+	// group is the parenthesised declaration that the entry moves whole.
+	group *ast.GenDecl
 }
 
 // name is what error messages call the entry: its type for a method.
@@ -608,7 +610,13 @@ func (op *MoveSymbolOperation) planSourceRemovals(moving []*movingSymbol) (map[s
 		m.removal = c
 	}
 
-	widenGroupRemovals(moving)
+	// A new file of the same package gets its groups as they are written; a
+	// group moving to another package leaves its own doc behind.
+	if op.Request.ToFileLike != "" {
+		keepGroupsWhole(moving)
+	} else {
+		widenGroupRemovals(moving)
+	}
 
 	for _, m := range moving {
 		if m.file == nil {
@@ -1286,11 +1294,9 @@ func (op *MoveSymbolOperation) generateSymbolRemovalChanges(m *movingSymbol) ([]
 	return []types.Change{lineRemoval(file, start, end, description)}, nil
 }
 
-// widenGroupRemovals makes the removals of a parenthesised declaration whose
-// specs all move cover the whole group, so no empty shell or stray comment
-// stays behind. Each moving symbol keeps one removal; together they tile the
-// group from its first line through the closing parenthesis.
-func widenGroupRemovals(moving []*movingSymbol) {
+// carriersByPos maps the position of each moving name to the entry that
+// removes it.
+func carriersByPos(moving []*movingSymbol) map[token.Pos]*movingSymbol {
 	byName := make(map[token.Pos]*movingSymbol)
 
 	for _, m := range moving {
@@ -1300,7 +1306,17 @@ func widenGroupRemovals(moving []*movingSymbol) {
 		}
 	}
 
+	return byName
+}
+
+// widenGroupRemovals makes the removals of a parenthesised declaration whose
+// specs all move cover the whole group, so no empty shell or stray comment
+// stays behind. Each moving symbol keeps one removal; together they tile the
+// group from its first line through the closing parenthesis.
+func widenGroupRemovals(moving []*movingSymbol) {
+	byName := carriersByPos(moving)
 	done := make(map[*types.File]bool)
+
 	for _, m := range moving {
 		if m.file == nil || m.file.AST == nil || done[m.file] {
 			continue
@@ -1531,7 +1547,7 @@ func (op *MoveSymbolOperation) generateSymbolAdditionChanges(ws *types.Workspace
 			continue
 		}
 
-		symbolCode, err := op.extractSymbolSource(m.file, m.sym, qualifierEdits(ws, m, uses[m], names, targetImportPath))
+		symbolCode, err := op.extractSymbolSource(m.file, m.sym, m.group, qualifierEdits(ws, m, uses[m], names, targetImportPath))
 		if err != nil {
 			return nil, fmt.Errorf("failed to extract symbol source: %w", err)
 		}
@@ -1712,6 +1728,15 @@ func (op *MoveSymbolOperation) getOrCreateTargetFile(ws *types.Workspace, target
 	}
 
 	initialContent := fmt.Sprintf("package %s\n", targetPackage.Name)
+
+	if op.Request.ToFileLike != "" {
+		like := findFileByPath(targetPackage, op.Request.ToFileLike)
+		if like == nil {
+			return nil, nil, false, fmt.Errorf("get or create target file: %s is not in the package", op.Request.ToFileLike)
+		}
+
+		initialContent = fileHeader(like) + initialContent
+	}
 
 	fset := ws.FileSet
 	if fset == nil {
@@ -2082,14 +2107,19 @@ func convertSingleLineImportToMultiLine(content []byte, filePath, newAlias, newI
 	return nil
 }
 
-// extractSymbolSource extracts the source code of a symbol from a file, with
-// edits (in the file's offsets) applied.
-func (op *MoveSymbolOperation) extractSymbolSource(file *types.File, symbol *types.Symbol, edits []textEdit) (string, error) {
+// extractSymbolSource extracts the source code of a symbol from a file, or all
+// of group when that is set, with edits (in the file's offsets) applied.
+func (op *MoveSymbolOperation) extractSymbolSource(file *types.File, symbol *types.Symbol, group *ast.GenDecl, edits []textEdit) (string, error) {
 	if file.AST == nil {
 		return "", fmt.Errorf("AST not loaded for file %s", file.Path)
 	}
 
 	start, end, keyword, ok := declLines(file, symbol.Position)
+	if group != nil {
+		start, end = groupLines(file, group)
+		keyword = ""
+	}
+
 	if !ok {
 		return "", fmt.Errorf("symbol %s not found in file %s", symbol.Name, file.Path)
 	}

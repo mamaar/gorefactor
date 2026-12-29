@@ -318,7 +318,7 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 	files := make(map[string][]textEdit)
 	versions := make(map[string]int)
 
-	var created []any
+	var created []documentEdit
 
 	for i, b := range before {
 		if string(b.content) == string(after[i]) {
@@ -330,7 +330,7 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 				return fmt.Errorf("%s does not exist and this editor cannot create files: create it empty, then try again", b.path)
 			}
 
-			created = append(created, map[string]any{"kind": "create", "uri": uriOf(b.path)})
+			created = append(created, fileOperation("create", b.path))
 		}
 
 		files[b.path] = s.lineEdits(b.content, string(after[i]))
@@ -344,17 +344,8 @@ func (s *server) applyModuleFiles(label string, before []moduleText, after [][]b
 		return nil
 	}
 
-	changes := s.editOfFiles(files, versions)
-
-	var edit any = changes
-
-	if len(created) > 0 {
-		for _, d := range changes.DocumentChanges {
-			created = append(created, d)
-		}
-
-		edit = map[string]any{"documentChanges": created}
-	}
+	edit := s.editOfFiles(files, versions)
+	edit.DocumentChanges = append(created, edit.DocumentChanges...)
 
 	// The client says in its reply whether it did, and tells the user if not.
 	err := s.ask("workspace/applyEdit", map[string]any{"label": label, "edit": edit})(nil)

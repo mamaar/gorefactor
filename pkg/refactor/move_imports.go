@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mamaar/gorefactor/pkg/types"
@@ -386,6 +387,31 @@ func emptiedFileDeletion(file *types.File, removals []types.Change) (types.Chang
 	}
 
 	return types.Change{File: file.Path, Delete: true, Description: fmt.Sprintf("Remove file %s: no declarations left", file.Path)}, true
+}
+
+// lastOfBlankImported reports whether file is the last non-test file, with gone
+// others deleted, of a package that a blank import names, which needs one.
+func lastOfBlankImported(ws *types.Workspace, file *types.File, gone int) bool {
+	pkg := file.Package
+	if pkg == nil || strings.HasSuffix(file.Path, "_test.go") || len(pkg.Files)-gone > 1 {
+		return false
+	}
+
+	path := strconv.Quote(packagePathToImportPath(ws, pkg.Path))
+
+	for _, other := range ws.Packages {
+		for _, files := range []map[string]*types.File{other.Files, other.TestFiles} {
+			for _, f := range files {
+				if f.AST != nil && slices.ContainsFunc(f.AST.Imports, func(imp *ast.ImportSpec) bool {
+					return imp.Path.Value == path && imp.Name != nil && imp.Name.Name == "_"
+				}) {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
 }
 
 // unusedImportsAfterRemoval returns the imports of sourceFile that nothing

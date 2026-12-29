@@ -41,6 +41,7 @@ var refactorings = []refactorAction{
 	{refactorExtract + ".constant", extractConstant},
 	{refactorExtract + ".constantOne", extractOneConstant},
 	{refactorExtract + ".interface", extractInterface},
+	{refactorExtract + ".toNewFile", extractToNewFile},
 	{refactorInline + ".variable", inlineVariable},
 	{refactorInline + ".call", inlineCall},
 	{refactorInline + ".callAll", inlineAllCalls},

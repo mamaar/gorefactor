@@ -30,9 +30,22 @@ type MoveSymbolRequest struct {
 	// created. ToPackage may then equal the source package.
 	ToFile string
 
+	// ToFileLike, when set, is the file beside which ToFile is created:
+	// ToFile starts with its header and is built wherever it is.
+	ToFileLike string
+
 	// Symbols, when set, replaces SymbolName and FromPackage: all of them move
 	// to ToPackage in one plan.
 	Symbols []QualifiedSymbol
+}
+
+// MoveToNewFileRequest moves declarations of SourceFile to a new file of the
+// same package.
+type MoveToNewFileRequest struct {
+	SourceFile string // absolute
+	// Names are the declarations to move, a method as Type.Method. The new file
+	// is named after the first.
+	Names []string
 }
 
 // Refs returns the symbols the request moves, each package and name once.

@@ -92,12 +92,22 @@ func (p *moveSymbolPlanner) planPrimary(v *analysis.View) (configResult, error) 
 	p.target, p.targetImports, p.importers = op.target, op.targetImports, op.importers
 	op.moved, op.references = nil, nil
 
+	if p.req.ToFileLike != "" {
+		return configResult{plan: plan}, nil
+	}
+
 	return configResult{plan: plan, changed: keySet(p.moved)}, nil
 }
 
 // check reports what makes the primary view's plan wrong in v: references it
 // does not rewrite as blockers, anything else as an objection.
 func (p *moveSymbolPlanner) check(v *analysis.View) configResult {
+	// Declarations that move to a file built where theirs is stay where every
+	// configuration has them, within their package.
+	if p.req.ToFileLike != "" {
+		return configResult{}
+	}
+
 	ws := v.Workspace
 	resolver := quietResolver(ws)
 
