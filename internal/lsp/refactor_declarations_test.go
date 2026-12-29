@@ -54,6 +54,8 @@ func TestServe_DeclarationActionsAreOfferedWhereTheyCanSucceed(t *testing.T) {
 		{"a function without a context", addContextKind, source("func |f() {}\n"), true},
 		{"a function with a context", addContextKind, source("import c \"context\"\n\nfunc |f(_ c.Context) {}\n"), false},
 		{"a function used as a value", addContextKind, source("func |f() {}\n\nvar _ = f\n"), false},
+		{"a method", addContextKind, source("type T struct{}\n\nfunc (T) |f() {}\n"), true},
+		{"a method with a context", addContextKind, source("import \"context\"\n\ntype T struct{}\n\nfunc (T) |f(context.Context) {}\n"), false},
 		{"main", addContextKind, map[string]string{"a.go": "package main\n\nfunc |main() {}\n"}, false},
 		{"a test", addContextKind, map[string]string{"a_test.go": "package a\n\nimport \"testing\"\n\nfunc |TestF(t *testing.T) {}\n"}, false},
 		{"a generated file", addContextKind, map[string]string{"a.go": gen}, false},
@@ -114,6 +116,21 @@ func TestServe_DeclarationActionsSayWhyTheyRefuse(t *testing.T) {
 			"a syntax error that may hide a use", safeDeleteKind,
 			map[string]string{"a.go": "package a\n\nfunc |F() {}\n\nfunc g() {}\n", "b/b.go": "package b\n\nimport \"example.com/a\"\n\nfunc h() { a.F() \n"},
 			[]string{"b/b.go has a syntax error"},
+		},
+		{
+			"a syntax error that may name a caller", addContextKind,
+			map[string]string{"a.go": "package a\n\nfunc |f() {}\n\nfunc g() { f() }\n", "b.go": "package a\n\nfunc h() { g() \n"},
+			[]string{"b.go:3", "mentions g"},
+		},
+		{
+			"a syntax error in an importer of a caller", addContextKind,
+			map[string]string{"a.go": "package a\n\nfunc |f() {}\n\nfunc G() { f() }\n", "b/b.go": "package b\n\nimport \"example.com/a\"\n\nfunc h() { a.G() \n"},
+			[]string{"b/b.go:5", "mentions G"},
+		},
+		{
+			"an importer of a caller whose imports do not parse", addContextKind,
+			map[string]string{"a.go": "package a\n\nfunc |f() {}\n\nfunc G() { f() }\n", "b/b.go": "packag b\n\nimport \"example.com/a\"\n\nfunc h() { a.G() }\n"},
+			[]string{"b/b.go:5", "mentions G"},
 		},
 		{
 			"an inline the planner refuses", callAllKind,

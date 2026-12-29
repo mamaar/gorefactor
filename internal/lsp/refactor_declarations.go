@@ -338,17 +338,22 @@ func addContext(at *selected) *refactoring {
 
 	fn, ok := decl.(*ast.FuncDecl)
 	// A test or a function used as a value keeps its signature.
-	if !ok || fn.Recv != nil || at.runByGo(fn) || at.fixedSignature(fn) || at.takesContext(fn) ||
-		refactor.IsGeneratedSource(at.path, at.content) {
+	if !ok || at.runByGo(fn) || at.fixedSignature(fn) || at.takesContext(fn) ||
+		fn.Recv != nil && receiverName(fn) == "" || refactor.IsGeneratedSource(at.path, at.content) {
 		return nil
 	}
 
+	symbol := name.Name
+	if fn.Recv != nil {
+		symbol = receiverName(fn) + "." + symbol
+	}
+
 	return &refactoring{
-		title:     "Add context.Context to " + name.Name + " and its callers",
+		title:     "Add context.Context to " + symbol + " and its callers",
 		signature: at.declaredTarget(name, decl),
 		prepare: planned(func(engine *refactor.DefaultEngine, _ *types.Workspace) (*types.RefactoringPlan, error) {
 			return engine.ThreadContextAcrossConfigs(types.ThreadContextRequest{
-				FunctionName: name.Name, SourceFile: at.path,
+				FunctionName: symbol, SourceFile: at.path,
 			})
 		}),
 	}

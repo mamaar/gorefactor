@@ -181,7 +181,7 @@ with the action, only for the kinds it asks for by name (and for the repairs of 
 | `refactor.inline.call` | the name in a call; that call only, a function's within its package |
 | `refactor.inline.callAll` | the name of a function or method, in a call or its declaration; every call (a function's within its package), the declaration stays |
 | `refactor.rewrite.safeDelete` | the name of a declared function, method, type, variable or constant that nothing uses; refused with the first use, and when its file would be left empty |
-| `refactor.rewrite.addContext` | the name of a function without a `context.Context` parameter; it and its callers get one |
+| `refactor.rewrite.addContext` | the name of a function or method without a `context.Context` parameter; it and its callers get one |
 | `refactor.rewrite.removeParam`, `.moveParamLeft`, `.moveParamRight` | the name of a parameter |
 | `refactor.rewrite.groupParams` | two or more selected parameters |
 

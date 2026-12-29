@@ -98,7 +98,7 @@ func (r *configRun) reportUncovered(plan *types.RefactoringPlan) error {
 
 // importersInSources returns the folders that import those of dirs, directly or
 // through others, by the import specs of every file, built or not, and the
-// import paths of both.
+// import paths of both. A file that does not parse imports what it quotes.
 func (r *configRun) importersInSources(dirs []string) (paths map[string]bool, importers []string) {
 	paths = make(map[string]bool)
 
@@ -129,6 +129,17 @@ func (r *configRun) importersInSources(dirs []string) (paths map[string]bool, im
 }
 
 func importsOneOf(f *analysis.SourceFile, paths map[string]bool) bool {
+	// The parser may give up before the imports of a broken file.
+	if f.Err != nil {
+		for path := range paths {
+			if bytes.Contains(f.Content, []byte(strconv.Quote(path))) {
+				return true
+			}
+		}
+
+		return false
+	}
+
 	return f.AST != nil && slices.ContainsFunc(f.AST.Imports, func(spec *ast.ImportSpec) bool {
 		path, err := strconv.Unquote(spec.Path.Value)
 		return err == nil && paths[path]

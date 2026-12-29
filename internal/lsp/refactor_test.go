@@ -113,6 +113,11 @@ type refactorCase struct {
 
 var refactorCases = []refactorCase{
 	{
+		"add a context to a method", "refactor.rewrite.addContext",
+		map[string]string{"a.go": "package a\n\ntype T struct{}\n\nfunc (T) |f() {}\n\nfunc g(t T) { t.f() }\n"},
+		[]string{"func (T) f(ctx context.Context)", "func g(ctx context.Context, t T) { t.f(ctx) }"},
+	},
+	{
 		"extract function", "refactor.extract.function",
 		map[string]string{"a.go": "package a\n\nfunc f(n int) int {\n\tsum := 0\n\t«for i := range n {\n\t\tsum += i // each\n\t}» // all\n\n\treturn sum\n}\n"},
 		[]string{"sum = extracted(n, sum)", "sum += i // each", "} // all"},
