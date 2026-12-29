@@ -2,6 +2,7 @@ package refactor
 
 import (
 	"fmt"
+	"go/ast"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -129,4 +130,45 @@ func (e *DefaultEngine) MoveTargets(ws *types.Workspace, from, name string) (mov
 	}
 
 	return moved, targets, nil
+}
+
+// ConstrainedDeclaration returns the file with a build constraint, by its line
+// or its name, that declares one of names or a method of one, or "". dir is
+// the folder of their package.
+func (e *DefaultEngine) ConstrainedDeclaration(ws *types.Workspace, dir string, names []string) string {
+	pkg := ws.Packages[dir]
+	if pkg == nil {
+		return ""
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(pkg.Files)) {
+		file := pkg.Files[name]
+		if file.AST == nil || buildOf(file.Path, file.AST) == buildOf("any.go", nil) {
+			continue
+		}
+
+		if slices.ContainsFunc(file.AST.Decls, func(d ast.Decl) bool { return declaresOf(d, names) }) {
+			return file.Path
+		}
+	}
+
+	return ""
+}
+
+// declaresOf reports whether d declares one of names or a method of one.
+func declaresOf(d ast.Decl, names []string) bool {
+	switch d := d.(type) {
+	case *ast.FuncDecl:
+		if d.Recv != nil {
+			return slices.Contains(names, receiverTypeName(d))
+		}
+
+		return slices.Contains(names, d.Name.Name)
+	case *ast.GenDecl:
+		return slices.ContainsFunc(d.Specs, func(spec ast.Spec) bool {
+			return slices.ContainsFunc(specNames(spec), func(id *ast.Ident) bool { return slices.Contains(names, id.Name) })
+		})
+	}
+
+	return false
 }

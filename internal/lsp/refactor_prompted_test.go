@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -304,6 +305,23 @@ func TestServe_MovingAVariableThatDependsOnWhenItIsInitializedIsRefused(t *testi
 		t.Run(name, func(t *testing.T) {
 			p := prompted(t, map[string]string{"a/a.go": tc.src, "b/b.go": "package b\n"})
 			contains(t, "reason", moveRefusal(t, p, "example.com/a/b"), tc.why)
+		})
+	}
+}
+
+func TestServe_MovingOutOfAConstrainedFileIsRefused(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"a suffix": {"a/a_" + runtime.GOOS + ".go": "package a\n\nfunc |F() {}\n", "a/w.go": "package a\n"},
+		"a tag":    {"a/c.go": "//go:build " + runtime.GOOS + "\n\npackage a\n\nfunc |F() {}\n"},
+		"a method of the type": {
+			"a/a.go":                        "package a\n\ntype |F int\n",
+			"a/a_" + runtime.GOOS + ".go": "package a\n\nfunc (F) M() {}\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files["b/b.go"] = "package b\n"
+			p := prompted(t, files)
+			contains(t, "reason", moveRefusal(t, p, "example.com/a/b"), "cannot move F", ".go has a build constraint")
 		})
 	}
 }

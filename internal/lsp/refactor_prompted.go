@@ -420,6 +420,12 @@ func movePlan(path, symbol, to string, moved []string) planner {
 			return nil, fmt.Errorf("cannot move %s: %s, and packages are initialized before those that import them", symbol, why)
 		}
 
+		// The files a move writes to are built everywhere.
+		if file := engine.ConstrainedDeclaration(ws, filepath.Dir(path), moved); file != "" {
+			return nil, fmt.Errorf("cannot move %s: %s has a build constraint that the file it moves to would not have",
+				symbol, filepath.Base(file))
+		}
+
 		set := engine.WorkspaceSet()
 
 		// A broken file may use what moves along, too.
