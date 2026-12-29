@@ -485,3 +485,28 @@ func TestServe_ASafeDeleteThatEmptiesAFileDeletesIt(t *testing.T) {
 		compiles(t, changed)
 	})
 }
+
+func TestServe_ANewFileTakesOnlyTheConstraintAndLicenseOfTheOld(t *testing.T) {
+	cases := []struct{ name, header, want string }{
+		{"directives of their own", "//go:debug panicnil=1\n\n//go:generate echo hi\n\n// A note.\n\n", ""},
+		{"directives beside the license", "// Copyright 2026 A.\n//go:generate echo hi\n//nolint:all\n\n", "// Copyright 2026 A.\n\n"},
+		{"directives in the package doc", "// Package main is.\n//\n//go:debug panicnil=1\n", ""},
+		{"a block license", "/*\nSPDX-License-Identifier: MIT\n*/\n\n", "/*\nSPDX-License-Identifier: MIT\n*/\n\n"},
+		{"a constraint among directives", "//go:generate echo hi\n//go:build " + runtime.GOOS + "\n\n", "//go:build " + runtime.GOOS + "\n\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := map[string]string{"main.go": tc.header + "package main\n\nfunc |f() {}\n\nfunc main() { f() }\n"}
+			c, actions, root, files := offeredAt(t, toNewFileKind, src, "create")
+
+			a := result[codeAction](t, c.ask(t, "codeAction/resolve", actions[0]))
+			changed, _ := operated(t, a.Edit, root, files)
+
+			want := tc.want + "package main\n\nfunc f() {}\n"
+			if changed["f.go"] != want {
+				t.Errorf("f.go = %q, want %q", changed["f.go"], want)
+			}
+		})
+	}
+}

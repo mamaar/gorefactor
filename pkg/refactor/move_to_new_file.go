@@ -10,6 +10,7 @@ import (
 	gotypes "go/types"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -215,7 +216,7 @@ func (e *DefaultEngine) newFileFor(source, name string) (string, error) {
 }
 
 // fileHeader returns what a file made beside file starts with: its build
-// constraint and its license, but not the doc of its package.
+// constraint and its license, without other directives.
 func fileHeader(file *types.File) string {
 	var header strings.Builder
 
@@ -225,26 +226,30 @@ func fileHeader(file *types.File) string {
 		}
 
 		text := string(file.OriginalContent[group.Pos()-file.AST.FileStart : group.End()-file.AST.FileStart])
+		license := slices.ContainsFunc(licenseMarks, func(mark string) bool { return strings.Contains(text, mark) })
 
-		if group == file.AST.Doc && !strings.Contains(text, "Copyright") && !strings.Contains(text, "SPDX-License-Identifier") {
-			var lines []string
+		var lines []string
 
-			for _, c := range group.List {
-				if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
-					lines = append(lines, c.Text)
-				}
+		for line := range strings.SplitSeq(text, "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) || license && !directive.MatchString(line) {
+				lines = append(lines, line)
 			}
-
-			text = strings.Join(lines, "\n")
 		}
 
-		if text != "" {
-			header.WriteString(text + "\n\n")
+		if len(lines) > 0 {
+			header.WriteString(strings.Join(lines, "\n") + "\n\n")
 		}
 	}
 
 	return header.String()
 }
+
+var (
+	licenseMarks = []string{"Copyright", "SPDX-License-Identifier", "Licensed under"}
+	// directive matches a comment line that tells a tool something.
+	directive = regexp.MustCompile(`^//([a-z0-9]+:[a-z0-9]|(nolint|line|export|extern)\b)`)
+)
 
 // checkMoveToNewFile refuses a plan that empties source, or leaves a file that
 // does not parse or lacks a comment. Moves cut whole lines, which a comment or
