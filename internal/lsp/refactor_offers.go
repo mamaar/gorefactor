@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/token"
-	"go/types"
 	"slices"
 	"strings"
 	"sync"
@@ -327,9 +326,7 @@ func (at *selected) fixedSignature(fn *ast.FuncDecl) bool {
 		return false
 	}
 
-	if strings.HasSuffix(at.path, "_test.go") && len(fn.Type.Params.List) == 1 &&
-		strings.HasPrefix(types.ExprString(fn.Type.Params.List[0].Type), "*testing.") &&
-		analysis.IsTestEntryPointName(fn.Name.Name) {
+	if at.testEntry(fn) {
 		return true
 	}
 

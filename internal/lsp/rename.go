@@ -576,7 +576,7 @@ func checkSyntaxErrors(set *analysis.WorkspaceSet, req *renameRequest) error {
 					rel = f.Path
 				}
 
-				return refused(fmt.Errorf("cannot rename %s: %s has a syntax error and may use it", t.Name, rel))
+				return refused(fmt.Errorf("%s has a syntax error and may use %s", rel, t.Name))
 			}
 		}
 	}

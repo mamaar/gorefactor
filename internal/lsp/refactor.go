@@ -359,6 +359,19 @@ func checkPlan(root string, plan *types.RefactoringPlan) error {
 		}
 	}
 
+	for _, c := range plan.Changes {
+		if !c.Delete {
+			continue
+		}
+
+		file, err := filepath.Rel(root, c.File)
+		if err != nil {
+			file = c.File
+		}
+
+		return fmt.Errorf("%s would be left with nothing in it, and deleting a file is not supported", file)
+	}
+
 	if len(plan.SkippedSites) > 0 {
 		site := plan.SkippedSites[0]
 

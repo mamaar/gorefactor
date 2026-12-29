@@ -39,6 +39,9 @@ var refactorings = []refactorAction{
 	{refactorExtract + ".interface", extractInterface},
 	{refactorInline + ".variable", inlineVariable},
 	{refactorInline + ".call", inlineCall},
+	{refactorInline + ".callAll", inlineAllCalls},
+	{refactorRewrite + ".safeDelete", safeDelete},
+	{refactorRewrite + ".addContext", addContext},
 	{refactorRewrite + ".removeParam", removeParam},
 	{refactorRewrite + ".moveParamLeft", moveParam(-1, "left")},
 	{refactorRewrite + ".moveParamRight", moveParam(1, "right")},
@@ -577,29 +580,55 @@ func (at *selected) calledName(call *ast.CallExpr) *ast.Ident {
 	return nil
 }
 
-func inlineCall(at *selected) *refactoring {
+// namedCall is a call with the identifier that names what it calls.
+type namedCall struct {
+	call *ast.CallExpr
+	name *ast.Ident
+}
+
+// inlinableCall returns the call whose name has the selection, when what it
+// may mean can be inlined there.
+func (at *selected) inlinableCall() (namedCall, bool) {
 	path := at.enclosing()
 
 	call, _, ok := innermost[*ast.CallExpr](path)
 	if !ok || !at.holds(call.Fun) {
-		return nil
+		return namedCall{}, false
 	}
 
 	name := at.calledName(call)
 	if name == nil || at.from < at.offset(name.Pos()) || !at.mayInline(call, name.Name, path) {
+		return namedCall{}, false
+	}
+
+	return namedCall{call, name}, true
+}
+
+// calledTarget returns what the call of name at offset of the file means.
+func (at *selected) calledTarget(
+	ctx context.Context, snap *navigation.Snapshot, name string, offset int,
+) (*navigation.Target, error) {
+	target, err := snap.Renameable(ctx, at.path, offset)
+	if errors.Is(err, navigation.ErrNotRenameable) {
+		return nil, errors.New("cannot inline " + name + ": it is not declared in the workspace")
+	}
+
+	return target, err
+}
+
+func inlineCall(at *selected) *refactoring {
+	call, ok := at.inlinableCall()
+	if !ok {
 		return nil
 	}
 
-	offset, paren := at.offset(name.Pos()), at.offset(call.Lparen)
+	name := call.name
+	offset, paren := at.offset(name.Pos()), at.offset(call.call.Lparen)
 
 	return &refactoring{title: "Inline call of " + name.Name, prepare: func(
 		ctx context.Context, snap *navigation.Snapshot,
 	) (planner, error) {
-		target, err := snap.Renameable(ctx, at.path, offset)
-		if errors.Is(err, navigation.ErrNotRenameable) {
-			return nil, errors.New("cannot inline " + name.Name + ": it is not declared in the workspace")
-		}
-
+		target, err := at.calledTarget(ctx, snap, name.Name, offset)
 		if err != nil {
 			return nil, err
 		}

@@ -150,7 +150,8 @@ func (op *SafeDeleteOperation) targetsOf(ws *pkgtypes.Workspace, roots []*pkgtyp
 
 		for _, t := range found {
 			k := key{node: t.node}
-			if t.field != nil {
+			// Each name of a field or spec is checked for uses of its own.
+			if t.field != nil || t.symbol.Kind == pkgtypes.VariableSymbol || t.symbol.Kind == pkgtypes.ConstantSymbol {
 				k.name = t.symbol.Position
 			}
 
@@ -162,7 +163,93 @@ func (op *SafeDeleteOperation) targetsOf(ws *pkgtypes.Workspace, roots []*pkgtyp
 		}
 	}
 
+	err := checkSpecs(targets)
+	if err != nil {
+		return nil, err
+	}
+
 	return wholeGroups(targets), nil
+}
+
+// checkSpecs refuses targets whose removal would take or change more.
+func checkSpecs(targets []deletionTarget) error {
+	gone := make(map[token.Pos]bool, len(targets))
+	for _, t := range targets {
+		gone[t.symbol.Position] = true
+	}
+
+	checked := make(map[*ast.GenDecl]bool)
+
+	for _, t := range targets {
+		if t.file.AST == nil || t.field != nil {
+			continue
+		}
+
+		for _, d := range t.file.AST.Decls {
+			gen, ok := d.(*ast.GenDecl)
+			if !ok || checked[gen] || t.symbol.Position < gen.Pos() || t.symbol.Position >= gen.End() {
+				continue
+			}
+
+			checked[gen] = true
+
+			err := CheckSpecRemoval(gen, func(name *ast.Ident) bool { return gone[name.Pos()] })
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// CheckSpecRemoval refuses to remove the names of decl that deleted picks when
+// that would remove another name with them, or change the value of a constant
+// that stays: specs are removed whole, and a constant spec without a value
+// repeats the one above with its own iota.
+func CheckSpecRemoval(decl *ast.GenDecl, deleted func(*ast.Ident) bool) error {
+	refuse := func(format string, args ...any) error {
+		return &pkgtypes.RefactorError{Type: pkgtypes.InvalidOperation, Message: fmt.Sprintf(format, args...)}
+	}
+
+	// valued is the last spec with values, kept the last one that stays.
+	var (
+		valued, kept *ast.ValueSpec
+		removed      *ast.Ident
+	)
+
+	for _, spec := range decl.Specs {
+		v, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			return nil
+		}
+
+		if len(v.Values) > 0 {
+			valued = v
+		}
+
+		if i := slices.IndexFunc(v.Names, deleted); i >= 0 {
+			for _, name := range v.Names {
+				if name.Name != "_" && !deleted(name) {
+					return refuse("cannot delete %s: it is declared together with %s", v.Names[i].Name, name.Name)
+				}
+			}
+
+			removed = v.Names[i]
+
+			continue
+		}
+
+		if len(v.Values) > 0 {
+			kept = v
+		}
+
+		if decl.Tok == token.CONST && removed != nil && (kept != valued || usesIota(valued)) {
+			return refuse("cannot delete %s: it would change the values of the constants after it", removed.Name)
+		}
+	}
+
+	return nil
 }
 
 // wholeGroups points the specs of a grouped const/var/type declaration at the

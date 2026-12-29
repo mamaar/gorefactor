@@ -197,6 +197,41 @@ var refactorCases = []refactorCase{
 		[]string{"type fParams struct", "params.a", "f(fParams{a: 1, b: \"x\"}, true)"},
 	},
 	{
+		"safe delete a function", "refactor.rewrite.safeDelete",
+		map[string]string{"a.go": "package a\n\n// f does nothing.\nfunc |f() {}\n\nfunc g() {}\n"},
+		[]string{"package a\n\nfunc g() {}\n"},
+	},
+	{
+		"safe delete a method", "refactor.rewrite.safeDelete",
+		map[string]string{"a.go": "package a\n\ntype T struct{}\n\nfunc (T) |f() {}\n"},
+		[]string{"type T struct{}\n"},
+	},
+	{
+		"inline every call of a function", "refactor.inline.callAll",
+		map[string]string{
+			"a.go": "package a\n\nfunc f() {\n\tprintln(dou|ble(1), double(2))\n}\n",
+			"b.go": "package a\n\nfunc double(n int) int { return n * 2 }\n\nvar v = double(3)\n",
+		},
+		[]string{"println(1*2, 2*2)", "var v = 3 * 2", "func double(n int) int"},
+	},
+	{
+		"inline every call of a method from its declaration", "refactor.inline.callAll",
+		map[string]string{
+			"a.go":      "package a\n\ntype T struct{ N int }\n\nfunc (t T) |Get() int { return t.N }\n",
+			"b/b.go":    "package b\n\nimport \"example.com/a\"\n\nfunc F(t a.T) {\n\tprintln(t.Get())\n}\n",
+			"a_test.go": "package a\n\nfunc g(t T) { println(t.Get()) }\n",
+		},
+		[]string{"func g(t T) { println(t.N) }", "\tprintln(t.N)\n}"},
+	},
+	{
+		"add a context to a function and its callers", "refactor.rewrite.addContext",
+		map[string]string{
+			"a.go": "package a\n\nfunc |F() {}\n",
+			"b.go": "package a\n\nfunc g() { F() }\n",
+		},
+		[]string{"func F(ctx context.Context) {}", "func g(ctx context.Context) { F(ctx) }", `import "context"`},
+	},
+	{
 		"a generic function", "refactor.inline.variable",
 		map[string]string{"a.go": "package a\n\nfunc f[T any](v []T) {\n\t/* é𝄞 */ n := len(v)\n\tprintln(|n)\n}\n"},
 		[]string{"println(len(v))", "/* é𝄞 */"},
