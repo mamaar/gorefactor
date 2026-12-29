@@ -54,6 +54,15 @@ func TestServe_AMoveThatKeepsTheOrderOfInitializationIsMade(t *testing.T) {
 		{"the last of several initializers that run", program("var a = say(\"a\")\n\nvar b = say(\"b\")\n\n«var z = say(\"z\")\n\nvar c = say(\"c\")»\n\nfunc main() { println(\">\", a, b, z, c) }\n" + say), run},
 		{"an initializer that another one waits for", program("var a = say(\"a\")\n\nvar |b = say(a + \"b\")\n\nvar c = say(b + \"c\")\n\nfunc main() {}\n" + say), run},
 		{"a value between two that run", program("import \"errors\"\n\nvar a = say(\"a\")\n\nvar |word = errors.New(\"w\")\n\nvar b = say(word.Error())\n\nfunc main() { println(\">\", a, b) }\n" + say), run},
+		{"harmless calls between two that run", program("import (\n\t\"errors\"\n\t\"fmt\"\n\t\"math/big\"\n\t\"reflect\"\n\t\"strings\"\n\t\"sync\"\n\t\"text/template\"\n)\n\nvar a = say(\"a\")\n\n«var (\n\tzerr = fmt.Errorf(\"e %d\", 1)\n\ttext = fmt.Sprintf(\"%d\", 2) + fmt.Sprint(3)\n\tn = big.NewInt(4)\n\tline = strings.Repeat(\"-\", 5)\n\twords = strings.NewReplacer(\"a\", \"b\")\n\tpage = template.Must(template.New(\"a\").Parse(\"b\"))\n\tonce = sync.OnceFunc(func() {})\n\tvalue = sync.OnceValue(func() int { return 1 })\n\tpair = sync.OnceValues(func() (int, int) { return 1, 2 })\n\tkind = reflect.TypeFor[error]()\n\tgone = errors.New(\"gone\")\n)»\n\nvar b = say(\"b\")\n\nfunc main() { _, _, _, _, _ = zerr, n, words, once, pair; println(\">\", a, b, text, line, page.Name(), value(), kind.String(), gone.Error()) }\n" + say), run},
+		{
+			"a date that changes places with another harmless call",
+			map[string]string{
+				"a.go":    "package main\n\nimport (\n\t\"math/big\"\n\t\"time\"\n)\n\nvar |day = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)\n\nvar n = big.NewInt(1)\n",
+				"main.go": "package main\n\nfunc main() { println(\">\", day.Year(), n.Sign()) }\n",
+			},
+			run,
+		},
 		{"a variable read by what a method is called through, which nothing runs", program("import \"errors\"\n\nvar |word = errors.New(\"w\")\n\ntype r struct{}\n\nfunc (r) Error() string { return word.Error() }\n\nfunc main() { println(\">\", r{}.Error()) }\n"), run},
 		{
 			"under a build tag, without a change of places",
@@ -96,6 +105,9 @@ func TestServe_AMoveThatChangesTheOrderOfInitializationIsRefused(t *testing.T) {
 		{"one that runs, moved after another", program("var |x = say(\"x\")\n\nvar y = say(\"y\")\n\nfunc main() {}\n" + say), `say("x") may do something when x is initialized at main.go:3`},
 		{"a read of what another writes, moved before it", program(env + "var |Home = env[\"HOME\"]\n" + load), `Home is initialized at main.go:7 from env["HOME"]`},
 		{"a read of a counter, moved before what counts", program("var counter int\n\nvar x = next()\n\nvar |B = counter\n\nfunc next() int { counter++; return counter }\n\nfunc main() {}\n"), "B is initialized at main.go:7 from counter"},
+		{"a harmless call of what changes", program("import \"strings\"\n\nvar n = 1\n\nvar |s = strings.Repeat(\"a\", n)\n\nvar x = grow()\n\nfunc grow() int { n++; return n }\n\nfunc main() {}\n"), "s is initialized at main.go:7 from strings.Repeat"},
+		{"a method that changes a template another has", program("import \"text/template\"\n\nvar |page = template.Must(base.Parse(\"b\"))\n\nvar base = template.New(\"a\")\n\nvar y = say(\"y\")\n\nfunc main() {}\n" + say), `base.Parse("b") may do something`},
+		{"a format of what has methods", program("import \"fmt\"\n\nvar |s = fmt.Sprint(v{})\n\nvar y = say(\"y\")\n\ntype v struct{}\n\nfunc main() {}\n" + say), "fmt.Sprint(v{}) may do something"},
 		{"a variable without a value, which an initializer waits for", program("var |mu int\n\nvar x = use(&mu)\n\nvar y = say(\"y\")\n\nfunc use(*int) string { return say(\"x\") }\n\nfunc main() {}\n" + say), "y at main.go:7 would be initialized before x at main.go:5"},
 		{"a value that an interface method reads", program("import \"errors\"\n\nvar |word = errors.New(\"w\")\n\nvar a = peek()\n\ntype i interface{ read() }\n\ntype r struct{}\n\nfunc (r) read() { println(\">\", word == nil) }\n\nfunc peek() int { i(r{}).read(); return 0 }\n\nfunc main() {}\n"), "word at main.go:5"},
 		{"a value that another package reads by calling back", program("import (\n\t\"errors\"\n\t\"fmt\"\n)\n\nvar |word = errors.New(\"w\")\n\nvar a, b = fmt.Println(\">\", r{})\n\ntype r struct{}\n\nfunc (r) String() string { return fmt.Sprint(word) }\n\nfunc main() {}\n"), "word at main.go:8"},

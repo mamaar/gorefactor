@@ -103,16 +103,41 @@ func newFileObstacle(file *types.File, pkg *types.Package) string {
 	return ""
 }
 
-// harmlessCalls only make a value of their arguments.
+// harmlessCalls are the functions that only make a value of their arguments.
 var harmlessCalls = map[string]bool{
-	"errors.New": true, "regexp.MustCompile": true, "strings.NewReplacer": true,
+	"errors.New": true, "math/big.NewInt": true, "reflect.TypeFor": true, "regexp.MustCompile": true,
+	"strings.NewReplacer": true, "strings.Repeat": true, "sync.OnceFunc": true, "sync.OnceValue": true,
+	"sync.OnceValues": true, "time.Date": true,
+	"html/template.Must": true, "html/template.New": true, "text/template.Must": true, "text/template.New": true,
 }
+
+// constantCalls are harmless on constants, as they call methods of other arguments.
+var constantCalls = map[string]bool{"fmt.Errorf": true, "fmt.Sprint": true, "fmt.Sprintf": true}
 
 // harmless reports whether call, its arguments aside, changes nothing outside
 // its result.
 func (e *evaluator) harmless(call *ast.CallExpr) bool {
 	fn, receiver := calledFunc(e.info, call)
-	return fn != nil && receiver == nil && fn.Pkg() != nil && harmlessCalls[fn.Pkg().Path()+"."+fn.Name()]
+	if fn == nil || fn.Pkg() == nil {
+		return false
+	}
+
+	// Parse changes the template it is called on, which here is its own.
+	if receiver != nil {
+		made, ok := ast.Unparen(receiver).(*ast.CallExpr)
+		if !ok || fn.Name() != "Parse" || !strings.HasSuffix(fn.Pkg().Path(), "/template") {
+			return false
+		}
+
+		maker, on := calledFunc(e.info, made)
+
+		return maker != nil && on == nil && maker.Name() == "New" && maker.Pkg() == fn.Pkg()
+	}
+
+	name := fn.Pkg().Path() + "." + fn.Name()
+
+	return harmlessCalls[name] || constantCalls[name] &&
+		!slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return e.info.Types[arg].Value == nil })
 }
 
 // firstRun returns the first call or receive in expr that is not harmless, or nil.
