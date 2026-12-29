@@ -7,7 +7,6 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
-	gotypes "go/types"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,18 +50,18 @@ func (e *DefaultEngine) MoveToNewFile(req types.MoveToNewFileRequest) (*types.Re
 		return nil, refuseMove("there is no declaration to move")
 	}
 
-	why, err = e.InitOrderObstacle(ws, source.Path, req.Names)
+	move.ToFile, err = e.newFileFor(source.Path, req.Names[0])
+	if err != nil {
+		return nil, err
+	}
+
+	why, err = e.InitOrderObstacle(source.Path, move.ToFile, req.Names)
 	if err != nil {
 		return nil, err
 	}
 
 	if why != "" {
 		return nil, refuseMove("%s, and files are initialized in the order of their names", why)
-	}
-
-	move.ToFile, err = e.newFileFor(source.Path, req.Names[0])
-	if err != nil {
-		return nil, err
 	}
 
 	plan, err := e.MoveSymbolAcrossConfigs(move)
@@ -109,6 +108,13 @@ var harmlessCalls = map[string]bool{
 	"errors.New": true, "regexp.MustCompile": true, "strings.NewReplacer": true,
 }
 
+// harmless reports whether call, its arguments aside, changes nothing outside
+// its result.
+func (e *evaluator) harmless(call *ast.CallExpr) bool {
+	fn, receiver := calledFunc(e.info, call)
+	return fn != nil && receiver == nil && fn.Pkg() != nil && harmlessCalls[fn.Pkg().Path()+"."+fn.Name()]
+}
+
 // firstRun returns the first call or receive in expr that is not harmless, or nil.
 func (e *evaluator) firstRun(expr ast.Expr) ast.Node {
 	var found ast.Node
@@ -118,14 +124,8 @@ func (e *evaluator) firstRun(expr ast.Expr) ast.Node {
 			return
 		}
 
-		if call, ok := n.(*ast.CallExpr); ok {
-			sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if ok {
-				fn, ok := e.info.Uses[sel.Sel].(*gotypes.Func)
-				if ok && fn.Pkg() != nil && harmlessCalls[fn.Pkg().Path()+"."+fn.Name()] {
-					return
-				}
-			}
+		if call, ok := n.(*ast.CallExpr); ok && e.harmless(call) {
+			return
 		}
 
 		found = n

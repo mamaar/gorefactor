@@ -307,8 +307,8 @@ func TestServe_MovingAVariableThatDependsOnWhenItIsInitializedIsRefused(t *testi
 			"fmt.Sprint(N) may do something when V is initialized at a.go:5",
 		},
 		"read by a staying initializer": {
-			"package a\n\nvar x = load()\n\nvar |N = 1\n\nfunc load() int { println(N); return 0 }\n",
-			"x at a.go:3 is initialized after N",
+			"package a\n\nvar x = load()\n\nvar y = other()\n\nvar |N = 1\n\nfunc load() int { println(N); return 0 }\n\nfunc other() int { println(); return 0 }\n",
+			"x at a.go:3 would be initialized before y at a.go:5",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

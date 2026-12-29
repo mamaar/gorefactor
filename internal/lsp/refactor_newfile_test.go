@@ -369,28 +369,28 @@ func TestServe_AMoveToANewFileSaysWhyItRefuses(t *testing.T) {
 	}{
 		{
 			"a variable whose initializer calls a function",
-			source("var |x = next()\n\nfunc next() int { return 1 }\n"),
+			source("var |x = next()\n\nvar y = next()\n\nfunc next() int { return 1 }\n"),
 			"next()",
 		},
 		{
 			"a call in the arguments of a harmless one",
-			source("import \"errors\"\n\nvar |x = errors.New(name())\n\nfunc name() string { return \"\" }\n"),
+			source("import \"errors\"\n\nvar |x = errors.New(name())\n\nvar y = name()\n\nfunc name() string { return \"\" }\n"),
 			"name()",
 		},
 		{
 			"a variable that reads what another initializer writes",
-			source("var env = map[string]string{}\n\nvar loaded = load()\n\nvar |home = env[\"HOME\"]\n\nfunc load() bool { env[\"HOME\"] = \"/\"; return true }\n"),
-			`home is initialized at a.go:7 from env["HOME"]`,
+			source("var env = map[string]string{}\n\nvar |home = env[\"HOME\"]\n\nvar loaded = load()\n\nfunc load() bool { env[\"HOME\"] = \"/\"; return true }\n"),
+			`home is initialized at a.go:5 from env["HOME"]`,
 		},
 		{
 			"a variable that a staying initializer that does something reads",
-			source("var x = log(b)\n\nvar y = log(1)\n\nvar |b = 5\n\nfunc log(v int) int { println(v); return v }\n"),
-			"x at a.go:3 is initialized after b",
+			source("var |b = 5\n\nvar x = log(b)\n\nvar y = log(1)\n\nfunc log(v int) int { println(v); return v }\n"),
+			"y at a.go:7 would be initialized before x at a.go:5",
 		},
 		{
 			"a variable without a value that a function of an initializer reads",
-			source("var x = first()\n\nvar |b int\n\nfunc first() int { println(b); return b }\n"),
-			"x at a.go:3 is initialized after b",
+			source("var |b int\n\nvar x = first()\n\nvar y = second()\n\nfunc first() int { println(b); return b }\n\nfunc second() int { println(); return 0 }\n"),
+			"y at a.go:7 would be initialized before x at a.go:5",
 		},
 	}
 
