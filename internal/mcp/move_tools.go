@@ -109,7 +109,9 @@ func registerMoveTools(s *mcpsdk.Server, state *MCPServer) {
 			"Names declared together must be moved together through symbols: the constants of an iota group (or any group that repeats an expression implicitly) and the names of one declaration such as var a, b = f(). " +
 			"Give to_file to choose the file of to_package that receives them (created when missing); it may be a _test.go file, in which case a symbol that a non-test file uses is refused, and it lets to_package equal from_package to move a symbol, or a method alone (Type.Method), between files of one package. " +
 			"A source file the move leaves without declarations is deleted, unless it has a //go:build line or a package doc comment. " +
-			"Moving a variable moves its initializer's side effects to the target package's init. " +
+			"Moving a variable moves its initializer's side effects to the target package's init, and may change what it is initialized from. " +
+			"A declaration of a file with a build constraint moves to a file that every configuration builds, without the constraint. " +
+			"A move that would make a package import an internal one it cannot see is refused. " +
 			"A type does not take its constants along: name them in the same call, or the move is refused as an import cycle when its methods use constants left behind. " +
 			"A type's methods move with it from every non-test file of its package; a method declared in a test file refuses the move, as does anything the move would have to edit in a generated file. " +
 			"A method or struct field cannot be moved on its own: move its type. " +
